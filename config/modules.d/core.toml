@@ -1,0 +1,43 @@
+# Module manifest (format see docs/MODULES.md). Installed to ~/.config/archentic/modules.d/.
+manifest = 0
+name = "core"
+kind = "core"
+description = "Conversation, guardian and action log; routes events between surfaces and the thinker"
+version = "0.1.0"
+unit = "archentic-core.service"
+languages = []
+
+[[interface]]
+type = "events"
+side = "server"
+endpoint = "ws://127.0.0.1:8890/events"
+protocol = 0
+
+[[interface]]
+type = "events"
+side = "server"
+endpoint = "unix:$XDG_RUNTIME_DIR/archentic/core.sock"
+protocol = 0
+
+[[interface]]
+type = "mcp"
+side = "server"
+endpoint = "http://127.0.0.1:8890/mcp"
+mcp_server = "archentic"
+
+[[tool]]
+name = "now"
+description = "Current date, time, weekday and time zone; optional IANA time zone"
+risk = "read"
+
+[[tool]]
+name = "action_log"
+description = "The last N entries of the action log"
+risk = "read"
+
+[paths]
+config = "~/.config/archentic/core.toml"
+data = "~/.local/share/archentic/"
+
+[check]
+command = "archyctl status"

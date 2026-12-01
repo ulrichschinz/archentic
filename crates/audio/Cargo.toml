@@ -1,0 +1,20 @@
+[package]
+name = "archentic-audio"
+description = "archentic audio: recording and playback through PipeWire (step 3: trial c)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "trial-audio"
+path = "src/bin/trial-audio.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+pipewire = { version = "0.10", features = ["v1_2_0"] }
+cpal = "0.17"
+hound = "3.5"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "multipart"] }

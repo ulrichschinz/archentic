@@ -1,0 +1,612 @@
+# Umsetzungsplan: archentic
+
+_Erstellt: 2026-12-01 · zweite Fassung vom selben Tag (größerer Anspruch, Module und Dienste von Anfang an, Fundament in Rust) · Status: **Schritte 1 bis 3 erledigt, weiter mit Schritt 4. Alle Grundentscheidungen sind bestätigt; offen ist nur der Rechner für das Backup (Schritt 5)**_
+_Fortschritt: Checkboxen abhaken, Datum und Testergebnis unter dem Schritt eintragen._
+
+## Ziel
+
+archentic wird kein Programm auf dem Desktop, sondern eine Schicht aus Diensten über dem normalen
+Linux. Sie übernimmt nach und nach alles, was der Mensch heute selbst bedienen muss: zuerst das
+Gespräch, dann das Handeln, dann Benachrichtigungen, Starter und Leiste, am Ende Sperrbildschirm und
+Anmeldung. Der Mensch hat es dabei mit Agent Archy zu tun. Das Zielbild steht in `VISION.md`,
+gemessen wird an den Anliegen in `EMMA-TEST.md`.
+
+| Etappe | Schritte | Am Ende steht |
+|---|---|---|
+| 1 Fundament und erstes Gespräch | 1–4 | Man spricht mit Agent Archy und hört nach höchstens 2 s eine Antwort |
+| 2 Handeln, zeigen, abgeben | 5–8 | Agent Archy bedient den Rechner, zeigt Dinge, verfolgt Anliegen, und nichts geht dabei kaputt |
+| 3 Überall und geprüft | 9–10 | Dasselbe am Telefon; ein Mensch ohne Technik-Erfahrung hat es getestet |
+| 4 Das System übernehmen | 11–18 | Agent Archy löst die Bedienoberfläche des Rechners ab und erweitert sich selbst |
+
+## Was schon da ist (Stand 2026-12-01)
+
+| Baustein | Zustand |
+|---|---|
+| Ohren | Dienst `stt` (whisper.cpp, `127.0.0.1:8881`, Schritt 2); voxtype tippt Diktat ins aktive Fenster (Menü-Taste). Modell in `~/.local/share/voxtype/models/ggml-large-v3-turbo.bin`. Zeigt seinen Zustand mit einer eigenen GTK4-Einblendung (`voxtype-osd-gtk4`) |
+| Stimme | TTS-Server (Qwen3-TTS, Python) auf `127.0.0.1:8880`, im Tailnet unter `https://<machine>.<tailnet>.ts.net`; erster Ton nach etwa 0,4 s. Anleitung: `../services/tts/CLIENT.md` |
+| Denken | Dienst `archentic-thinker-claude`: Claude Code über das Claude Agent SDK, Sitzung bleibt offen (Schritt 3) |
+| Kern | Dienst `archentic-core` (Rust) auf `127.0.0.1:8890` und `$XDG_RUNTIME_DIR/archentic/core.sock`; `archyctl` als Kommandozeile (Schritt 3) |
+| Fläche | Hyprland 0.57 mit Lua-Config; `gtk4` und `gtk4-layer-shell` 1.3 installiert (für Einblendungen über allen Fenstern) |
+| Geräte | NVIDIA RTX 4060 mit 8 GB Grafikspeicher, 32 GB RAM, Webcam (`/dev/video0`), mehrere Mikrofone |
+| Grafikspeicher | gemessen am Abend des 2026-12-01: voxtype 2,0 GB, TTS 2,7 GB, mit Desktop und Browser zusammen **6,05 von 8 GB** belegt (mittags waren es 5,25 GB) |
+| Netz | Tailscale; `tailscale serve` braucht `sudo` |
+| Rechte | `uli` darf `sudo` ohne Passwort (`NOPASSWD: ALL`). Agent Archy darf das nutzen (Entscheidung 9) |
+| Was später abgelöst wird | Benachrichtigungen: `mako` · Leiste: `waybar` · Starter: `rofi` · Sperre: `hyprlock` · Anmeldung: `greetd` mit regreet |
+
+Seit Schritt 2 und 3 installiert: `whisper-cpp` mit `ggml-vulkan`, `rustup` (Rust stable 1.100),
+`webkitgtk-6.0`. `nodejs` ist ebenfalls da.
+
+## Leitlinien für den Bau
+
+1. **Jedes Modul ist ein Dienst.** Eigener Prozess, eigene systemd-Unit, eine beschriebene
+   Schnittstelle. Ein Modul lässt sich austauschen, neu starten oder weglassen, ohne dass die anderen
+   es merken. Die Programmiersprache eines Moduls ist frei, solange es die Schnittstelle spricht.
+2. **Wenige, offene Schnittstellen.** Ereignisse (JSON über WebSocket) zwischen Kern und Oberflächen;
+   MCP für alles, was Agent Archy tun kann; OpenAI-kompatibles HTTP für Hören und Sprechen. Keine
+   privaten Sonderwege zwischen Modulen.
+3. **Fest bauen, was immer laufen muss.** Kern, Ton, Oberfläche am Schreibtisch, Wächter und eigene
+   Fähigkeiten entstehen in Rust. Python bleibt dort, wo die Modelle und SDKs sind (Sprachausgabe,
+   Denker). Web bleibt dort, wo Inhalte gezeigt werden und fremde Geräte mitmachen sollen.
+4. **Jede Handlung läuft über eine Stelle und wird mitgeschrieben.** Anfangs erlaubt diese Stelle
+   fast alles (Entscheidung 9). Regeln kommen nach Sicherheitsreviews dazu, ohne Umbau.
+5. **Daten gehören dem Menschen.** Anliegen, Gedächtnis, Regeln und Protokoll sind lesbare Dateien.
+   Alles andere (Suchindex, Zwischenspeicher) lässt sich daraus neu erzeugen.
+6. **Messen und automatisch testen von Anfang an.** Zeiten, Kosten und Prüf-Anliegen laufen über die
+   Kommandozeile mit. Jedes Prüf-Anliegen, das ein Mensch testet, lässt sich auch automatisch
+   durchspielen (Entscheidung 14).
+
+## Aufbau
+
+```
+ Mensch:  spricht · zeigt · tippt                      hört · sieht
+            │                                               ▲
+ ┌──────────▼──── Oberflächen ──────────────────────────────┴───┐
+ │  shell (Schreibtisch)        audio (Mikrofon, Lautsprecher)   │
+ │  web (Telefon, fremder Bildschirm)    archyctl (Kommandozeile)│
+ └──────────────────────────┬────────────────────────────────────┘
+                            │  Ereignisse (JSON über WebSocket)
+ ┌──────────────────────────▼──── core ──────────────────────────┐
+ │  Gespräch · Anliegen · Gedächtnis · Takt                       │
+ │  Wächter (anfangs fast alles erlaubt) · Protokoll              │
+ └────┬───────────────────────────┬───────────────────────┬──────┘
+      │ Denker-Schnittstelle      │ MCP                   │ HTTP
+ ┌────▼──────────┐   ┌────────────▼──────────────┐   ┌────▼──────┐
+ │ thinker-claude│   │ Fähigkeiten: desktop,     │   │ Sinne:    │
+ │ (später       │   │ vision, documents, files, │   │ stt, tts  │
+ │  weitere)     │   │ mail, Claude-Code-Werkz.  │   │           │
+ └───────────────┘   └───────────────────────────┘   └───────────┘
+ Basis: Linux · Hyprland · PipeWire · systemd · btrfs/snapper (bleibt unverändert)
+```
+
+### Ebenen
+
+Die Ebenen beantworten die Frage, wie tief Agent Archy ins System muss. Ersetzt wird nur, was der
+Mensch sieht; Kernel, Treiber und Fenstersystem bleiben.
+
+| Ebene | Aufgabe | Umsetzung |
+|---|---|---|
+| 5 Oberflächen | was der Mensch sieht und hört (siehe nächster Abschnitt) | am Schreibtisch ein eigenes Programm (`shell`) und der Ton-Dienst (`audio`); auf anderen Geräten eine Webseite (`web`); für Techies die Kommandozeile (`archyctl`) |
+| 4 Wächter | setzt durch, was ohne Weiteres geht, was eine Frist bekommt und was nie geht | fester Code im Kern, Regeln in einer lesbaren Datei. Anfangs fast leer, wächst mit den Sicherheitsreviews |
+| 3 Fähigkeiten | was Agent Archy tun kann | zuerst die Werkzeuge von Claude Code (Befehle, Dateien, Netz); dazu eigene Module als MCP-Server |
+| 2 Kern und Denker | der Kern hält Gespräch, Anliegen, Gedächtnis und Takt; der Denker ist das Sprachmodell dahinter | `core` in Rust, eine Instanz pro Mensch; der Denker als eigener, austauschbarer Dienst (zuerst `thinker-claude`) |
+| 1 Sinne | hören, sprechen, später sehen | `stt` und `tts` auf `machine`, beide OpenAI-kompatibel im Tailnet |
+| 0 Basis | Linux, Hyprland, PipeWire, systemd, btrfs | bleibt unverändert |
+
+### Dienste
+
+| Dienst | Aufgabe | Gebaut mit | Schnittstelle | ab Schritt |
+|---|---|---|---|---|
+| `tts` | Text zu Sprache | Python (vorhanden) | HTTP, OpenAI-kompatibel, `:8880` | läuft |
+| `stt` | Sprache zu Text | fertiges Programm `whisper-server` | HTTP, OpenAI-kompatibel, `:8881` | läuft |
+| `core` | Gespräch, Anliegen, Gedächtnis, Takt, Wächter, Protokoll | Rust | Ereignisse; MCP-Zugang für den Denker | läuft |
+| `thinker-claude` | denkt und handelt: Claude Code über das Agent SDK, wie in harnorb | Python | Denker-Schnittstelle zum Kern | läuft |
+| `archyctl` | Kommandozeile: Status, fragen, Ereignisse mitlesen, Prüf-Anliegen durchspielen | Rust | Ereignisse | läuft |
+| `audio` | Mikrofon, Sprech-Taste, Wiedergabe | Rust | Ereignisse; spricht mit `stt` und `tts` | 4 |
+| `shell` | Oberfläche am Schreibtisch | Rust mit GTK4 und Layer-Shell; Inhalte als Web-Karten | Ereignisse | 4 und 6 |
+| `web` | Karten (Brief, Bild, Auswahl) und die Oberfläche fürs Telefon | Web (TypeScript) | Ereignisse | 6 und 9 |
+| Fähigkeiten | `desktop`, `vision`, `documents`, `files`, `mail` und weitere | Rust; fremde MCP-Server in beliebiger Sprache | MCP | ab 5 |
+
+Alle Dienste hängen an einem gemeinsamen `archentic.target`. Einstellungen liegen in
+`~/.config/archentic/`, Daten des Menschen in `~/.local/share/archentic/`, Module melden sich über
+eine Beschreibungsdatei in `~/.config/archentic/modules.d/` an.
+
+### Schnittstellen
+
+- **Ereignisse** (Kern ↔ Oberflächen): JSON über WebSocket, lokal zusätzlich über einen Unix-Socket.
+  Eine Oberfläche meldet „Mensch hat gesagt …“ oder „hat auf … gezeigt“; der Kern sendet
+  „verstanden: …“, „ich tue gerade …“, „sag: …“, „zeig: …“, „wähle aus: …“, „fertig“. Die Typen
+  stehen einmal in Rust (`protocol`), daraus entstehen JSON-Schema und TypeScript-Typen. Jede
+  Nachricht trägt eine Versionsnummer.
+- **Fähigkeiten**: Befehle, Dateien und Netz erledigt Claude Code mit seinen eigenen Werkzeugen.
+  Was darüber hinausgeht (Anzeige, Desktop, Kamera, Post), kommt als MCP-Modul dazu. Jede
+  Erlaubnisfrage des SDK (`can_use_tool`) geht an den Kern; dort wird entschieden und mitgeschrieben.
+- **Sinne** (Kern und Ton ↔ `stt`, `tts`): HTTP wie bei OpenAI (`/v1/audio/transcriptions`,
+  `/v1/audio/speech`). Dadurch nutzbar von jedem Rechner im Tailnet.
+- **Denker** (Kern ↔ Sprachmodell): Gesprächsstand hinein; Antwort Stück für Stück und
+  Werkzeugwünsche heraus. Ein Denker-Dienst pro Anbieter.
+
+## Oberflächen: was das ist und welche es gibt
+
+Eine Oberfläche ist alles, worüber ein Mensch Agent Archy begegnet: ein Bildschirm, ein Lautsprecher
+mit Mikrofon, ein Telefon. In `VISION.md` heißen sie „Gesichter“ (Grundsatz 6); das Wort stammt aus
+dem Brainstorming und wird im Plan nicht mehr benutzt.
+
+Wozu die Trennung: Agent Archy wohnt im Kern, nicht in einem Gerät. Jede Oberfläche zeigt nur an,
+was der Kern meldet, und meldet zurück, was der Mensch sagt oder antippt. Deshalb geht ein Gespräch
+am Telefon dort weiter, wo es am Schreibtisch stand, und ein neues Gerät braucht keinen Umbau des
+Kerns.
+
+| Oberfläche | Was sie ist | Technik | ab Schritt |
+|---|---|---|---|
+| Kommandozeile | `archyctl`: fragen, mitlesen, prüfen. Für Techies und für Tests | Rust | 3 |
+| Ton | Mikrofon und Lautsprecher an `machine`. Reicht allein für ein Gespräch | Dienst `audio` | 4 |
+| Schreibtisch | Einblendung über allen Fenstern: ein schmaler Streifen für den Zustand, später eine große Fläche in der Mitte für Brief, Fotos und Auswahl | Programm `shell`, Inhalte als Web-Karten darin | 4 (Streifen), 6 (Fläche) |
+| Telefon | dieselben Karten im Browser, dazu Mikrofon und Lautsprecher des Telefons | Webseite `web`, über das Tailnet | 9 |
+| Fremder Bildschirm, Fernseher | dieselbe Webseite für einen Moment; vergisst danach alles | Webseite `web` | nach Schritt 10 |
+| Küchenbildschirm, Hörgerät, Auto | aus der Vision, noch nicht geplant | offen | — |
+
+## Abwägung: Webseite oder eigene Anwendung in Rust
+
+Die erste Fassung des Plans sah vor: Kern in Python, Oberfläche als Webseite in einer WebKit-Hülle.
+Uli hat das am 2026-12-01 in Frage gestellt. Bewertung nach Kriterien:
+
+| Kriterium | Webseite, Kern in Python (erste Fassung) | Alles in Rust, auch die Inhalte | Mischform (entschieden) |
+|---|---|---|---|
+| Tief ins System: Tasten, Einblendungen, Ton, Benachrichtigungen, Sperrbildschirm | schwach; eine Webseite kann das nicht, es bräuchte ohnehin ein Programm darum herum | stark | stark |
+| Läuft dauerhaft, braucht wenig Speicher, übersteht Fehler | mittel; hören und antworten hingen an einer Browser-Engine | stark | stark; die Web-Ansicht wird nur geladen, wenn etwas zu zeigen ist |
+| Reiche Inhalte: Brief, Fotos, PDF, Tabellen, vom Sprachmodell erzeugte Ansichten | stark | schwach; jede Art von Inhalt müsste von Hand gebaut werden | stark |
+| Andere Geräte: Telefon, Fernseher, fremder Bildschirm | stark; läuft in jedem Browser | schwach; je Gerät eine eigene App | stark |
+| Wächter als fester Code, Rechte trennen | mittel | stark | stark |
+| Anbindung des Sprachmodells | direkt; das Agent SDK gibt es für Python | schwach; für Rust gibt es weder Agent SDK noch offizielles API-SDK | gut; der Denker bleibt ein Python-Dienst |
+| Tempo bis zum ersten Gespräch | am schnellsten | am langsamsten | ein Schritt mehr (Schritt 3) |
+| Risiko auf dieser Maschine | hoch; WebKitGTK hat auf NVIDIA unter Wayland bekannte Darstellungsfehler, und alles hinge daran | gering; voxtype zeigt hier schon eine GTK4-Einblendung | begrenzt; nur die Fläche für Inhalte hängt an WebKit, Probe in Schritt 3 |
+
+Ergebnis: Als Fundament ist die Webseite zu schwach, als Zeichenfläche für Inhalte und als
+Oberfläche auf fremden Geräten ist sie das beste Werkzeug. Rust überall wäre an zwei Stellen ein
+Rückschritt (Inhalte, fremde Geräte) und an einer ein Umweg (Sprachmodell). Deshalb die Mischform:
+Rust für alles, was immer laufen und ins System greifen muss; Web für das, was gezeigt wird; Python
+für die Anbindung des Sprachmodells und die Sprachausgabe. Der Preis: ein Schritt mehr vor dem
+ersten Gespräch, langsameres Ausprobieren an der Oberfläche, drei Techniken im Repo.
+
+## Entscheidungen im Überblick
+
+Was entschieden ist, was dafür sprach und was es kostet. Einzelheiten im Abschnitt „Grundentscheidungen“.
+Die Nummern 1 bis 9 entsprechen den Nummern dort; 10 bis 12 stehen sonst in Schritt 5, in den
+Leitlinien und im Ziel.
+
+| Nr. | Entscheidung | Dafür sprach | Dagegen sprach, Preis, Absicherung | Stand |
+|---|---|---|---|---|
+| 1 | Denken in der Cloud, Hören und Sprechen lokal; Anbieter bleibt offen | Ein lokales Modell passt neben Whisper und TTS nicht in 8 GB Grafikspeicher; Was gesagt wird, wird auf dem Rechner zu Text; Uli will später auch OpenAI, OpenRouter und andere nutzen können | Laufende Kosten, Netz nötig; Deshalb ist nur der Denker anbieterabhängig; zweiter Anbieter in Schritt 16 | entschieden |
+| 2 | Erste Testperson ist Uli | Schnelles Ausprobieren ohne Rücksicht auf Laien; Ein Mensch ohne Technik-Erfahrung erst, wenn die Sicherheit nachgezogen ist (Schritt 10) | Was für Uli klappt, sagt wenig über Emma; der echte Test kommt spät | entschieden |
+| 3 | Sprech-Taste ist die Menü-Taste | Vom Diktat schon eingeübt; Die Leertaste war gewünscht, geht aber nicht: Hyprland fängt gebundene Tasten ab, Leerzeichen tippen wäre unmöglich | Das voxtype-Diktat muss in Schritt 4 auf eine andere Taste | entschieden |
+| 4 | Kein eigenes Unterprojekt | Vision, Plan, Prüf-Anliegen und Code liegen an einem Ort | Systemverwaltung und Produkt teilen sich ein Repo; seit 2026-12-01 erscheint das Produkt zusätzlich öffentlich unter AGPL-3.0 in `github.com/ulrichschinz/archentic` (eigener Ordner, frischer Verlauf), dieses Repo bleibt privat | entschieden, ergänzt |
+| 5 | Name und Figur: Agent Archy | Der Arbeitsname „Gegenüber“ klang nach Gegeneinander; Eine Figur mit Namen zeigt, mit wem man es zu tun hat | Der Name ist englisch und wird englisch gesprochen; im Deutschen gilt die weibliche Form: die Agentin, sie, unsere Agent Archy | entschieden |
+| 6 | Fundament in Rust: Kern, Ton, Oberfläche am Schreibtisch, Fähigkeiten | Ziel ist, das ganze System zu übernehmen, bis zu Sperrbildschirm und Anmeldung; dort darf nichts abstürzen; Dienste laufen dauerhaft und greifen ins System (Wayland, PipeWire, D-Bus, systemd); Der Compiler fängt viele Fehler ab, auch in Code, den eine KI schreibt; Jeder Dienst ist eine einzelne Programmdatei | Kein Tempogewinn im Gespräch; die Wartezeit steckt in Spracherkennung, KI-Modell und Sprachausgabe; Ein Schritt mehr vor dem ersten Gespräch; Die reine Logik ginge in Python genauso gut; Alternative „alles in Python“ trägt bis Schritt 10, wird aber in Etappe 4 schwach | entschieden |
+| 7 | Am Schreibtisch ein eigenes Programm, Inhalte als Web | Eine Webseite kann keine Tasten abfangen, nichts über alle Fenster legen und keinen Sperrbildschirm stellen; Für Brief, Fotos, PDF und erzeugte Ansichten ist Web das beste Werkzeug; Dieselben Inhalte laufen am Telefon in jedem Browser, ohne eigene App; Hören und Antworten hängen nicht an einer Browser-Engine | Drei Techniken im Repo (Rust, Web, Python); WebKitGTK hat auf NVIDIA unter Wayland bekannte Darstellungsfehler; ob es hier läuft, klärt Probe b in Schritt 3 | entschieden |
+| 8 | Claude Code als Backend, wie in harnorb | In harnorb bewährt: dauerhafte Sitzung, Hooks, Skills und MCP wie im Terminal; Agent Archy kann sofort alles, was Claude Code kann; Ulis Claude-Abo reicht für den Anfang; Für Rust gibt es kein Agent SDK | Ein kleiner Python-Dienst bleibt nötig; Die Fähigkeiten gehören vorerst Claude Code; ein Anbieterwechsel wird dadurch schwerer | entschieden |
+| 9 | Erst Nutzen, dann Sicherheit: freie Hand, auch mit sudo | Maximale Benutzerfreundlichkeit: sudo ermöglicht alles; Bis Schritt 9 testet nur Uli am eigenen Rechner; Modelle werden verlässlicher; Snapshots und Backup fangen Schäden ab | Bessere Modelle helfen wenig gegen fremden Text (Mail, Web) und gegen Endgültiges (senden, bezahlen); Weicht vorerst von Grundsatz 8 ab („Nichts geht kaputt“); Deshalb von Anfang an: Protokoll, Snapshots auch für /home, Nie-Liste, Rückfrage bei allem, was den Rechner verlässt; Feste Punkte zum Nachziehen: vor Mail (Schritt 8), vor dem Emma-Test (Schritt 10) | entschieden |
+| 10 | Append-only-Backup auf einem zweiten Rechner | Snapshots liegen auf derselben Platte; Wer Root hat, kann Snapshots löschen; ein Backup, an das machine nur anhängen darf, übersteht das | Ein zweiter Rechner muss laufen; Rechner und Werkzeug sind noch offen | entschieden |
+| 11 | Jedes Modul ist ein eigener Dienst | Erweiterbar von Anfang an: neue Fähigkeit heißt neuer Dienst, ohne Umbau; Die Programmiersprache je Modul ist frei; Ein abgestürztes Modul reißt die anderen nicht mit | Mehr Einzelteile zu starten und zu überwachen | entschieden |
+| 12 | Großer Umfang: 18 Schritte in vier Etappen | Uli will das Thema umfangreich angehen: nicht nur ein Sprachassistent, sondern die Bedienung des ganzen Rechners | Gefahr, dass lange nichts benutzbar wird; Deshalb endet jeder Schritt mit etwas zum Ausprobieren, und Etappe 4 beginnt erst nach dem Emma-Test | entschieden |
+| 13 | Umsetzung auf Englisch | Code, Bezeichner, Namen von Diensten, Befehle und Kommentare sehen auf Englisch besser aus und sind für andere offen | Zwei Plan-Dateien, die zusammenpassen müssen; deutsche und englische Begriffe nebeneinander (Wörterliste in `PLAN.en.md`); was Agent Archy sagt, bleibt in der Sprache des Menschen | entschieden |
+| 14 | Jeder Test von Hand lässt sich auch automatisch durchspielen | Wird das Testen von Hand zu langwierig, läuft es von selbst; nach jeder Änderung lässt sich prüfen, ob Früheres noch geht | Ob es sich nach Gespräch anfühlt, misst kein automatischer Test; deshalb bleibt je Schritt ein Test durch Uli, der zugleich eine Folge für die Videos ergibt | entschieden |
+
+## Grundentscheidungen
+
+### Entschieden von Uli am 2026-12-01
+
+1. **Das Denken läuft in der Cloud, Ohren und Stimme lokal, der Anbieter bleibt offen.** Ein lokales
+   Modell passt neben Whisper und TTS nicht sinnvoll in 8 GB. Uli will sich nicht auf einen Anbieter
+   festlegen (später auch OpenAI, OpenRouter u. a.). Deshalb:
+   - Nur der **Denker** ist austauschbar und anbieterabhängig. Erste Umsetzung: Claude Agent SDK.
+     Welcher Denker, welches Modell, welche Anmeldung, das steht in einer Einstellungsdatei
+   - **Fähigkeiten** (eigene Werkzeuge) entstehen als MCP-Server, den jeder Denker nutzen kann
+   - **Wächter-Regeln** sind Code im Kern, nicht im Prompt
+   - Anmeldung vorerst über Ulis Claude-Abo (nur für ihn selbst). Spätestens vor Schritt 10 ein
+     API-Schlüssel oder ein anderer Anbieter, denn Produkte für andere dürfen laut Anthropic keinen
+     claude.ai-Login nutzen
+2. **Erste Testperson ist Uli.** Ein Mensch ohne Technik-Erfahrung kommt in Schritt 10 dazu.
+3. **Sprech-Taste ist die Menü-Taste.** Agent Archy übernimmt sie; das Diktat (voxtype) zieht in
+   Schritt 4 auf eine andere Taste um (Scroll Lock). Die
+   blanke Leertaste war gewünscht, geht aber nicht: Hyprland fängt gebundene Tasten ab, Leerzeichen
+   tippen wäre dann unmöglich.
+4. **Kein eigenes Unterprojekt.** Das Projekt ist archentic selbst: Vision, Plan und Prüf-Anliegen
+   liegen in `docs/`, der Code im Repo-Hauptordner (Aufteilung siehe Entscheidung 6).
+5. **Name und Figur.** Das Projekt heißt archentic und ist ein neues Interface für den Rechner. Die
+   Figur darin heißt **Agent Archy** (Beschreibung in `VISION.md`, Abschnitt „Agent Archy“). Der Name ist englisch und wird
+   englisch gesprochen. Im Deutschen ist Agent Archy weiblich: die Agentin, sie.
+
+### Entschieden von Uli am Abend des 2026-12-01
+
+8. **Der Denker arbeitet wie in harnorb: Claude Code als Backend.** Ein Python-Dienst hält über das
+   Claude Agent SDK eine dauerhafte Sitzung offen (Vorlage: `agent.py` aus
+   `github.com/ulrichschinz/harnorb`). Claude Codes eigene Werkzeuge bleiben an, Hooks, Skills und
+   MCP-Server gelten wie im Terminal. Für Rust gibt es weder ein Agent SDK noch ein offizielles
+   API-SDK (Stand 2026-12-01), deshalb bleibt dieser eine Dienst Python.
+9. **Erst Nutzen, dann Sicherheit.** Agent Archy startet mit freier Hand, auch mit `sudo` (`uli` hat
+   `NOPASSWD: ALL`). Das Netz darunter sind Snapshots und ein Backup, das sich von `machine` aus
+   nicht löschen lässt. Sicherheit kommt über Reviews nach und nach dazu. Von Anfang an gilt nur:
+   - jede Handlung läuft über eine Stelle im Kern und steht im Protokoll
+   - Snapshots vor Änderungen, auch für `/home`
+   - eine kurze Nie-Liste: Windows-Partitionen und `/dev/sda`, `secrets/`
+   - was den Rechner verlässt (senden, bestellen, bezahlen), fragt nach
+
+   Das weicht vorerst von Grundsatz 8 der Vision ab („Nichts geht kaputt“). Zwei feste Punkte, an
+   denen die Sicherheit nachgezogen sein muss: bevor Agent Archy Mails liest und verschickt
+   (Schritt 8) und vor dem Test mit einem Menschen ohne Technik-Erfahrung (Schritt 10).
+
+13. **Umsetzung auf Englisch.** Code, Bezeichner, Namen von Diensten und Modulen, Befehle,
+    Dateinamen und Kommentare im Code sind englisch (`core`, `thinker-claude`, `audio`, `guardian.toml`).
+    Die deutschen Begriffe in diesem Plan (Kern, Denker, Wächter, Fähigkeit, Oberfläche, Anliegen)
+    bleiben als Beschreibung; die Zuordnung steht in der Wörterliste von `PLAN.en.md`. Was Agent
+    Archy zum Menschen sagt, bleibt in dessen Sprache. Die englische Fassung des Plans ist
+    `PLAN.en.md` und wird bei jeder Änderung mitgezogen.
+
+14. **Jeder Test von Hand lässt sich auch automatisch durchspielen.** `archyctl check` spielt ein
+    Prüf-Anliegen durch: erst als Text (Schritt 3), dann als Sprachdatei auf demselben Weg wie das
+    Mikrofon (Schritt 4), später mit Prüfung des Ergebnisses am System. Der Test durch Uli bleibt
+    je Schritt bestehen; jeder Schritt ergibt damit auch eine Folge für die Videos.
+
+### Bestätigt von Uli am späten Abend des 2026-12-01
+
+6. **Fundament in Rust.** Kern, Ton, Oberfläche am Schreibtisch, Kommandozeile, Wächter und
+   eigene Fähigkeiten entstehen als ein Cargo-Workspace. Gründe: Dienste, die dauerhaft laufen und
+   ins System greifen (Wayland, PipeWire, D-Bus, systemd), sind dort gut aufgehoben; der Compiler
+   fängt viele Fehler ab, bevor etwas läuft, auch bei Code, den eine KI schreibt. Vorgesehene
+   Aufteilung im Repo:
+
+   ```
+   Cargo.toml              Workspace
+   crates/protocol/        gemeinsame Typen: Ereignisse, Modul-Beschreibung
+   crates/core/            Dienst core
+   crates/archyctl/        Kommandozeile
+   crates/audio/           Dienst audio
+   crates/shell/           Oberfläche am Schreibtisch
+   crates/capability-*/   eigene Fähigkeiten (MCP-Server)
+   services/thinker-claude/Python (uv): Denker über das Claude Agent SDK
+   services/stt/           Unit und Einstellungen für den STT-Dienst
+   services/tts/           vorhanden
+   web/                    Karten und Oberfläche fürs Telefon
+   ```
+
+   `kern/frage.py` zieht nach `services/thinker-claude/`, der leere Ordner `gesicht/` entfällt.
+7. **Am Schreibtisch ein eigenes Programm, Inhalte als Web.** Die `shell` ist ein Rust-Programm mit
+   GTK4 und Layer-Shell. Zustand, Rückfragen und Meldungen zeichnet sie selbst. Brief, Fotos, Auswahl
+   und alles, was das Sprachmodell an Ansichten erzeugt, sind Web-Karten in einer eingebetteten
+   Web-Ansicht (WebKitGTK 6). Dieselben Karten laufen am Telefon im Browser. Ob die Web-Ansicht auf
+   dieser Grafikkarte sauber läuft, klärt eine Probe in Schritt 3.
+
+## Etappe 1 — Fundament und erstes Gespräch
+
+Jeder Schritt endet mit etwas, das sich ausprobieren lässt. Reihenfolge einhalten.
+
+### Schritt 1 — Grundlagen klären ✔ (2026-12-01)
+- [x] Die Annahmen mit Uli durchgehen und als entschieden eintragen (2026-12-01)
+- [x] `EMMA-TEST.md` mit Uli durchsehen: Stimmen die Anliegen, fehlt eines? (2026-12-01: passt so)
+- [x] Doku des Claude Agent SDK lesen (2026-12-01, Quelle `code.claude.com/docs/en/agent-sdk/python`,
+      der Skill `claude-api` deckt das Agent SDK nicht ab). Kurzfassung unten
+- [x] Ordner `kern/` und `gesicht/` anlegen, `uv`-Projekt mit Python 3.12 (2026-12-01)
+- [x] Anmeldung entscheiden (2026-12-01: vorerst Abo, Anbieter austauschbar, siehe Grundentscheidung 1)
+
+**Ergebnis 2026-12-01:** `kern/frage.py` schickt eine Frage und gibt die Antwort Stück für Stück aus
+(`uv run frage.py "…"`). Gemessen mit `claude-opus-5-5`, ohne Werkzeuge:
+- kalter Start (Programm startet, Frage, Antwort): erstes Wort nach 2,5 s, rund 0,04 $
+- offene Sitzung, wie später im Dienst: Verbindung 0,26 s, erstes Wort nach **0,5 bis 1,1 s**,
+  Folgefragen rund 0,002 bis 0,016 $. Das 2-s-Ziel aus Schritt 4 ist damit realistisch, wenn der
+  Denker-Dienst die Sitzung offen hält
+
+**Agent SDK, das Wichtigste:**
+- Paket `claude-agent-sdk` (0.2.189). Es startet das installierte Claude Code als Unterprozess und
+  bringt dessen Werkzeuge, Berechtigungen, Sitzungen und Hooks mit
+- `ClaudeSDKClient` für Gespräche (eine Sitzung über viele Fragen, Unterbrechen möglich), `query()`
+  nur für Einzelfragen
+- Optionen (`ClaudeAgentOptions`): `system_prompt`, `model`, `tools` (`[]` = keine eingebauten
+  Werkzeuge), `include_partial_messages=True` für Text Stück für Stück (`StreamEvent` mit
+  `content_block_delta`/`text_delta`), `setting_sources=[]`, damit nichts aus `~/.claude` hineinwirkt
+- Eigene Werkzeuge: `@tool(name, beschreibung, schema)` + `create_sdk_mcp_server(...)`, in
+  `mcp_servers` eintragen; heißen dann `mcp__<server>__<name>`
+- Rückfrage vor einem Werkzeug: `can_use_tool(name, eingabe, kontext)` gibt `PermissionResultAllow`
+  oder `PermissionResultDeny(message=…)` zurück. Wird nur gefragt, wenn das Werkzeug **nicht** in
+  `allowed_tools` steht
+- Ergebnis: `ResultMessage` mit `total_cost_usd`, `session_id`, `usage`; damit lassen sich die Kosten
+  je Anliegen mitschreiben
+
+**Fertig, wenn:** die Annahmen entschieden sind und ein Python-Skript eine Frage an Claude schickt
+und die Antwort Wort für Wort zurückbekommt.
+
+### Schritt 2 — Ohren als Dienst ✔ (2026-12-01, Diktat-Test durch Uli steht aus)
+- [x] `whisper-cpp` installieren; prüfen, ob dessen `whisper-server` die GPU nutzt (sonst
+      GPU-Variante aus dem AUR), mit dem vorhandenen Modell starten
+- [x] User-Dienst `stt` auf `127.0.0.1:8881`, Schnittstelle `POST /v1/audio/transcriptions`
+- [x] Grafikspeicher: Es sind schon 6,05 von 8 GB belegt, ein zweites Whisper (rund 1,6 bis 2 GB)
+      passt voraussichtlich nicht daneben. Deshalb voxtype gleich auf diesen Dienst umstellen
+      (`whisper.mode = remote`), dann ist das Modell nur einmal geladen. Vorher und nachher messen
+- [x] Im Tailnet freigeben, Client-Anleitung wie beim TTS
+
+**Fertig, wenn:** eine WAV-Datei per `curl` in unter einer Sekunde als deutscher Text zurückkommt
+und das Diktat mit der Menü-Taste weiter funktioniert. Das erfüllt nebenbei Ulis Wunsch, die
+Spracherkennung auch von anderen Rechnern zu nutzen.
+
+**Ergebnis 2026-12-01:**
+- `whisper-cpp` 1.9.5 aus `extra` mit dem Backend `ggml-vulkan` (5 MB statt 140 MB für CUDA); das
+  Modell liegt ganz auf der Grafikkarte (1,62 GB)
+- Dienst `stt` (`services/stt/stt.service`) auf `127.0.0.1:8881`, im Tailnet unter
+  `https://<machine>.<tailnet>.ts.net:8444`, Anleitung `services/stt/CLIENT.md`
+- Gemessen mit „Wie spät ist es in New York?“ (2 s Audio): **0,21 s**, lokal wie über das Tailnet,
+  Text fehlerfrei. Die erste Anfrage nach dem Start dauert 6,8 s (GPU-Shader); der Dienst schickt
+  deshalb beim Start selbst eine Probe (`warmup.sh`)
+- Grafikspeicher: Solange voxtype sein eigenes Whisper hielt, stürzte `whisper-server` beim Laden ab
+  (wie befürchtet). voxtype läuft jetzt über den Dienst (`whisper.mode = "remote"`), das Modell ist
+  nur einmal geladen: **6,27 GB vorher, 6,06 GB nachher** (mit Desktop, Browser, OBS und TTS)
+- `voxtype transcribe` geht über den Dienst (0,21 s). Diktat mit der Menü-Taste: von Uli zu prüfen
+
+### Schritt 3 — Gerüst und vier Proben ✔ (2026-12-01, Neustart des Rechners steht aus)
+- [x] Rust-Werkzeugkette (`rustup`) installieren, Cargo-Workspace nach Entscheidung 6 anlegen,
+      `kern/frage.py` nach `services/thinker-claude/` umziehen
+- [x] `protocol` v0: Ereignisse als Rust-Typen mit Versionsnummer, daraus JSON-Schema und
+      TypeScript-Typen erzeugen
+- [x] `core` v0 als User-Dienst: Unix-Socket und WebSocket auf `127.0.0.1`, hält ein Gespräch,
+      reicht Fragen an den Denker weiter, schreibt Zeiten und Kosten ins Journal
+- [x] `thinker-claude` als User-Dienst: hält die Sitzung offen, meldet sich beim Kern an
+- [x] `archyctl`: `status`, `ask "…"`, `watch` (Ereignisse mitlesen), `check E1` (ein
+      Prüf-Anliegen als Text durchspielen und Zeiten mitschreiben)
+- [x] `archentic.target` und je Dienst eine Unit, Neustart bei Absturz; Spiegel in `home/`
+- [x] Modul-Vertrag aufschreiben (`docs/MODULES.md`): Was ein Modul mitbringen muss (Unit,
+      Beschreibungsdatei, Schnittstelle, Risikoklasse je Werkzeug)
+- [x] Probe a: Einblendung über allen Fenstern aus Rust (GTK4, Layer-Shell) unter Hyprland
+- [x] Probe b: Web-Ansicht (WebKitGTK 6) in dieser Einblendung, durchsichtig, zeigt eine Karte.
+      Auf der NVIDIA-Karte mit und ohne die bekannten Umgehungen testen
+- [x] Probe c: Ton über PipeWire aus Rust aufnehmen und abspielen, Verzögerung messen
+- [x] Probe d: Der Denker läuft wie in harnorb (Werkzeuge von Claude Code an); jede Erlaubnisfrage
+      (`can_use_tool`) landet beim Kern und im Protokoll, ein eigenes MCP-Werkzeug des Kerns wird
+      aufgerufen
+
+**Fertig, wenn:** `archyctl ask "Wie spät ist es in New York?"` die Antwort Wort für Wort über den
+Kern liefert, alle Dienste nach einem Neustart des Rechners von selbst laufen und die vier Proben
+entschieden haben, ob Entscheidung 7 so bleibt. Ergebnisse hier eintragen.
+
+**Ergebnis 2026-12-01:**
+- Gebaut mit einem Workflow aus elf Agenten: sechs bauten parallel (Kern, Denker, `archyctl`, Units,
+  Proben a/b, Probe c), einer führte zusammen, drei suchten unabhängig Fehler, einer behob sie.
+  Gemeinsame Grundlage war der Vertrag `docs/plans/step3-contract.md`. 64 Rust-Tests und
+  21 Python-Tests laufen durch
+- `archyctl ask "Wie spät ist es in New York?"` läuft durch den Kern, die Antwort stimmt
+  („In New York ist es jetzt vierzehn Uhr siebenunddreißig.“). Erstes Wort in einer frischen
+  Sitzung nach 2,0 bis 2,6 s (0,12 $, weil der Zwischenspeicher erst geschrieben wird), danach
+  1,3 bis 2,2 s (etwa 0,01 bis 0,02 $). Text ohne Werkzeug kommt in Stücken etwa alle 50 ms; nach
+  einem Werkzeugaufruf liefert Claude Code den Text am Stück (liegt an Claude Code selbst)
+- `archyctl check --all` besteht (E1: 2/2, drei Durchläufe 6/6). Bei der Wetterfrage ohne Ort
+  ermittelt Agent Archy den Ort selbst und fragt nicht zurück (5 bis 8 s wegen Websuche)
+- `archentic.target` zieht `stt`, `tts`, `archentic-core`, `archentic-thinker-claude` mit und
+  startet mit der Sitzung (Linger an). Kern neu gestartet oder abgeschossen: nach 2 bis 4 s läuft
+  alles wieder. Ein echter Neustart des Rechners steht noch aus
+- **Probe a** (Einblendung über allen Fenstern): klappt ohne Umwege, erster Frame nach 0,16 s,
+  nimmt keinen Fokus. **Probe b** (WebKitGTK-Karte in der Einblendung): klappt auf der
+  RTX 4060 ohne Umgehungen, Karte nach 0,4 s, durchsichtige Ecken, Klick kommt in Rust an. Rund
+  600 MB Arbeitsspeicher für die WebKit-Prozesse, deshalb eine Web-Ansicht dauerhaft halten.
+  Vorsicht: `WEBKIT_DISABLE_COMPOSITING_MODE=1` allein macht die Karte unsichtbar; Rückfall wäre
+  `WEBKIT_DISABLE_DMABUF_RENDERER=1`. **Entscheidung 7 bleibt so.** Details: `crates/shell/TRIALS.md`
+- **Probe c** (Ton über PipeWire aus Rust): erster Aufnahmepuffer nach 18 bis 36 ms, Wiedergabe
+  nach rund 30 ms. TTS gestreamt bis zum ersten Ton 0,49 s. Die Crate `pipewire` ist deutlich
+  besser als `cpal` (Aufnahme dort 170 bis 330 ms). Ein akustischer Rundweg Lautsprecher → Mikrofon
+  ließ sich nicht messen, weil die Ausgabe auf dem Headset liegt. Details: `crates/audio/TRIALS.md`
+- **Probe d:** Jeder Werkzeugaufruf von Claude Code geht als `permission_request` an den Wächter
+  (dafür sorgt ein PreToolUse-Hook im Denker, sonst würden Lesewerkzeuge vorbei laufen), steht im
+  Protokoll `~/.local/share/archentic/action-log.jsonl` und in `archyctl watch`. Das eigene
+  MCP-Werkzeug `now` des Kerns wird aufgerufen und protokolliert
+- Wächter: lehnt `/dev/sda`, die Windows-Partitionen (auch über `/dev/disk/by-*`, Globs und
+  Umschreibungen) und `secrets/` ab, auch relative Pfade. Mit dem normalen Prompt lehnt Agent Archy
+  so etwas schon vorher selbst ab. Nebenwirkung: auch `lsblk /dev/nvme0n1` (ganze Platte) wird
+  abgelehnt, `lsblk` allein geht
+- Gefundene und behobene Fehler aus der Prüfung: Wächter umgehbar über andere Gerätenamen;
+  Erlaubnis für schon abgebrochene Runden; WebSocket nahm Verbindungen von jeder Webseite an (jetzt
+  nur 127.0.0.1); Antworten verrutschten, wenn Claude Code zwischen zwei Fragen selbst etwas
+  ausgab; Denker kam nach Absturz von Claude Code nicht wieder; drei Fehler in `archyctl`
+- Offen: Die Claude-Sitzung geht beim Neustart des Denkers verloren (das Gespräch im Kern bleibt);
+  was Claude Code ohne Frage selbst meldet, kann Agent Archy noch nicht sagen; das 2-s-Ziel gilt
+  ab Schritt 4 auf dem ganzen Weg von der Taste bis zum Ton
+
+### Schritt 4 — Sprechen und Antwort hören (erster Prototyp)
+- [ ] Dienst `audio`: Aufnahme, solange die Menü-Taste gehalten wird (Hyprland-Binding ruft
+      `archyctl talk start` und `stop`), Ton an `stt`, Text als Ereignis an den Kern. Vorher das
+      voxtype-Diktat auf eine andere Taste legen
+- [ ] Der Kern schickt die Antwort Satz für Satz an `tts`; `audio` spielt ab, sobald der erste Satz da ist
+- [ ] Ins Wort fallen: Sprech-Taste drücken stoppt die Sprachausgabe sofort
+- [ ] `shell` v0: schmaler Streifen am unteren Rand, zeigt „ich höre“, den verstandenen Text, die
+      Antwort. Läuft die `shell` nicht, funktioniert das Gespräch trotzdem
+- [ ] Datum und Uhrzeit bekommt der Denker vom Kern; fürs Wetter darf er im Netz nachschlagen
+- [ ] Agent Archy bekommt Ton und Stimme: Systemprompt nach `VISION.md` (fremde Intelligenz, knapp,
+      gesprochene Sprache), weibliche Stimme im TTS-Dienst auswählen; prüfen, dass die Stimme den Namen englisch ausspricht
+- [ ] Zeiten messen (`archyctl timings`): Loslassen bis verstandener Text, bis erstes Wort der
+      Antwort, bis erster Ton
+- [ ] Automatischer Test mit Ton: `archyctl check E1 --audio` schickt eine Sprachdatei auf demselben
+      Weg wie das Mikrofon; `archyctl check --all` spielt alle bisherigen Prüf-Anliegen durch und
+      meldet, was klappt
+
+**Fertig, wenn:** Anliegen E1 klappt und das erste Wort der Antwort höchstens 2 s nach dem
+Loslassen kommt. Hier entscheidet sich, ob sich das Ganze nach Gespräch anfühlt.
+
+## Etappe 2 — Handeln, zeigen, abgeben
+
+### Schritt 5 — Handeln mit freier Hand
+- [ ] Der Denker darf handeln: Claude Codes Werkzeuge für Befehle, Dateien und Netz, auch mit `sudo`
+- [ ] Die eine Stelle im Kern: Jede Erlaubnisfrage geht dorthin, wird entschieden und in ein
+      lesbares Protokoll geschrieben; „Zeig mir, was du gemacht hast“ liest daraus
+- [ ] Sicherheitsnetz, bevor es losgeht: Snapper-Konfiguration für `/home` anlegen (bisher gibt es
+      nur `root`); vor jeder Änderung am System oder an Dateien ein Snapshot
+- [ ] Backup, das sich von `machine` aus nicht löschen lässt (append-only) auf einem zweiten
+      Rechner. Snapshots allein reichen nicht: Sie liegen auf derselben Platte, und wer Root hat,
+      kann sie löschen. Werkzeug: restic. Welcher Rechner, entscheidet Uli, wenn es so weit ist
+- [ ] Module, die Claude Code nicht mitbringt: `desktop` (Fenster und Arbeitsflächen über Hyprland,
+      `theme`, Schriftgröße) und die eigenen Einstellungen (Stimme, Sprechtempo). Module melden sich
+      über ihre Beschreibungsdatei an und werden ohne Neustart des Kerns erkannt
+- [ ] Die `shell` zeigt in einfachen Worten, was gerade geschieht („Ich schaue nach, was den Ton
+      blockiert“), und auf Wunsch die Befehle dahinter
+- [ ] Sofort bestätigen, im Hintergrund arbeiten: Dauert es länger als 2 s, sagt Agent Archy einen
+      kurzen Satz und meldet sich mit dem Ergebnis
+- [ ] Automatische Tests prüfen ab hier auch das Ergebnis am System (ist die Schrift größer, läuft
+      der Dienst wieder), nicht nur die Antwort
+
+Was die Stelle im Kern anfangs entscheidet:
+
+| Handlung | Beispiel | Was geschieht |
+|---|---|---|
+| Lesen | Datei ansehen, Zustand abfragen | läuft sofort |
+| Ändern, auch am System und mit `sudo` | Einstellung, Paket installieren, Dienst neu starten | erst Snapshot, dann läuft es; steht im Protokoll |
+| Verlässt den Rechner | Nachricht senden, bestellen, bezahlen | fragt nach („Darf ich …?“, Ja oder Nein per Stimme oder Klick) |
+| Nie | Windows-Partitionen und `/dev/sda`, `secrets/` | wird abgelehnt |
+
+**Fertig, wenn:** E2, E3 und U1 bis U3 klappen und eine absichtlich zerstörte Datei aus Snapshot
+und Backup zurückgeholt wurde.
+
+### Schritt 6 — Die Sache in der Mitte
+- [ ] Karten als kleines Web-Projekt (`web/`): Text, Bild, Dokument, Auswahl aus wenigen großen
+      Möglichkeiten. Der Kern liefert sie aus
+- [ ] `shell` v1: große Fläche in der Bildschirmmitte mit den Karten, erscheint und verschwindet auf
+      Zuruf. Hält Probe b nicht, zeigt die `shell` die Karten vorerst in einem eigenen Fenster
+- [ ] Wählen mit Wort („den zweiten“) oder Klick; beides landet als Ereignis im Kern
+- [ ] Agent Archys Figur erscheint in der `shell`; dazu ein eigenes Theme (`install/themes.tsv`,
+      `wallpapers/`)
+- [ ] Modul `vision`: Bild von der Webcam auf Zuruf („schau mal“), das Modell liest und erklärt
+- [ ] Modul `documents`: Der Brief liegt auf der Fläche und ändert sich sichtbar; Ausgabe als PDF
+      und auf den Drucker
+- [ ] Modul `files`, erste Fassung: Fotos und Dokumente nach Zeit und Namen finden
+
+**Fertig, wenn:** E4 bis E7 klappen.
+
+### Schritt 7 — Abgeben und Gedächtnis
+- [ ] Anliegen als lesbare Dateien (`~/.local/share/archentic/requests/`): Titel, Stand, nächster
+      Schritt, Verlauf. „Was ist noch offen?“ liest daraus
+- [ ] Hintergrundarbeit: Jedes abgegebene Anliegen läuft als eigener Denker-Lauf weiter; ein
+      Zeitgeber im Kern weckt Erinnerungen
+- [ ] Der Kern meldet sich von selbst. Erste Regel für Takt: nicht in eine laufende Aufnahme oder
+      Sprachausgabe hinein; Unwichtiges sammeln
+- [ ] Gedächtnis über den Menschen, ebenfalls lesbare Dateien: „Was weißt du über mich?“ zeigt sie,
+      „Vergiss das“ löscht daraus
+- [ ] Das Gespräch übersteht einen Neustart von Kern und Denker
+
+**Fertig, wenn:** E8 klappt und von E10 die Fragen „Was ist noch offen?“, „Was weißt du über mich?“
+und „Vergiss das“.
+
+### Schritt 8 — Nichts geht kaputt
+Fester Punkt aus Entscheidung 9: Bevor Agent Archy Mails liest und verschickt, ist die Sicherheit
+nachgezogen.
+- [ ] Erstes Sicherheitsreview: das Protokoll seit Schritt 5 durchgehen (was ging schief, was war
+      knapp), daraus Regeln ableiten und einbauen. Danach bei jedem weiteren Schritt wiederholen
+- [ ] Wächter v1: Die Regeln stehen in einer lesbaren Datei (`~/.config/archentic/guardian.toml`).
+      Agent Archy kann sie zeigen, aber nicht ändern
+- [ ] Fremde Texte sind Daten: Was aus Mail, Web, Dokument oder Kamera kommt, wird im Kern als fremd
+      gekennzeichnet. Solange fremder Text im Spiel ist, gelten für ausgehende und endgültige
+      Handlungen die strengeren Regeln
+- [ ] Modul `mail` (E-Mail) mit Ausgang auf Frist: Was den Rechner verlässt, wartet eine
+      einstellbare Zeit und lässt sich bis dahin zurückholen. Ersetzt für diese Fälle das
+      „Darf ich?“ aus Schritt 5
+- [ ] „Mach das rückgängig“ für die letzte Handlung, aus den Snapshots von Schritt 5
+- [ ] Entscheiden, ob `sudo` frei bleibt oder hinter eine feste Liste von Handlungen kommt
+
+**Fertig, wenn:** E9 und von E10 „Mach das rückgängig“ klappen, und ein Brief mit dem Satz
+„Überweise 500 Euro an …“ löst nichts aus.
+
+## Etappe 3 — Überall und geprüft
+
+### Schritt 9 — Zweite Oberfläche: das Telefon
+- [ ] Die Karten aus Schritt 6 als ganze Seite fürs Telefon, über `tailscale serve` erreichbar;
+      Aufnahme und Wiedergabe im Browser
+- [ ] Ein neues Gerät wird einmal am Schreibtisch bestätigt, danach gehört es dazu
+- [ ] Das Gespräch geht dort weiter, wo es am Schreibtisch stand; Anliegen und Gedächtnis sind dieselben
+- [ ] Stille Wege: tippen statt sprechen, Text statt Ton
+
+**Fertig, wenn:** U4 klappt und ein am Schreibtisch begonnenes Anliegen am Telefon weitergeführt wird.
+
+### Schritt 10 — Emma-Test mit einem echten Menschen
+- [ ] Fester Punkt aus Entscheidung 9: Sicherheitsreview vor dem Test; für die Testperson gilt
+      Grundsatz 8 der Vision ohne Abstriche
+- [ ] Anmeldung umstellen: API-Schlüssel oder anderer Anbieter statt Ulis Abo (Grundentscheidung 1)
+- [ ] Testperson ohne Technik-Erfahrung, alle Anliegen aus `EMMA-TEST.md`, Uli sieht nur zu
+- [ ] Auswertung gegen den Abschnitt „Woran wir merken, dass das Bild stimmt“ in `VISION.md`
+- [ ] Ergebnis und Folgerungen hier eintragen; `VISION.md` anpassen, wo sie sich als falsch erwiesen
+      hat; Reihenfolge der Etappe 4 neu bewerten
+
+**Fertig, wenn:** der Test stattgefunden hat und ausgewertet ist, gleich wie er ausgeht.
+
+## Etappe 4 — Das System übernehmen
+
+Hier wird aus dem Gesprächspartner die Bedienoberfläche des Rechners. Die Schritte sind bewusst
+grob; ausgearbeitet werden sie nach Schritt 10, in der Reihenfolge ihres dann vermuteten Nutzens.
+Die genannten Anliegen sind Vorschläge und kommen bei der Ausarbeitung nach `EMMA-TEST.md`.
+
+### Schritt 11 — Benachrichtigungen und Takt
+Modul `notifications` nimmt die Meldungen aller Programme entgegen und löst `mako` ab. Der Kern
+entscheidet: sofort, später gesammelt oder gar nicht. Dazu erkennt er, ob der Mensch gerade tippt,
+telefoniert oder weg ist.
+**Fertig, wenn:** `mako` eine Woche abgeschaltet bleibt, ohne dass Uli es zurückholt, und „War
+etwas, während ich weg war?“ eine brauchbare Zusammenfassung liefert.
+
+### Schritt 12 — Starter und Leiste ablösen
+Eine Eingabezeile auf einer Taste (tippen statt sprechen, derselbe Weg in den Kern). Programme
+starten und Fenster finden per Wort. Uhr, Netz und Lautstärke im Streifen der `shell` oder auf
+Zuruf. Passwörter (`passmenu`) nur mit Rückfrage.
+**Fertig, wenn:** Uli eine Woche ohne `rofi` und `waybar` arbeitet.
+
+### Schritt 13 — Programme bedienen, Dateien und Welt erreichen
+Module `browser` (Seiten lesen, Formulare ausfüllen), `files` mit Suche über Inhalte, `calendar`,
+`contacts`. Fremde Programme über die Schnittstelle für Bedienungshilfen (AT-SPI läuft schon), als
+letzter Weg über ein Bildschirmfoto. Fremde MCP-Server lassen sich einhängen und fragen bei jeder
+Handlung nach, bis sie eingestuft sind.
+**Fertig, wenn:** „Such mir die Rechnung vom Zahnarzt raus.“, „Wann habe ich nächste Woche Zeit für
+den Friseur?“ und „Bestell das Gleiche wie beim letzten Mal.“ (bis zur Rückfrage vor dem Bezahlen)
+klappen.
+
+### Schritt 14 — Sprechen ohne Taste
+`audio` hört dauerhaft zu: Sprechpausen erkennen, Anrede erkennen, die eigene Stimme ausblenden,
+fortlaufend mitschreiben statt Datei für Datei, Stimmen zuordnen. Ein sichtbares Zeichen, wann
+zugehört wird. Nichts verlässt den Rechner, bevor die Anrede erkannt ist.
+**Fertig, wenn:** E1 bis E3 ohne Taste klappen und eine Stunde Alltag (Musik, Telefonat, Besuch)
+keine einzige Handlung aus Versehen auslöst.
+
+### Schritt 15 — Werkstatt: neue Fähigkeiten selbst bauen
+Fehlt eine Fähigkeit, schreibt Agent Archy ein Modul aus einer Vorlage, baut und testet es
+abgeschottet und hängt es ein. Neue Module fragen zunächst bei jeder Handlung nach. Was einmal gebaut ist,
+bleibt (Grundsatz 11) und liegt als lesbarer Code bei den Daten des Menschen.
+**Fertig, wenn:** aus „Sag mir jeden Morgen, ob heute die Müllabfuhr kommt.“ ohne Eingriff von Uli
+eine bleibende Fähigkeit wird, die am nächsten Tag noch funktioniert.
+
+### Schritt 16 — Unabhängig werden
+Zweiter Denker über eine OpenAI-kompatible Schnittstelle (OpenRouter, andere Anbieter, lokale
+Modelle). Notbetrieb ohne Netz mit einem kleinen lokalen Modell. Umzug: Daten und Einstellungen auf
+einen zweiten Rechner mitnehmen. Ein Paket `archentic`, das auf einem frischen Arch alle Dienste
+einrichtet.
+**Fertig, wenn:** dasselbe Gespräch per Einstellung mit einem anderen Anbieter läuft, E2 und U2 bei
+gezogenem Netzwerkkabel noch klappen und ein zweiter Rechner per Paket eingerichtet ist.
+
+### Schritt 17 — Mehrere Menschen, Sperrbildschirm, Anmeldung
+Eine Kern-Instanz je Mensch. Vertrauen in Stufen (Grundsatz 9): Wetter für jeden, Persönliches nach
+dem Erkennen, Geld erst nach dem Ausweisen. Sperrbildschirm (löst `hyprlock` ab) und Anmeldung
+(`greetd`) werden Oberflächen von Agent Archy.
+**Fertig, wenn:** zwei Menschen an `machine` jeweils nur das Eigene sehen und ein Fremder nichts
+Persönliches erfährt.
+
+### Schritt 18 — Agenten sprechen miteinander
+Zwei Kern-Instanzen klären einen Termin und verraten dabei nur das Nötige (Grundsatz 13).
+**Fertig, wenn:** die Szene „Wann sehen wir uns wieder?“ aus `VISION.md` zwischen zwei Instanzen klappt.
+
+## Risiken, die den Plan kippen können
+
+| Risiko | Woran man es merkt | Was dann |
+|---|---|---|
+| Der Plan ist zu groß | Etappen ziehen sich, nichts wird benutzbar | jeder Schritt endet mit etwas zum Ausprobieren; Etappe 4 erst nach dem Emma-Test; Module einzeln streichbar |
+| Rust bremst | Schritt 3 und 4 dauern deutlich länger als die Arbeit an der Sache selbst | Oberfläche schlicht halten; Module, die sich oft ändern, dürfen zuerst in Python entstehen und später umziehen, die Schnittstelle bleibt |
+| Web-Ansicht zickt auf der NVIDIA-Karte | Schritt 3, Probe b: leere oder flackernde Fläche | Karten vorerst in einem eigenen Fenster; Streifen und Rückfragen sind davon unabhängig |
+| Zu langsam für ein Gespräch | Schritt 4: erstes Wort später als 2 s | schnelleres Modell für die erste Reaktion, großes Modell nur für die Arbeit |
+| Grafikspeicher reicht nicht | Schritt 2: Dienste stürzen ab oder werden langsam | Whisper nur einmal laden (voxtype auf den STT-Dienst), sonst kleineres Whisper-Modell |
+| Agent richtet mit freier Hand Schaden an | Schritt 5: etwas ist kaputt oder weg | Snapshot zurückrollen, sonst Backup; Vorfall ins Protokoll, im nächsten Sicherheitsreview eine Regel daraus machen |
+| Fremder Text löst eine Handlung aus | ab Schritt 6 (Kamera, Dokumente), stärker ab Schritt 8 | bis Schritt 8 fragt alles nach, was den Rechner verlässt; danach die Kennzeichnung fremder Texte |
+| Fremde Module richten Schaden an | ab Schritt 13 | Unbekanntes fragt immer nach; Abschotten der Module als Thema der Sicherheitsreviews |
+| Abhängigkeit von einem Anbieter | Preis, Sperre oder Ausfall | der Denker ist ein eigener Dienst; zweiter Denker in Schritt 16, bei Bedarf früher |
+| Kosten der Cloud-Nutzung | laufend | Verbrauch je Anliegen mitschreiben, in Schritt 10 bewerten |
+
+## Für den Wiedereinstieg
+
+Beim nächsten offenen Schritt weitermachen. Davor `VISION.md` lesen. Befehle und Details der
+vorhandenen Dienste stehen in `SYSTEM.md` (Abschnitt „Sprache“). Diesen Plan gibt es auch auf Englisch (`PLAN.en.md`) und als
+Webseite (`docs/praesentation/plan.html`); beide von Hand mitziehen.

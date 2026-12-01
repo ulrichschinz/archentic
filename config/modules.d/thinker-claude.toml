@@ -1,0 +1,24 @@
+# Module manifest (format see docs/MODULES.md). Installed to ~/.config/archentic/modules.d/.
+manifest = 0
+name = "thinker-claude"
+kind = "thinker"
+description = "Claude Code through the Claude Agent SDK; one open session, Claude Code tools on"
+version = "0.1.0"
+unit = "archentic-thinker-claude.service"
+languages = ["de"]
+
+[[interface]]
+type = "events"
+side = "client"
+role = "thinker"
+endpoint = "ws://127.0.0.1:8890/events"
+protocol = 0
+
+# The tools of Claude Code (Bash, Read, Edit, WebFetch, ...) are not listed one by one: every call
+# reaches the core as permission_request and is decided by the guardian (decision 9).
+
+[paths]
+config = "~/.config/archentic/thinker-claude.toml"
+
+[check]
+command = "archyctl check E1"

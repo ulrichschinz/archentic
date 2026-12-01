@@ -1,0 +1,15 @@
+[project]
+name = "tts-server"
+version = "0.1.0"
+description = "OpenAI-kompatibler TTS-Server (Qwen3-TTS) fuer das Tailnet"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # CUDA-Graph-Beschleunigung fuer Qwen3-TTS (ca. 3-4x schneller als das offizielle qwen-tts)
+    "faster-qwen3-tts==0.5.4",
+    # neuere transformers-Versionen brechen beim Laden des Modells (getestet 2026-12-01 mit 5.24.1)
+    "transformers==5.15.1",
+    "torch",
+    "numpy",
+    "fastapi",
+    "uvicorn",
+]

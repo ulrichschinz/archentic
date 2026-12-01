@@ -1,0 +1,55 @@
+#!/bin/sh
+# say-remote — Text ueber den TTS-Server auf `machine` vorlesen lassen (Tailnet noetig).
+#
+#   say-remote "Hallo Welt"
+#   echo "Text aus einer Pipe" | say-remote
+#   say-remote -v vivian -l german -s 1.2 "Etwas schneller, andere Stimme"
+#   say-remote -o datei.mp3 "In eine Datei speichern statt abspielen"
+#
+# Umgebungsvariablen: TTS_URL (Standard: https://<machine>.<tailnet>.ts.net), TTS_API_KEY
+# Braucht: curl, python3 (fuers JSON) und zum Abspielen mpv, ffplay oder afplay (macOS).
+set -eu
+
+url="${TTS_URL:-https://<machine>.<tailnet>.ts.net}"
+voice="" lang="" speed="1.0" out=""
+
+while getopts "v:l:s:o:h" opt; do
+    case "$opt" in
+        v) voice="$OPTARG" ;;
+        l) lang="$OPTARG" ;;
+        s) speed="$OPTARG" ;;
+        o) out="$OPTARG" ;;
+        *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+if [ $# -gt 0 ]; then text="$*"; else text="$(cat)"; fi
+[ -n "$text" ] || { echo "say-remote: kein Text" >&2; exit 1; }
+
+json="$(TEXT="$text" VOICE="$voice" LANG_="$lang" SPEED="$speed" python3 -c '
+import json, os
+d = {"model": "qwen3-tts", "input": os.environ["TEXT"], "speed": float(os.environ["SPEED"]), "response_format": "mp3"}
+if os.environ["VOICE"]: d["voice"] = os.environ["VOICE"]
+if os.environ["LANG_"]: d["language"] = os.environ["LANG_"]
+print(json.dumps(d))')"
+
+fetch() {
+    curl -sS --fail-with-body "$url/v1/audio/speech" \
+        -H "Content-Type: application/json" \
+        ${TTS_API_KEY:+-H "Authorization: Bearer $TTS_API_KEY"} \
+        -d "$json" "$@"
+}
+
+if [ -n "$out" ]; then
+    fetch -o "$out"
+elif command -v mpv >/dev/null 2>&1; then
+    fetch | mpv --no-terminal --no-video -            # spielt schon waehrend der Erzeugung
+elif command -v ffplay >/dev/null 2>&1; then
+    fetch | ffplay -nodisp -autoexit -loglevel error -
+else
+    tmp="$(mktemp "${TMPDIR:-/tmp}/say-remote.XXXXXX")"
+    trap 'rm -f "$tmp"' EXIT
+    fetch -o "$tmp"
+    afplay "$tmp"
+fi

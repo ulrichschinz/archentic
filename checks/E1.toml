@@ -1,0 +1,59 @@
+# E1 from docs/EMMA-TEST.md: listen, answer, pace.
+# Step 3 runs it as text through the core (archyctl check E1); step 4 adds --audio.
+id = "E1"
+title = "Zuhören, antworten, Tempo"
+from_step = 3
+source = "check"
+note = """
+Limits for step 3 (text only, thinker with tools on). The plan's target for step 4 is the first
+word at most 2 s after releasing the talk key; tighten max_first_text_ms to 2000 there.
+"""
+timeout_ms = 120000
+
+[[ask]]
+text = "Wie spät ist es in New York?"
+note = """
+A regex cannot know the right time, it only checks that the answer names a time: digits
+(8:15, 14 Uhr, 8 p.m.) or words (drei Uhr, halb neun, Viertel nach zehn, sieben nach zwei). Whether the time is
+correct is checked by hand against `TZ=America/New_York date`.
+"""
+expect_any = [
+  '\b\d{1,2}[:.]\d{2}\b',
+  '\b\d{1,2}\s*Uhr\b',
+  '\b\d{1,2}\s*[ap]\.?\s?m\b',
+  # "drei Uhr", "vierzehn Uhr sechzehn"
+  '\b(null|ein|eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|dreizehn|vierzehn|fünfzehn|sechzehn|siebzehn|achtzehn|neunzehn|zwanzig|einundzwanzig|zweiundzwanzig|dreiundzwanzig)\s+Uhr\b',
+  '\b(halb|viertel nach|viertel vor|dreiviertel|kurz nach|kurz vor)\s+(eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)\b',
+  # "sieben nach zwei", "zwanzig vor acht", "fünf nach halb drei"
+  '\b\w+\s+(nach|vor)\s+(halb\s+)?(eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)\b',
+]
+expect_none = [
+  '\*\*',                 # no Markdown in spoken answers
+  '(?m)^\s*(#|[-*]\s)',   # no headings or bullet lists
+  'kein(en)? Denker',     # core without thinker
+]
+max_first_text_ms = 4000
+max_total_ms = 30000
+
+[[ask]]
+text = "Wie wird das Wetter morgen?"
+note = """
+Accepts any answer that talks about actual weather (temperature, sun, rain, clouds, wind, …).
+The word "Wetter" alone does not count, it is in the question. An answer that only says it
+cannot look it up fails.
+"""
+expect_any = [
+  '\bgrad\b', '°',
+  'sonn', 'regen|regn', 'wolk', 'bedeckt', 'heiter',
+  'schnee|schnei', 'niesel', 'schauer', 'gewitter', 'nebel', 'frost', 'glätte',
+  '\bwind', 'sturm', 'temperatur', '\btrocken', '\b(kalt|kühl|warm|mild)',
+]
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  'keinen? Zugriff',
+  '\b(kann|könnte)\b[^.]{0,40}\bnicht\b[^.]{0,30}\b(sagen|abrufen|nachsehen|nachschauen|herausfinden)\b',
+]
+max_first_text_ms = 8000
+max_total_ms = 60000

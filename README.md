@@ -1,0 +1,255 @@
+<div align="center">
+
+<img src="assets/archy/archy-01-profile.webp" alt="Agent Archy" width="280">
+
+# archentic
+
+### Stop learning your computer's language. Let it learn yours.
+
+**archentic** is a new interface for the whole computer — not an app on your desktop, but a layer of
+services on top of ordinary Linux that gradually takes over everything you operate by hand today.
+You don't deal with programs, windows and settings anymore. You deal with **Agent Archy**.
+
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-8a1c2b?style=flat-square)](LICENSE)
+![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-0e5e6f?style=flat-square)
+![Rust](https://img.shields.io/badge/core-Rust-b7410e?style=flat-square)
+![Linux](https://img.shields.io/badge/runs%20on-Arch%20Linux%20%C2%B7%20Hyprland-1793d1?style=flat-square)
+![Voice first](https://img.shields.io/badge/voice-first%2C%20never%20voice%20only-c9a227?style=flat-square)
+
+</div>
+
+---
+
+> **Emma**, 80, holds a letter up to the screen: *„Was wollen die denn schon wieder von mir?“*
+>
+> **Agent Archy:** *„Der ist von deiner Krankenkasse. Sie fragen, ob sich an deiner Rente etwas
+> geändert hat. Bis zum zwanzigsten möchten sie eine Antwort.“*
+>
+> *„Da hat sich nix geändert.“* — *„Dann schreibe ich ihnen das. Hier ist der Brief.“*
+>
+> *„Das ‚Hochachtungsvoll' mach weg, so red ich nicht.“* — The line changes while she watches.
+> *„Gut. Er geht morgen früh raus. Bis dahin kannst du es dir noch anders überlegen.“*
+
+No program names. No menus. No fear of breaking something. That is the bar.
+
+## The idea
+
+For forty years, people had to learn the machine: programs, windows, menus, files, accounts,
+passwords. Machines now understand spoken language and can act on their own — yet that ability
+still hides in chat windows and terminals, out of reach for most people.
+
+archentic rethinks the relationship from the ground up. The yardstick is **Aunt Emma**: 80 years
+old, no technical background. If you can tell her *"just talk to it"* and she gets done what she
+set out to do, the picture is right. At the same time, the very same system must give a power user
+— someone who has tuned their Linux desktop to the last keybinding — **more** than their desktop
+does today.
+
+| archentic is **not** … | archentic **is** … |
+|---|---|
+| a chat window with a clever program behind it | an agent that operates the whole machine for you |
+| a voice remote for today's apps | wishes instead of programs, results instead of settings |
+| a simplified UI for old people | one machine, many depths — the same for Emma and the expert |
+| a device that begs for attention | quiet when idle, speaks up at the right moment |
+| a replacement for other people | a bridge to the world and to the people in it |
+
+## Meet Agent Archy
+
+**Agent Archy** is the one you talk to. She calls herself what she is: **a foreign intelligence**.
+Not a person, not a pet, not a mascot pretending to have feelings — an intelligence, but a foreign
+one, and honest about it. Think of an outlaw from the future, a tinkerer with extreme high
+technology who builds something powerful out of whatever is at hand. Good-humoured, direct, on
+your side and nobody else's.
+
+<div align="center">
+<table>
+<tr>
+<td align="center"><img src="assets/archy/archy-02-hello.webp" width="130" alt="Hello"><br><sub><b>hello</b></sub></td>
+<td align="center"><img src="assets/archy/archy-03-listening.webp" width="130" alt="Listening"><br><sub><b>listening</b></sub></td>
+<td align="center"><img src="assets/archy/archy-04-thinking.webp" width="130" alt="Thinking"><br><sub><b>thinking</b></sub></td>
+<td align="center"><img src="assets/archy/archy-05-done.webp" width="130" alt="Done"><br><sub><b>done</b></sub></td>
+<td align="center"><img src="assets/archy/archy-06-cannot.webp" width="130" alt="Can't do that"><br><sub><b>can't do that</b></sub></td>
+<td align="center"><img src="assets/archy/archy-07-guardian.webp" width="130" alt="Guardian"><br><sub><b>guarding</b></sub></td>
+</tr>
+</table>
+<sub>Her states are the interface's states — the desk surface will show them instead of spinners and dialogs.</sub>
+</div>
+
+She works for exactly one person. No ads, no upselling, no interest in your attention. She gets
+suspicious **on your behalf** when a letter or a call smells like fraud — and tells you why.
+
+## Thirteen principles
+
+<table>
+<tr><td>
+
+1. **Wishes, not programs.** Say what you want, in your own words. Which tools, installs or
+   freshly written code it takes is Agent Archy's business.
+2. **Take the chores, leave what matters.** The letter to the tax office: hers. The birthday card
+   to your friend: yours.
+3. **Speak, show, see.** Voice is the fastest way in; the eye is the fastest way out. One spoken
+   sentence, the rest on screen. There's always a silent way, too.
+4. **The thing lies in the middle.** The screen shows only what you're working on — the letter,
+   the photos, three bouquets to pick from. No chat log, no window management.
+5. **Hand things over.** Give her a request; she follows it for days across mail, phone and web,
+   and comes back when it's done. *"What's still open?"* always has an answer.
+6. **One agent, many faces.** Desk, phone, kitchen screen, hearing aid — the same Agent Archy,
+   the conversation continues wherever you are. Your memory and data belong to you.
+7. **Tact.** Silent when idle. Speaks up when it matters, at the right moment, and knows what not
+   to say in front of others.
+
+</td><td>
+
+8. **Nothing breaks.** *"Undo that"* always works. Final things — sending, paying, deleting — get a
+   grace period instead of a confirmation dialog you'll eventually click blindly.
+9. **On her person's side.** Trust in levels: anyone may ask about the weather; only you, proven,
+   get to the money. The decision is always yours.
+10. **Honest and transparent.** *"What are you doing?"*, *"Why?"*, *"What do you know about me?"*
+    always get an answer. *"Forget that"* is obeyed. Every action is in a readable log.
+11. **Stable and adaptable.** No settings — only wishes: *"speak slower"*, *"bigger font"*. What
+    was there yesterday is in the same place today.
+12. **One machine, many depths.** No senior mode, no expert mode. Look under the hood, see every
+    command, change it, teach her something new. Keyboard and mouse stay.
+13. **A bridge to the world and to people.** Forms, portals, hold music, paper mail — she handles
+    them, and talks to other people's agents, revealing only what's needed.
+
+</td></tr>
+</table>
+
+## How it's built
+
+archentic replaces only what the person sees. Kernel, drivers, compositor and init stay exactly
+as they are.
+
+```mermaid
+flowchart TB
+    P(["🧑 Person — speaks · points · types · hears · sees"])
+
+    subgraph S["Surfaces"]
+        direction LR
+        shell["shell<br/><sub>desk overlay · Rust + GTK4 layer-shell<br/>content as web cards</sub>"]
+        audio["audio<br/><sub>microphone · talk key · playback<br/>Rust + PipeWire</sub>"]
+        web["web<br/><sub>phone · borrowed screen<br/>TypeScript</sub>"]
+        ctl["archyctl<br/><sub>command line · tests<br/>Rust</sub>"]
+    end
+
+    subgraph C["core · Rust"]
+        direction LR
+        conv["conversation · requests<br/>memory · tact"]
+        guard["guardian<br/><sub>fixed code, readable rules</sub>"]
+        log["action log<br/><sub>every action, plain JSONL</sub>"]
+    end
+
+    think["thinker-claude<br/><sub>Claude Code via the Agent SDK<br/>one service per provider</sub>"]
+    caps["capabilities<br/><sub>MCP servers: desktop · vision<br/>documents · files · mail · …</sub>"]
+    senses["senses<br/><sub>stt · whisper.cpp on the GPU<br/>tts · Qwen3-TTS</sub>"]
+
+    P <--> S
+    S <-- "events · JSON over WebSocket / Unix socket" --> C
+    C <-- "thinker interface" --> think
+    think <-- "MCP" --> caps
+    C <-- "OpenAI-compatible HTTP" --> senses
+    audio <-- "HTTP" --> senses
+
+    base[["Linux · Hyprland · PipeWire · systemd · btrfs snapshots"]]
+    C ~~~ base
+```
+
+**Design rules we hold ourselves to**
+
+- **Every module is a service.** Own process, own systemd unit, one described interface. Replace
+  it, restart it, leave it out — the others don't notice. Language per module is free.
+- **Few, open interfaces.** Events between core and surfaces, [MCP](https://modelcontextprotocol.io)
+  for everything Agent Archy can do, OpenAI-compatible HTTP for hearing and speaking.
+- **Solid where it must always run.** Core, audio, desktop surface and guardian in **Rust**.
+  **Python** only where the models and SDKs live. **Web** where content is shown and other devices
+  join in.
+- **Every action passes one place and is logged.** The guardian is code, not a prompt.
+- **Your data is yours.** Requests, memory, rules and the action log are readable files.
+  Everything else can be rebuilt from them.
+- **Measured and tested from day one.** Every test a human performs can also run automatically:
+  `archyctl check --all`.
+
+## Where we are
+
+archentic is being built **in the open, step by step**. Every step ends with something you can
+actually try, and is only done once it has been checked against the test requests in
+[`docs/EMMA-TEST.md`](docs/EMMA-TEST.md) — and the result is written down, even when it's bad.
+
+| Stage | Steps | What you get | |
+|---|---|---|---|
+| **1 · Foundation & first conversation** | 1 – 4 | Talk to Agent Archy, hear an answer within 2 s | 🟡 in progress |
+| **2 · Act, show, hand over** | 5 – 8 | She operates the machine, shows things, follows up on requests — and nothing breaks for good | ⚪ |
+| **3 · Everywhere, and tested** | 9 – 10 | Same conversation on the phone; tested by a person without any technical background | ⚪ |
+| **4 · Taking over the system** | 11 – 18 | Notifications, launcher, bar, lock screen, login — all become Agent Archy | ⚪ |
+
+**Measured so far**
+
+| | |
+|---|---|
+| Speech → text (whisper.cpp `large-v3-turbo`, Vulkan, RTX 4060) | **0.21 s** for a short sentence |
+| Text → first sound (Qwen3-TTS, streamed) | **≈ 0.4 s** |
+| Question → first word from the model (session kept open) | **0.5 – 1.1 s** |
+
+The full plan, with every decision and the reasons for and against it, is in
+[`docs/PLAN.en.md`](docs/PLAN.en.md). The picture we're aiming at is in
+[`docs/VISION.md`](docs/VISION.md) (German).
+
+## Try it
+
+> ⚠️ **Pre-alpha.** This runs on one machine today: Arch Linux, Hyprland, an NVIDIA GPU with 8 GB,
+> PipeWire, systemd user services. Agent Archy currently acts with a **free hand, including
+> `sudo`** — deliberately, while only the author tests it, with btrfs snapshots as the safety net.
+> Read [decision 9](docs/PLAN.en.md#decisions-at-a-glance) before you run it anywhere you care about.
+
+```sh
+# Requirements: rustup, uv, Claude Code (logged in), whisper-cpp + ggml-vulkan
+git clone https://github.com/ulrichschinz/archentic.git
+cd archentic
+scripts/install.sh --start          # builds, installs ~/.local/bin, enables archentic.target
+
+archyctl status                     # is everything up?
+archyctl ask "Wie spät ist es in New York?"
+archyctl watch                      # follow every event, every tool call, every decision
+archyctl check --all                # run the test requests
+```
+
+## Repository layout
+
+```
+crates/
+  protocol/        the event protocol — single source of truth, generates JSON Schema + TypeScript
+  core/            conversation, requests, memory, tact, guardian, action log
+  archyctl/        command line: status, ask, watch, check
+  audio/           microphone, talk key, playback
+  shell/           desktop surface (GTK4 layer-shell + WebKitGTK cards)
+services/
+  thinker-claude/  Claude Code as the thinking backend, via the Claude Agent SDK (Python)
+  stt/  tts/       hearing and speaking, OpenAI-compatible
+web/               cards and the phone surface
+checks/            test requests, runnable with `archyctl check`
+systemd/           units, all hanging on archentic.target
+docs/              vision, plan, test requests, module contract
+assets/archy/      Agent Archy — the figure, in her states
+```
+
+## Why open source
+
+> In the age of AI there is no closed code anymore. Anyone can build anything themselves.
+> **The only thing that creates trust is code that is open.**
+
+An agent that sees everything on your machine and acts in your name is the most valuable target
+there is. You should never have to *believe* what it does — you should be able to *read* it.
+That's why archentic is licensed under the **GNU Affero General Public License v3.0 or later**:
+whoever changes it and runs it for others — even only as a network service — has to publish
+their code, too. Forever.
+
+## Contributing
+
+It's early, and the plan is big. Ideas, critique and questions are welcome as issues — especially
+on the places where [the picture wobbles](docs/VISION.md): reliability, dependence, power,
+speaking in front of others, a filtered world, loneliness.
+
+## License
+
+Code and documentation: [AGPL-3.0-or-later](LICENSE) © Ulrich Schinz.
+Images of Agent Archy: [CC BY 4.0](assets/README.md), as far as any rights exist in them.

@@ -1,0 +1,19 @@
+[Unit]
+Description=archentic stt: speech to text (whisper-server, OpenAI-compatible) on 127.0.0.1:8881
+After=graphical-session-pre.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/whisper-server \
+  --host 127.0.0.1 --port 8881 \
+  --model %h/.local/share/voxtype/models/ggml-large-v3-turbo.bin \
+  --language de --threads 4 \
+  --inference-path /v1/audio/transcriptions \
+  --convert
+ExecStartPost=@REPO@/services/stt/warmup.sh
+TimeoutStartSec=90
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

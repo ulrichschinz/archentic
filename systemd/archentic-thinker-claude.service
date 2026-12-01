@@ -1,0 +1,23 @@
+# archentic thinker-claude: Claude Code through the Claude Agent SDK, connected to the core.
+# Runs the uv project in the repo; the claude CLI is found in ~/.local/bin.
+[Unit]
+Description=archentic thinker-claude (Claude Agent SDK)
+Documentation=file://@REPO@/docs/MODULES.md
+PartOf=archentic.target
+After=archentic-core.service
+Wants=archentic-core.service
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO@/services/thinker-claude
+ExecStart=/usr/bin/uv run --frozen thinker-claude
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+
+[Install]
+WantedBy=archentic.target

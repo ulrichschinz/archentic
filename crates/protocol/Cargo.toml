@@ -1,0 +1,20 @@
+[package]
+name = "archentic-protocol"
+description = "archentic event protocol: the messages between core, thinker and surfaces"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "protocol"
+
+[[bin]]
+name = "protocol-gen"
+path = "src/bin/protocol-gen.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+ts-rs.workspace = true

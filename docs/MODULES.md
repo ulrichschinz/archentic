@@ -1,0 +1,299 @@
+# Modulvertrag
+
+_Angelegt 2026-12-01 in Schritt 3. Hält fest, was ein Modul mitbringen muss, damit es in archentic
+mitläuft. Der Text ist deutsch, alle Namen im Code, in Dateien und Feldern englisch (Wörterliste in
+`PLAN.en.md`)._
+
+Ein **Modul** ist ein eigener Dienst mit einer beschriebenen Schnittstelle (Bauregel 1 in `PLAN.md`,
+Entscheidung 11). Es läuft als eigener Prozess, kann ersetzt, neu gestartet oder weggelassen werden,
+ohne dass die anderen es merken. In welcher Sprache es geschrieben ist, ist gleich, solange es die
+Schnittstelle spricht.
+
+Jedes Modul bringt genau fünf Dinge mit:
+
+1. eine **systemd-User-Unit**
+2. ein **Manifest** in `~/.config/archentic/modules.d/<name>.toml`
+3. eine der drei **Schnittstellen**: Ereignisse, MCP oder OpenAI-kompatibles HTTP
+4. **Protokollierung ins Journal**, Einstellungen und Daten an festen Orten
+5. eine **Prüfung**, die `archyctl check` ausführen kann
+
+## Arten von Modulen
+
+| `kind` | Aufgabe | Schnittstelle | Beispiele |
+|---|---|---|---|
+| `core` | der Kern selbst (genau einer) | Ereignisse (Server), MCP (Server) | `core` |
+| `surface` | Oberfläche: was der Mensch sieht und hört | Ereignisse (Client, Rolle `surface`) | `archyctl`, `audio`, `shell`, `web` |
+| `thinker` | das Sprachmodell dahinter | Ereignisse (Client, Rolle `thinker`) | `thinker-claude` |
+| `capability` | Fähigkeit: etwas, das Agent Archy tun kann | MCP (Server) | `desktop`, `vision`, `files`, `mail` |
+| `sense` | Sinn: hören, sprechen, später sehen | HTTP, OpenAI-kompatibel | `stt`, `tts` |
+
+## 1. Die Unit
+
+- Liegt im Repo unter `systemd/<unit>` (eigene Dienste) bzw. beim Dienst (`services/stt/stt.service`),
+  installiert nach `~/.config/systemd/user/`, Spiegel in `home/.config/systemd/user/`.
+  `scripts/install.sh` erledigt das für die eigenen Dienste.
+- Name: `archentic-<name>.service`. Ausnahme sind Dienste, die es vor archentic schon gab und die
+  auch andere benutzen (`stt.service`, `tts.service`); sie behalten ihren Namen.
+- Pflicht für eigene Module:
+
+  ```ini
+  [Unit]
+  PartOf=archentic.target
+  StartLimitIntervalSec=0
+
+  [Service]
+  Restart=always
+  RestartSec=2
+
+  [Install]
+  WantedBy=archentic.target
+  ```
+
+  `PartOf=` sorgt dafür, dass `systemctl --user stop|restart archentic.target` das Modul mitnimmt.
+  `Restart=always` mit `StartLimitIntervalSec=0`: ein abgestürztes Modul kommt nach 2 s wieder,
+  systemd gibt nie auf.
+- Wer den Kern braucht, setzt `After=archentic-core.service` und `Wants=archentic-core.service`,
+  muss aber trotzdem damit leben, dass der Kern kurz weg ist: Clients verbinden sich alle 2 s neu.
+- Pfade in der Unit mit `%h` statt `/home/uli`, damit sie auch für andere Menschen taugt.
+- `archentic.target` (in `systemd/`) zieht über `Wants=` alle Module, die immer laufen sollen; es
+  selbst hängt an `default.target` und startet so mit der Anmeldung.
+
+## 2. Das Manifest
+
+Eine TOML-Datei je Modul in `~/.config/archentic/modules.d/<name>.toml`. Die Vorlagen der
+vorhandenen Module liegen im Repo unter `config/modules.d/` und werden von `scripts/install.sh`
+installiert. In Schritt 3 ist das Manifest Beschreibung und Grundlage für Prüfungen; der Kern liest
+den Ordner noch nicht. Ab Schritt 5 nimmt er neue Manifeste auf, auch im laufenden Betrieb (ohne
+Neustart).
+
+### Felder
+
+| Feld | Pflicht | Bedeutung |
+|---|---|---|
+| `manifest` | ja | Version des Manifest-Formats, derzeit `0` |
+| `name` | ja | eindeutiger Name, Kleinbuchstaben und `-`, gleich dem Dateinamen |
+| `kind` | ja | `core`, `surface`, `thinker`, `capability` oder `sense` (siehe oben) |
+| `description` | ja | ein Satz, was das Modul tut (englisch) |
+| `version` | ja | Version des Moduls (bei fremden Programmen deren Version) |
+| `unit` | ja | Name der systemd-User-Unit, z. B. `archentic-core.service` |
+| `languages` | ja | Sprachen, die das Modul mit dem Menschen spricht oder versteht (`["de"]`); leer, wenn es nicht mit dem Menschen spricht |
+| `[[interface]]` | ja, mindestens eine | Schnittstellen, siehe unten |
+| `[[tool]]` | bei `capability` und `core` | ein Eintrag je MCP-Werkzeug, siehe unten |
+| `[paths]` | nein | `config` (Einstellungsdatei) und `data` (Datenordner), falls vorhanden |
+| `[check]` | ja | wie man prüft, ob das Modul lebt: `url` (HTTP-GET, erwartet 200) oder `command` |
+
+**`[[interface]]`**
+
+| Feld | Bedeutung |
+|---|---|
+| `type` | `events`, `mcp` oder `http` |
+| `side` | `server` (das Modul bietet die Schnittstelle an) oder `client` (es verbindet sich dorthin) |
+| `endpoint` | Adresse: `ws://…`, `unix:<pfad>`, `http://…`. Umgebungsvariablen wie `$XDG_RUNTIME_DIR` sind erlaubt |
+| `protocol` | bei `events`: Version des Ereignis-Protokolls (`0`) |
+| `role` | bei `events` als Client: `surface` oder `thinker` (wie in `hello`) |
+| `mcp_server` | bei `mcp`: Name, unter dem der Denker den Server einbindet; Werkzeuge heißen dann `mcp__<mcp_server>__<tool>` |
+| `api` | bei `http`: `openai` |
+| `paths` | bei `http`: die angebotenen Pfade |
+| `remote` | optional: Adresse im Tailnet |
+
+**`[[tool]]` und Risikoklassen**
+
+Jedes Werkzeug einer Fähigkeit nennt seine Risikoklasse. Der Wächter v0 benutzt sie noch nicht (er
+erlaubt fast alles, Entscheidung 9), protokolliert sie aber mit. Spätere Regeln nach den
+Sicherheitsprüfungen setzen hier an, ohne dass ein Modul neu gebaut werden muss.
+
+| `risk` | Bedeutung | spätere Regel (Richtung, nicht beschlossen) |
+|---|---|---|
+| `read` | liest nur, ändert nichts | geschieht einfach |
+| `change` | ändert etwas auf dem Rechner, ist zurückholbar (Snapshot, Papierkorb) | geschieht, steht im Protokoll, „mach das rückgängig“ wirkt |
+| `final` | endgültig auf dem Rechner, nicht zurückholbar (löschen ohne Papierkorb, Platte formatieren) | bekommt eine Frist (Grundsatz 8 der Vision) |
+| `outside` | verlässt den Rechner: senden, bestellen, bezahlen | fragt vorher (Entscheidung 9), später Frist |
+
+Die Nie-Liste (Windows-Partitionen, `/dev/sda`, `secrets/`) ist keine Risikoklasse, sondern feste
+Regel im Kern (`crates/core/src/guardian.rs`) und gilt für jedes Werkzeug.
+
+Die Werkzeuge von Claude Code (Befehle, Dateien, Web) stehen in keinem Manifest; jeder Aufruf
+erreicht den Kern als `permission_request` und wird dort entschieden.
+
+### Beispiel
+
+Die Manifeste der vorhandenen Dienste: `config/modules.d/core.toml`, `thinker-claude.toml`,
+`stt.toml`, `tts.toml`. So sieht der Kern aus:
+
+```toml
+manifest = 0
+name = "core"
+kind = "core"
+description = "Conversation, guardian and action log; routes events between surfaces and the thinker"
+version = "0.1.0"
+unit = "archentic-core.service"
+languages = []
+
+[[interface]]
+type = "events"
+side = "server"
+endpoint = "ws://127.0.0.1:8890/events"
+protocol = 0
+
+[[interface]]
+type = "events"
+side = "server"
+endpoint = "unix:$XDG_RUNTIME_DIR/archentic/core.sock"
+protocol = 0
+
+[[interface]]
+type = "mcp"
+side = "server"
+endpoint = "http://127.0.0.1:8890/mcp"
+mcp_server = "archentic"
+
+[[tool]]
+name = "now"
+description = "Current date, time, weekday and time zone; optional IANA time zone"
+risk = "read"
+
+[[tool]]
+name = "action_log"
+description = "The last N entries of the action log"
+risk = "read"
+
+[paths]
+config = "~/.config/archentic/core.toml"
+data = "~/.local/share/archentic/"
+
+[check]
+command = "archyctl status"
+```
+
+Ein Sinn (`stt`):
+
+```toml
+manifest = 0
+name = "stt"
+kind = "sense"
+description = "Speech to text: whisper-server (whisper.cpp, Vulkan) with large-v3-turbo"
+version = "1.9.5"
+unit = "stt.service"
+languages = ["de"]
+
+[[interface]]
+type = "http"
+side = "server"
+api = "openai"
+endpoint = "http://127.0.0.1:8881/v1"
+paths = ["/v1/audio/transcriptions"]
+remote = "https://<machine>.<tailnet>.ts.net:8444/v1"
+
+[check]
+url = "http://127.0.0.1:8881/health"
+```
+
+Eine künftige Fähigkeit (Schritt 5) sähe so aus:
+
+```toml
+manifest = 0
+name = "desktop"
+kind = "capability"
+description = "Windows, workspaces, theme and font size through Hyprland"
+version = "0.1.0"
+unit = "archentic-capability-desktop.service"
+languages = []
+
+[[interface]]
+type = "mcp"
+side = "server"
+endpoint = "http://127.0.0.1:8891/mcp"
+mcp_server = "desktop"
+
+[[tool]]
+name = "list_windows"
+description = "Open windows with title, program and workspace"
+risk = "read"
+
+[[tool]]
+name = "set_theme"
+description = "Switch wallpaper and colours"
+risk = "change"
+
+[check]
+url = "http://127.0.0.1:8891/health"
+```
+
+## 3. Die Schnittstellen
+
+Es gibt genau drei (Bauregel 2). Ein Modul spricht eine davon, der Kern spricht zwei davon.
+
+- **Ereignisse** (Oberflächen und Denker ↔ Kern): JSON über WebSocket
+  `ws://127.0.0.1:8890/events` (ein Objekt je Text-Frame) oder lokal über den Unix-Socket
+  `$XDG_RUNTIME_DIR/archentic/core.sock` (ein Objekt je Zeile). Jede Nachricht
+  `{"v":0,"ts_ms":…,"type":"…",…}`. Die Typen stehen einzig in
+  [`crates/protocol/src/lib.rs`](../crates/protocol/src/lib.rs); daraus erzeugt sind das JSON-Schema
+  `crates/protocol/schema/events.schema.json` und die TypeScript-Typen in `web/src/protocol/`. Ein
+  Modul in Rust benutzt die Crate `archentic-protocol` direkt, eines in anderer Sprache prüft gegen
+  das Schema. Jeder Client meldet sich zuerst mit `hello {role, name}` (Name = Manifest-`name`).
+  Den Ablauf einer Runde beschreibt `docs/plans/step3-contract.md`.
+- **MCP** (Fähigkeiten): ein MCP-Server, bevorzugt „streamable HTTP“ auf `127.0.0.1` mit einem
+  eigenen Port ab 8891; `stdio` ist für fremde Server erlaubt, dann startet sie der Denker. Jedes
+  Werkzeug steht im Manifest mit Risikoklasse. Werkzeugnamen englisch, Beschreibungen englisch,
+  Ergebnisse so, dass Agent Archy sie dem Menschen auf Deutsch sagen kann.
+- **HTTP, OpenAI-kompatibel** (Sinne): `/v1/audio/transcriptions` (hören), `/v1/audio/speech`
+  (sprechen), dazu `GET /health`. Damit lässt sich jeder Sinn durch einen anderen Anbieter ersetzen,
+  und jedes Gerät im Tailnet kann ihn benutzen.
+
+Belegte Ports (neue Module nehmen den nächsten freien ab 8891 und tragen ihn hier nach):
+
+| Port | Modul |
+|---|---|
+| 8765 | Präsentation (kein Modul) |
+| 8880 | `tts` |
+| 8881 | `stt` |
+| 8890 | `core` (Ereignisse, MCP) |
+
+Alle Dienste hören nur auf `127.0.0.1`. Was im Tailnet erreichbar sein soll, gibt `tailscale serve`
+frei (siehe `docs/SYSTEM.md`), nicht das Modul selbst.
+
+## 4. Protokollierung, Einstellungen, Daten
+
+- **Journal:** Ein Modul schreibt nach stdout/stderr, systemd legt es ins Journal
+  (`journalctl --user -u <unit>`). Keine eigenen Logdateien. Rust-Module benutzen `tracing` (Stufe
+  über `RUST_LOG`), Python-Module `logging` mit `PYTHONUNBUFFERED=1` in der Unit. Wichtige Ereignisse
+  als eine Zeile mit `schlüssel=wert`, damit man sie mit `journalctl | grep` findet (z. B.
+  `turn done turn_id=… total_ms=…`).
+- **Einstellungen:** `~/.config/archentic/<name>.toml`. Fehlt die Datei, gelten sinnvolle
+  Standardwerte; ein Modul muss ohne Einstellungsdatei starten.
+- **Daten des Menschen:** `~/.local/share/archentic/` (bei Bedarf Unterordner `<name>/`). Lesbare
+  Dateien (JSONL, TOML, Markdown), damit sie dem Menschen gehören und umziehen können (Bauregel 5).
+  Was sich daraus neu bauen lässt (Index, Zwischenspeicher), gehört nach `~/.cache/archentic/<name>/`.
+- **Laufzeit:** Sockets und Ähnliches unter `$XDG_RUNTIME_DIR/archentic/`.
+- **Geheimnisse** (API-Schlüssel) nie ins Repo und nie ins Manifest, sondern in eine
+  `EnvironmentFile=` der Unit außerhalb des Repos.
+
+## 5. Neustart und Ausfall
+
+- Ein Modul darf jederzeit abstürzen; systemd startet es nach 2 s neu.
+- Clients (Oberflächen, Denker) verbinden sich nach einer Trennung alle 2 s neu und melden sich
+  wieder mit `hello` an. Sie dürfen nicht abbrechen, weil der Kern gerade nicht da ist.
+- Fehlt ein Modul, arbeiten die anderen weiter. Fehlt der Denker, antwortet der Kern auf `ask` mit
+  einem `error` („kein Denker“) und `done`; fehlt ein Sinn, sagt die Oberfläche das dem Menschen.
+- Beim Beenden (SIGTERM) laufende Arbeit sauber abschließen und binnen 10 s enden.
+
+## 6. Prüfen
+
+- Jedes Manifest hat einen `[check]`: `url` (HTTP-GET, Antwort 200) oder `command` (Rückgabewert 0).
+  `archyctl status` zeigt den Zustand der verbundenen Clients; ab Schritt 5 prüft er auch die
+  Manifeste in `modules.d/`.
+- Was ein Modul für den Menschen bewirkt, prüft `archyctl check <ID>` an den Anliegen aus
+  `docs/EMMA-TEST.md` (Dateien `checks/<ID>.toml`, Ergebnisse in
+  `~/.local/share/archentic/checks.jsonl`, Entscheidung 14).
+- Vor dem Einbau: `systemd-analyze --user verify <unit>` für die Unit, das Manifest muss als TOML
+  lesbar sein.
+
+## Neues Modul einbauen (Kurzfassung)
+
+1. Dienst bauen (Rust-Crate in `crates/capability-<name>/` oder Dienst in `services/<name>/`).
+2. Unit nach `systemd/archentic-<name>.service` (oder neben den Dienst), mit `PartOf=` und
+   `WantedBy=archentic.target`; soll es immer laufen, in `archentic.target` bei `Wants=` eintragen.
+3. Manifest nach `config/modules.d/<name>.toml`, Port in die Tabelle oben.
+4. `scripts/install.sh` um das Modul erweitern und ausführen; `docs/SYSTEM.md` und `docs/HISTORY.md`
+   nachziehen.
+5. Mit `archyctl check` prüfen.

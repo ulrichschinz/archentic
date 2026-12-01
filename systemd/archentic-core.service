@@ -1,0 +1,23 @@
+# archentic core: conversation, guardian, action log.
+# Events on ws://127.0.0.1:8890/events and $XDG_RUNTIME_DIR/archentic/core.sock,
+# own MCP tools on http://127.0.0.1:8890/mcp.
+[Unit]
+Description=archentic core (events :8890, Unix socket, MCP)
+Documentation=file://@REPO@/docs/MODULES.md
+PartOf=archentic.target
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/archentic-core
+# Creates $XDG_RUNTIME_DIR/archentic for core.sock (removed again on stop).
+RuntimeDirectory=archentic
+RuntimeDirectoryMode=0700
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
+
+[Install]
+WantedBy=archentic.target

@@ -1,0 +1,723 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Envelope",
+  "description": "One message on the wire.",
+  "type": "object",
+  "properties": {
+    "ts_ms": {
+      "description": "Sender's wall clock in milliseconds since the Unix epoch.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "v": {
+      "description": "Protocol version, see [`PROTOCOL_VERSION`].",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "oneOf": [
+    {
+      "description": "First message of every client.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Short name, e.g. `archyctl`, `thinker-claude`, `shell`.",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        },
+        "type": {
+          "type": "string",
+          "const": "hello"
+        }
+      },
+      "required": [
+        "type",
+        "role",
+        "name"
+      ]
+    },
+    {
+      "description": "Ask the server for a `status` reply.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "status_request"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "The person said or typed something.",
+      "type": "object",
+      "properties": {
+        "client_ref": {
+          "description": "Opaque reference chosen by the client, echoed in `understood` so the asking client\ncan recognise its own turn.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "default": "text"
+        },
+        "text": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "ask"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ]
+    },
+    {
+      "description": "Stop the running turn (barge-in). Without `turn_id`: whatever is running.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "cancel"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "Answer to `hello`.",
+      "type": "object",
+      "properties": {
+        "client_id": {
+          "description": "Id the core assigned to this connection.",
+          "type": "string"
+        },
+        "conversation_id": {
+          "description": "The one conversation the core holds.",
+          "type": "string"
+        },
+        "core_version": {
+          "description": "Version of the core program.",
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "welcome"
+        }
+      },
+      "required": [
+        "type",
+        "core_version",
+        "client_id",
+        "conversation_id"
+      ]
+    },
+    {
+      "description": "The core accepted a request and opened a turn.",
+      "type": "object",
+      "properties": {
+        "client_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        },
+        "text": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "understood"
+        }
+      },
+      "required": [
+        "type",
+        "turn_id",
+        "text",
+        "source"
+      ]
+    },
+    {
+      "description": "Something is happening that takes a moment (a tool runs, a search, …). Plain words.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "working"
+        },
+        "what": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "turn_id",
+        "what"
+      ]
+    },
+    {
+      "description": "A piece of the spoken/written answer. Concatenate all `say.text` of a turn.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "say"
+        }
+      },
+      "required": [
+        "type",
+        "turn_id",
+        "text"
+      ]
+    },
+    {
+      "description": "The turn is finished.",
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "description": "True if the turn was cancelled before it finished.",
+          "type": "boolean",
+          "default": false
+        },
+        "cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "text": {
+          "description": "The complete answer text.",
+          "type": "string"
+        },
+        "timings": {
+          "$ref": "#/$defs/Timings"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "done"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage",
+          "default": {
+            "cache_read_tokens": null,
+            "input_tokens": null,
+            "output_tokens": null
+          }
+        }
+      },
+      "required": [
+        "type",
+        "turn_id",
+        "text",
+        "timings"
+      ]
+    },
+    {
+      "description": "Something went wrong. `turn_id` is set if it belongs to a turn.",
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "error"
+        }
+      },
+      "required": [
+        "type",
+        "message"
+      ]
+    },
+    {
+      "description": "Reply to `status_request`.",
+      "type": "object",
+      "properties": {
+        "clients": {
+          "description": "Names of connected clients.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "conversation_id": {
+          "type": "string"
+        },
+        "core_version": {
+          "type": "string"
+        },
+        "running_turn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thinker_connected": {
+          "type": "boolean"
+        },
+        "thinker_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turns": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "status"
+        },
+        "uptime_s": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "type",
+        "core_version",
+        "conversation_id",
+        "thinker_connected",
+        "clients",
+        "turns",
+        "uptime_s"
+      ]
+    },
+    {
+      "description": "An entry was written to the action log (broadcast so `archyctl watch` sees it).",
+      "type": "object",
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/ActionEntry"
+        },
+        "type": {
+          "type": "string",
+          "const": "action_logged"
+        }
+      },
+      "required": [
+        "type",
+        "entry"
+      ]
+    },
+    {
+      "description": "Think about this request and answer.",
+      "type": "object",
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/ThinkContext"
+        },
+        "text": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "think"
+        }
+      },
+      "required": [
+        "type",
+        "turn_id",
+        "text",
+        "context"
+      ]
+    },
+    {
+      "description": "Stop working on this turn.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "interrupt"
+        }
+      },
+      "required": [
+        "type",
+        "turn_id"
+      ]
+    },
+    {
+      "description": "Answer to `permission_request`.",
+      "type": "object",
+      "properties": {
+        "allow": {
+          "type": "boolean"
+        },
+        "message": {
+          "description": "Shown to the model if denied.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "permission_decision"
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "allow"
+      ]
+    },
+    {
+      "description": "A piece of answer text.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "think_delta"
+        }
+      },
+      "required": [
+        "type",
+        "turn_id",
+        "text"
+      ]
+    },
+    {
+      "description": "The thinker started using a tool (for `working` and the action log).",
+      "type": "object",
+      "properties": {
+        "input": true,
+        "tool": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "think_tool"
+        }
+      },
+      "required": [
+        "type",
+        "turn_id",
+        "tool",
+        "input"
+      ]
+    },
+    {
+      "description": "May the thinker use this tool with this input? (`can_use_tool` of the Agent SDK)",
+      "type": "object",
+      "properties": {
+        "input": true,
+        "request_id": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "permission_request"
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "tool",
+        "input"
+      ]
+    },
+    {
+      "description": "The thinker finished the turn.",
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "type": "boolean",
+          "default": false
+        },
+        "cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "think_done"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage",
+          "default": {
+            "cache_read_tokens": null,
+            "input_tokens": null,
+            "output_tokens": null
+          }
+        }
+      },
+      "required": [
+        "type",
+        "turn_id"
+      ]
+    },
+    {
+      "description": "The thinker failed on this turn.",
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "think_error"
+        }
+      },
+      "required": [
+        "type",
+        "turn_id",
+        "message"
+      ]
+    }
+  ],
+  "required": [
+    "v",
+    "ts_ms"
+  ],
+  "$defs": {
+    "ActionEntry": {
+      "description": "One line of the action log (`~/.local/share/archentic/action-log.jsonl`).",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "description": "`allow`, `deny` or `info`.",
+          "type": "string"
+        },
+        "input": {
+          "description": "The tool input as given (may be shortened for very large inputs)."
+        },
+        "kind": {
+          "description": "`permission` (a `can_use_tool` request), `mcp` (a call to the core's own MCP tools),\n`tool` (a tool use reported by the thinker).",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why the guardian decided this way.",
+          "type": "string"
+        },
+        "tool": {
+          "description": "Tool name as the thinker sees it, e.g. `Bash`, `mcp__archentic__now`.",
+          "type": "string"
+        },
+        "ts_ms": {
+          "description": "Wall clock in milliseconds since the Unix epoch.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "turn_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ts_ms",
+        "kind",
+        "tool",
+        "input",
+        "decision",
+        "reason"
+      ]
+    },
+    "Role": {
+      "description": "What kind of client is talking to the core.",
+      "oneOf": [
+        {
+          "description": "Something a person meets Agent Archy through: archyctl, shell, audio, web.",
+          "type": "string",
+          "const": "surface"
+        },
+        {
+          "description": "The language-model service behind the core (e.g. `thinker-claude`). At most one is active.",
+          "type": "string",
+          "const": "thinker"
+        }
+      ]
+    },
+    "Source": {
+      "description": "How a request reached the core.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "text",
+            "voice"
+          ]
+        },
+        {
+          "description": "An automatic test request (`archyctl check`).",
+          "type": "string",
+          "const": "check"
+        }
+      ]
+    },
+    "ThinkContext": {
+      "description": "Context the core hands to the thinker with every turn.",
+      "type": "object",
+      "properties": {
+        "now": {
+          "description": "Local date and time at the core, RFC 3339 with offset, e.g. `2026-12-01T19:40:00+01:00`.",
+          "type": "string"
+        },
+        "source": {
+          "description": "How the person asked (typed, spoken, test).",
+          "$ref": "#/$defs/Source"
+        },
+        "timezone": {
+          "description": "IANA time zone of the machine, e.g. `Europe/Berlin`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "now",
+        "timezone",
+        "source"
+      ]
+    },
+    "Timings": {
+      "description": "Timings of one turn in milliseconds, measured by the core from receiving `ask`.",
+      "type": "object",
+      "properties": {
+        "first_text_ms": {
+          "description": "`ask` received → first text delta from the thinker.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "to_thinker_ms": {
+          "description": "`ask` received → `think` sent to the thinker.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "total_ms": {
+          "description": "`ask` received → `think_done`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "total_ms"
+      ]
+    },
+    "Usage": {
+      "description": "Token usage reported by the thinker.",
+      "type": "object",
+      "properties": {
+        "cache_read_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

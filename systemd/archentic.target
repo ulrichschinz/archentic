@@ -1,0 +1,10 @@
+# archentic: everything Agent Archy needs, started with the user session.
+# Source: systemd/ in the archentic repo, installed by scripts/install.sh.
+[Unit]
+Description=archentic: Agent Archy (core, thinker, senses)
+Documentation=file://@REPO@/docs/MODULES.md
+Wants=stt.service tts.service archentic-core.service archentic-thinker-claude.service
+
+[Install]
+WantedBy=default.target
+Also=archentic-core.service archentic-thinker-claude.service

@@ -1,0 +1,51 @@
+# Settings for thinker-claude. Copy to ~/.config/archentic/thinker-claude.toml and change what you
+# need; every key is optional, a missing file means all defaults (shown here).
+
+# Claude model for Agent Archy.
+model = "claude-opus-5-5"
+
+# Thinking depth: "low", "medium", "high", "xhigh", "max"; empty = the model's default.
+# "low" answers simple questions noticeably faster (measured 2026-12-01: time question 1.5 s
+# instead of 2.6 to 3.5 s to the first word).
+effort = ""
+
+# Working directory of the Claude Code session. Its .claude/settings.json and CLAUDE.md apply.
+cwd = "~"
+
+# The core: WebSocket events and its own MCP tools (env ARCHENTIC_CORE_WS / ARCHENTIC_MCP_URL win).
+core_ws = "ws://127.0.0.1:8890/events"
+mcp_url = "http://127.0.0.1:8890/mcp"
+
+# Only the core's MCP server (true), or also the MCP servers from ~/.claude and claude.ai
+# connectors as in the terminal (false, decision 8).
+strict_mcp = false
+
+# Agent Archy's system prompt from a file instead of the built-in one (German text).
+# system_prompt_file = "~/.config/archentic/archy-prompt.txt"
+
+# "append": Claude Code's own system prompt (tool guidance) plus Agent Archy's;
+# "replace": only Agent Archy's.
+prompt_mode = "append"
+
+# Send every tool call to the core's guardian, also those Claude Code would approve by itself
+# (read-only tools, allow rules in settings). See README.md.
+gate_all_tools = true
+
+# Where you live, for questions like "Wie wird das Wetter morgen?" (free text). Empty: Agent
+# Archy finds the approximate location of the computer herself (e.g. from its IP address).
+location = ""
+
+# Seconds to wait for the core's permission_decision before denying.
+permission_timeout_s = 60.0
+
+# Seconds between attempts to reach the core.
+reconnect_s = 2.0
+
+# Tools that need a terminal to answer and therefore stay off.
+disallowed_tools = ["AskUserQuestion", "ExitPlanMode", "EnterPlanMode"]
+
+# Extra environment for the Claude Code CLI. Example: ENABLE_TOOL_SEARCH = "false" loads all MCP
+# tools up front instead of through ToolSearch (saves a round trip on the first time question,
+# but puts every connector tool into the prompt).
+[claude_env]
+# ENABLE_TOOL_SEARCH = "false"

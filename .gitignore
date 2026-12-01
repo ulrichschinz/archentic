@@ -1,0 +1,7 @@
+/target/
+.venv/
+__pycache__/
+*.swp
+# never commit secrets
+secrets/
+.env

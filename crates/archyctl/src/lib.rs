@@ -1,0 +1,8 @@
+//! archyctl: the command line surface of archentic.
+//!
+//! Library part so the pieces can be tested; the binary lives in `main.rs`.
+
+pub mod checks;
+pub mod conn;
+pub mod format;
+pub mod turn;
