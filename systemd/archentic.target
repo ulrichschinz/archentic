@@ -1,10 +1,14 @@
 # archentic: everything Agent Archy needs, started with the user session.
 # Source: systemd/ in the archentic repo, installed by scripts/install.sh.
+# archentic-shell.service is not part of it: it belongs to graphical-session.target.
+# The capability modules (archentic-desktop, -vision, -files, -documents) are wanted here but
+# enabled by install.sh itself (not with Also=), so enabling the target still works in a checkout
+# without one of them.
 [Unit]
 Description=archentic: Agent Archy (core, thinker, senses)
 Documentation=file://@REPO@/docs/MODULES.md
-Wants=stt.service tts.service archentic-core.service archentic-thinker-claude.service
+Wants=stt.service tts.service archentic-core.service archentic-thinker-claude.service archentic-audio.service archentic-desktop.service archentic-vision.service archentic-files.service archentic-documents.service
 
 [Install]
 WantedBy=default.target
-Also=archentic-core.service archentic-thinker-claude.service
+Also=archentic-core.service archentic-thinker-claude.service archentic-audio.service

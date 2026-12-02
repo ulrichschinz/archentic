@@ -5,7 +5,7 @@
 //! sender (e.g. when a thinker is replaced) makes the transport close the connection.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -14,13 +14,22 @@ use std::{
 };
 
 use protocol::{
-    ActionEntry, Envelope, Event, PROTOCOL_VERSION, Role, Source, ThinkContext, Timings, Usage,
+    ActionEntry, Envelope, Event, PROTOCOL_VERSION, Role, Source, TalkAction, ThinkContext,
+    Timings, Usage, VoiceInfo, VoiceTimings,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-use crate::{clock, guardian, store::Store, working};
+use crate::{
+    clock,
+    guardian::{self, Assessment, Risk},
+    snapshot::{Snapper, SnapshotOutcome, Snapshotter},
+    speech::SentenceSplitter,
+    stage::{self, Stage, StageFiles, StageOp},
+    store::Store,
+    working,
+};
 
 pub type ClientId = u64;
 
@@ -32,6 +41,45 @@ pub const NO_THINKER: &str = "Gerade ist kein Denker verbunden, ich kann nicht a
 pub const THINKER_LOST: &str = "Der Denker ist weg, die Antwort ist abgebrochen.";
 /// Said when the thinker was replaced by a new one in the middle of a turn.
 pub const THINKER_REPLACED: &str = "Ein neuer Denker hat übernommen, die Antwort ist abgebrochen.";
+/// Said when the talk key is pressed but the `audio` service is not connected.
+pub const NO_AUDIO: &str = "Ich kann gerade nicht hören: der Ton-Dienst läuft nicht.";
+
+/// Client name (`hello.name`) of the sound service.
+pub const AUDIO_CLIENT: &str = "audio";
+/// Name `archyctl` gives itself in `hello` (it connects for every talk key press).
+pub const ARCHYCTL_CLIENT: &str = "archyctl";
+/// Surfaces that show the stage: the shell's layer and the stage page (in the shell or a browser).
+pub const STAGE_CLIENTS: [&str; 2] = ["shell", "stage-page"];
+/// The result of `stage_show` (JSON: a field `screen`) or `stage_update` (text: a line more)
+/// with [`STAGE_NOT_SHOWN`].
+fn not_shown(result: String) -> String {
+    match serde_json::from_str::<serde_json::Value>(&result) {
+        Ok(serde_json::Value::Object(mut o)) => {
+            o.insert("screen".into(), STAGE_NOT_SHOWN.into());
+            serde_json::Value::Object(o).to_string()
+        }
+        _ => format!("{result}\n{STAGE_NOT_SHOWN}"),
+    }
+}
+
+/// Added to the result of `stage_show`/`stage_update` when no surface shows the stage.
+pub const STAGE_NOT_SHOWN: &str = "Achtung: gerade zeigt kein Bildschirm die Bühne. Sag das \
+     Wichtige in Worten, bei einer Auswahl die Möglichkeiten kurz mit Nummer.";
+/// How long after `done` the core waits for `sounding` seq 0 before it writes the voice timings
+/// without the first sound.
+pub const TIMED_GRACE: Duration = Duration::from_secs(30);
+/// How long a confirmation waits for the person before it counts as no.
+pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
+/// A spoken turn with no text from the thinker this long after `ask` gets [`FILLER`].
+pub const FILLER_AFTER: Duration = Duration::from_millis(2500);
+/// Said when the thinker takes long to start (2-s rule).
+pub const FILLER: &str = "Einen Moment.";
+/// Said when a spoken answer to a confirmation is neither yes nor no.
+pub const SAY_YES_OR_NO: &str = "Bitte sag ja oder nein.";
+/// Without a running turn, at most one snapshot pair per this time.
+pub const UNTURNED_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
+/// Told to the model when a call waits in a turn that is cancelled.
+pub const TURN_CANCELLED: &str = "Die Runde wurde abgebrochen, deshalb ist das nicht ausgeführt.";
 
 /// Messages into the hub.
 #[derive(Debug)]
@@ -62,6 +110,60 @@ pub enum HubMsg {
     CancelTimeout {
         turn_id: String,
     },
+    /// No `sounding` seq 0 came in time after `done`: write the voice timings without it.
+    TimedTimeout {
+        turn_id: String,
+    },
+    /// A snapshot pair is done: for the turn `turn_id`, or (`None`) for calls without a turn.
+    SnapshotDone {
+        turn_id: Option<String>,
+        outcome: SnapshotOutcome,
+    },
+    /// Nobody answered the confirmation in time.
+    ConfirmTimeout {
+        confirm_id: String,
+    },
+    /// 2-s rule: time to say [`FILLER`] if the spoken turn is still silent.
+    FillerDue {
+        turn_id: String,
+    },
+    /// Step 5: may a tool of a module (proxied through the core's MCP endpoint) run? The hub
+    /// applies the same guardian rules as for the thinker's `permission_request` (risk class,
+    /// snapshot before `change`, confirmation for `outside`/grey zone) and answers on `reply`.
+    /// `declared_risk` is the `risk` from the module's manifest (`read`, `change`, `final`,
+    /// `outside`). See docs/plans/step5-contract.md.
+    Authorize {
+        tool: String,
+        input: serde_json::Value,
+        declared_risk: Option<String>,
+        reply: tokio::sync::oneshot::Sender<Authorization>,
+    },
+    /// Step 5: the connected capability modules (from `modules.rs`). Their names show up in
+    /// `status.clients` as `module:<name>`; with `tools_changed` the thinker gets
+    /// `tools_changed {modules}`.
+    Modules {
+        connected: Vec<String>,
+        tools_changed: bool,
+    },
+    /// Step 6: a stage tool of the core's MCP endpoint (`stage_show`, …). The hub applies it
+    /// (with the running turn), broadcasts `stage` if it changed, and answers with the text for
+    /// the model or an error.
+    Stage {
+        op: StageOp,
+        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+    },
+    /// Step 6: time to look at the files of `document` cards (every 500 ms).
+    StageTick,
+}
+
+/// Answer to [`HubMsg::Authorize`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Authorization {
+    pub allow: bool,
+    /// Shown to the model if denied.
+    pub message: Option<String>,
+    /// Snapshots taken before the action, e.g. `root#41`.
+    pub snapshots: Vec<String>,
 }
 
 /// Cheap handle to send messages to the hub.
@@ -106,6 +208,36 @@ impl HubHandle {
     pub fn send(&self, msg: HubMsg) {
         let _ = self.tx.send(msg);
     }
+
+    /// Apply a stage tool (step 6) and wait for the text for the model.
+    pub async fn stage(&self, op: StageOp) -> Result<String, String> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.send(HubMsg::Stage { op, reply });
+        rx.await
+            .unwrap_or_else(|_| Err("Der Kern antwortet nicht.".into()))
+    }
+
+    /// Ask the guardian whether a tool call may run (snapshot and confirmation included); waits
+    /// until it is decided. The hub writes the decision to the action log (`kind: "mcp"`).
+    pub async fn authorize(
+        &self,
+        tool: impl Into<String>,
+        input: serde_json::Value,
+        declared_risk: Option<String>,
+    ) -> Authorization {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.send(HubMsg::Authorize {
+            tool: tool.into(),
+            input,
+            declared_risk,
+            reply,
+        });
+        rx.await.unwrap_or(Authorization {
+            allow: false,
+            message: Some("Der Kern antwortet nicht.".into()),
+            snapshots: Vec::new(),
+        })
+    }
 }
 
 /// Create the channel between handles and the hub.
@@ -132,11 +264,125 @@ struct Turn {
     id: String,
     text: String,
     source: Source,
+    /// The person spoke (talk key or spoken check): cards shown in this turn answer aloud
+    /// when chosen.
+    spoken: bool,
     received: Instant,
     to_thinker_ms: Option<u64>,
     first_text_ms: Option<u64>,
     answer: String,
     cancel_requested: bool,
+    /// Set for turns whose answer is spoken: cuts the answer into `speak` sentences.
+    speech: Option<Speech>,
+    /// Snapshot pair of this turn (taken before its first change).
+    snapshot: SnapState,
+}
+
+/// Snapshot pair of a turn.
+#[derive(Debug, Default)]
+enum SnapState {
+    #[default]
+    None,
+    /// Being taken; these authorizations wait for it.
+    Taking(Vec<u64>),
+    /// Taken (`taken`) or failed (`errors`).
+    Done {
+        taken: Vec<String>,
+        errors: Vec<String>,
+    },
+}
+
+/// Who waits for an authorization.
+#[derive(Debug)]
+enum Origin {
+    /// The thinker's `permission_request`.
+    Thinker {
+        client: ClientId,
+        request_id: String,
+    },
+    /// [`HubMsg::Authorize`] (a tool behind the core's MCP endpoint).
+    Reply(tokio::sync::oneshot::Sender<Authorization>),
+}
+
+/// A tool call the guardian has not decided yet (waiting for a confirmation or a snapshot).
+#[derive(Debug)]
+struct PendingAuth {
+    origin: Origin,
+    /// `permission` or `mcp` (action log).
+    kind: &'static str,
+    tool: String,
+    input: serde_json::Value,
+    turn_id: Option<String>,
+    assessment: Assessment,
+    /// The open confirmation, while the person is asked.
+    confirm: Option<String>,
+    /// How the person said yes.
+    confirmed_via: Option<String>,
+}
+
+/// Sentence cutting of a turn that is answered aloud.
+#[derive(Debug)]
+struct Speech {
+    splitter: SentenceSplitter,
+    next_seq: u32,
+    play: bool,
+}
+
+impl Speech {
+    fn new(play: bool) -> Self {
+        Self {
+            splitter: SentenceSplitter::new(),
+            next_seq: 0,
+            play,
+        }
+    }
+
+    fn speak(&mut self, turn_id: &str, text: String) -> Event {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        Event::Speak {
+            turn_id: turn_id.to_string(),
+            seq,
+            text,
+            play: self.play,
+        }
+    }
+
+    /// `speak` events for the sentences `text` completed.
+    fn push(&mut self, turn_id: &str, text: &str) -> Vec<Event> {
+        self.splitter
+            .push(text)
+            .into_iter()
+            .map(|s| self.speak(turn_id, s))
+            .collect()
+    }
+
+    /// The thinker pauses the text for a tool (a web search can take seconds): speak what is
+    /// there now. Otherwise a lead-in like "Ich schaue kurz nach." waits for the next text to
+    /// decide where the sentence ends, and the person hears nothing until the tool is done.
+    fn flush(&mut self, turn_id: &str) -> Option<Event> {
+        self.finish(turn_id)
+    }
+
+    /// The rest of the answer as the last `speak`.
+    fn finish(&mut self, turn_id: &str) -> Option<Event> {
+        let rest = self.splitter.finish()?;
+        Some(self.speak(turn_id, rest))
+    }
+}
+
+/// Voice timings of a spoken turn, kept until `sounding` seq 0 arrives or [`TIMED_GRACE`] after
+/// `done`.
+#[derive(Debug)]
+struct VoiceRound {
+    /// The recognised question.
+    text: String,
+    /// `voice` (talk key) or `check` (spoken check from a file).
+    source: Source,
+    voice: VoiceInfo,
+    timings: VoiceTimings,
+    /// The turn is done (its timeout is scheduled).
+    done: bool,
 }
 
 impl Turn {
@@ -168,6 +414,38 @@ pub struct Hub {
     running: Option<Turn>,
     turns: u64,
     started: Instant,
+    /// Send `speak` for text/check turns too.
+    speak_text_turns: bool,
+    /// See [`TIMED_GRACE`] (shorter in tests).
+    timed_grace: Duration,
+    /// Spoken turns whose `timed` is not yet sent, by turn id.
+    voice_rounds: HashMap<String, VoiceRound>,
+    /// When the talk key was last pressed (wall clock, ms): a spoken question released before
+    /// that is superseded by the new press.
+    last_talk_start_ms: u64,
+    /// Takes the snapshot pairs (snapper; a fake in tests).
+    snapshotter: Arc<dyn Snapshotter>,
+    /// See [`CONFIRM_TIMEOUT`] (shorter in tests).
+    confirm_timeout: Duration,
+    /// See [`FILLER_AFTER`].
+    filler_after: Duration,
+    /// Fixed guardian environment (tests); `None`: read the machine at each decision.
+    guardian_env: Option<guardian::Env>,
+    /// Undecided tool calls by id.
+    auths: HashMap<u64, PendingAuth>,
+    next_auth: u64,
+    /// Open confirmations: confirm id → authorization id. At most one is open at a time.
+    confirms: HashMap<String, u64>,
+    /// Authorizations waiting to ask until the open confirmation is settled (one question at a
+    /// time: the surfaces show one, and a spoken yes answers exactly the question just heard).
+    confirm_queue: VecDeque<u64>,
+    /// Snapshot pair for calls without a turn: when, which, and who waits for one being taken.
+    unturned_last: Option<(Instant, Vec<String>)>,
+    unturned_waiting: Option<Vec<u64>>,
+    /// Connected capability modules (see [`HubMsg::Modules`]).
+    modules: Vec<String>,
+    /// The cards in the middle of the screen (step 6).
+    stage: Stage,
 }
 
 impl Hub {
@@ -190,7 +468,40 @@ impl Hub {
             running: None,
             turns: 0,
             started: Instant::now(),
+            speak_text_turns: false,
+            timed_grace: TIMED_GRACE,
+            voice_rounds: HashMap::new(),
+            last_talk_start_ms: 0,
+            snapshotter: Arc::new(Snapper::default()),
+            confirm_timeout: CONFIRM_TIMEOUT,
+            filler_after: FILLER_AFTER,
+            guardian_env: None,
+            auths: HashMap::new(),
+            next_auth: 1,
+            confirms: HashMap::new(),
+            confirm_queue: VecDeque::new(),
+            unturned_last: None,
+            unturned_waiting: None,
+            modules: Vec::new(),
+            stage: Stage::new(),
         })
+    }
+
+    /// The files of the stage, for the `/stage/file/<token>` handler.
+    pub fn stage_files(&self) -> StageFiles {
+        self.stage.files()
+    }
+
+    /// How snapshots are taken (default: snapper).
+    pub fn with_snapshotter(mut self, snapshotter: Arc<dyn Snapshotter>) -> Self {
+        self.snapshotter = snapshotter;
+        self
+    }
+
+    /// Also answer text and check turns aloud (`speak_text_turns` in `core.toml`).
+    pub fn with_speak_text_turns(mut self, on: bool) -> Self {
+        self.speak_text_turns = on;
+        self
     }
 
     pub fn conversation_id(&self) -> &str {
@@ -267,6 +578,85 @@ impl Hub {
                     self.try_start();
                 }
             }
+            HubMsg::Authorize {
+                tool,
+                input,
+                declared_risk,
+                reply,
+            } => {
+                let running = self.running.as_ref();
+                if running.is_some_and(|t| t.cancel_requested) {
+                    let _ = reply.send(Authorization {
+                        allow: false,
+                        message: Some(TURN_CANCELLED.into()),
+                        snapshots: Vec::new(),
+                    });
+                    return;
+                }
+                let turn_id = running.map(|t| t.id.clone());
+                self.authorize(
+                    Origin::Reply(reply),
+                    "mcp",
+                    tool,
+                    input,
+                    declared_risk.as_deref(),
+                    turn_id,
+                );
+            }
+            HubMsg::SnapshotDone { turn_id, outcome } => self.on_snapshot_done(turn_id, outcome),
+            HubMsg::ConfirmTimeout { confirm_id } => {
+                self.resolve_confirm(&confirm_id, false, "timeout");
+            }
+            HubMsg::FillerDue { turn_id } => self.on_filler_due(&turn_id),
+            HubMsg::Modules {
+                connected,
+                tools_changed,
+            } => {
+                info!(modules = ?connected, tools_changed, "modules changed");
+                self.modules = connected;
+                if tools_changed && let Some(thinker) = self.thinker {
+                    self.send_to(
+                        thinker,
+                        Event::ToolsChanged {
+                            modules: self.modules.clone(),
+                        },
+                    );
+                }
+            }
+            HubMsg::Stage { op, reply } => {
+                let ctx = stage::OpContext {
+                    turn_id: self.running.as_ref().map(|t| t.id.clone()),
+                    spoken: self.running.as_ref().is_some_and(|t| t.spoken),
+                    silent: self
+                        .running
+                        .as_ref()
+                        .and_then(|t| t.speech.as_ref())
+                        .is_some_and(|sp| !sp.play),
+                    guardian_env: self.guardian_env.clone(),
+                };
+                let shows = matches!(op, StageOp::Show(_) | StageOp::Update(_));
+                let out = self.stage.apply(op, &ctx);
+                if out.changed {
+                    self.broadcast_stage();
+                }
+                // principle 4: without a screen the conversation has to carry it
+                let result = match out.result {
+                    Ok(text) if shows && !self.stage_on_screen() => Ok(not_shown(text)),
+                    r => r,
+                };
+                let _ = reply.send(result);
+            }
+            HubMsg::StageTick => {
+                if self.stage.has_documents() && self.stage.check_documents() {
+                    self.broadcast_stage();
+                }
+            }
+            HubMsg::TimedTimeout { turn_id } => {
+                if let Some(round) = self.voice_rounds.remove(&turn_id) {
+                    debug!(turn_id, "no first sound in time, timings without it");
+                    self.emit_timed(turn_id, round);
+                }
+            }
         }
     }
 
@@ -282,8 +672,76 @@ impl Hub {
                 text,
                 source,
                 client_ref,
-            } => self.on_ask(id, text, source, client_ref),
+                voice,
+            } => self.on_ask(id, text, source, client_ref, voice),
             Event::Cancel { turn_id } => self.on_cancel(turn_id),
+            Event::Talk { action } => self.on_talk(action),
+            // the thinker must not answer its own confirmations
+            Event::ConfirmAnswer { .. } if is_thinker => {
+                warn!(client = id, "the thinker sent confirm_answer, ignored");
+                self.send_to(
+                    id,
+                    Event::Error {
+                        turn_id: None,
+                        message: "only the person answers a confirmation (from a surface)".into(),
+                    },
+                );
+            }
+            Event::ConfirmAnswer { confirm_id, allow } => {
+                let via = match self.clients.get(&id) {
+                    Some(c) if c.name == ARCHYCTL_CLIENT => "cli",
+                    _ => "click",
+                };
+                if !self.resolve_confirm(&confirm_id, allow, via) {
+                    self.send_to(
+                        id,
+                        Event::Error {
+                            turn_id: None,
+                            message: format!(
+                                "no open confirmation {confirm_id} (already settled or unknown)"
+                            ),
+                        },
+                    );
+                }
+            }
+            Event::StageChoose { .. } | Event::StageNav { .. } | Event::StageDismiss {}
+                if is_thinker =>
+            {
+                self.send_to(
+                    id,
+                    Event::Error {
+                        turn_id: None,
+                        message: "only a surface changes the stage this way (the thinker uses \
+                                  the stage tools)"
+                            .into(),
+                    },
+                );
+            }
+            Event::StageChoose { card_id, index } => self.on_stage_choose(id, &card_id, index),
+            Event::StageNav { card_id, page } => match self.stage.nav(&card_id, page) {
+                Ok(()) => self.broadcast_stage(),
+                Err(message) => self.send_to(
+                    id,
+                    Event::Error {
+                        turn_id: None,
+                        message,
+                    },
+                ),
+            },
+            Event::StageDismiss {} => {
+                if self.stage.clear() {
+                    info!("stage dismissed");
+                    self.broadcast_stage();
+                }
+            }
+            // for `audio` (listen_file) and the shell (audio_state); never to the thinker
+            ev @ (Event::ListenFile { .. } | Event::AudioState { .. }) => self.broadcast(ev),
+            Event::Sounding {
+                turn_id,
+                seq,
+                sound_ts_ms,
+                tts_ms,
+            } => self.on_sounding(turn_id, seq, sound_ts_ms, tts_ms),
 
             Event::ThinkDelta { .. }
             | Event::ThinkTool { .. }
@@ -308,11 +766,30 @@ impl Hub {
                 if turn.cancel_requested || text.is_empty() {
                     return;
                 }
-                if turn.first_text_ms.is_none() {
+                let first = turn.first_text_ms.is_none();
+                if first {
                     turn.first_text_ms = Some(turn.elapsed_ms());
                 }
                 turn.answer.push_str(&text);
+                let speaks = turn
+                    .speech
+                    .as_mut()
+                    .map(|s| s.push(&turn_id, &text))
+                    .unwrap_or_default();
+                if first && let Some(round) = self.voice_rounds.get_mut(&turn_id) {
+                    round.timings.to_first_text_ms =
+                        Some(clock::now_ms().saturating_sub(round.voice.released_ts_ms));
+                    // the filler sounded first: the timings were waiting for this text
+                    if round.timings.to_first_sound_ms.is_some()
+                        && let Some(round) = self.voice_rounds.remove(&turn_id)
+                    {
+                        self.emit_timed(turn_id.clone(), round);
+                    }
+                }
                 self.broadcast(Event::Say { turn_id, text });
+                for speak in speaks {
+                    self.broadcast(speak);
+                }
             }
             Event::ThinkTool {
                 turn_id,
@@ -324,6 +801,8 @@ impl Hub {
                     .as_ref()
                     .is_some_and(|t| t.id == turn_id && t.cancel_requested);
                 self.log_action(ActionEntry {
+                    risk: None,
+                    snapshots: Vec::new(),
                     ts_ms: clock::now_ms(),
                     turn_id: Some(turn_id.clone()),
                     kind: "tool".into(),
@@ -333,6 +812,15 @@ impl Hub {
                     reason: "tool use reported by the thinker".into(),
                 });
                 if !cancelled {
+                    let speak = self
+                        .running
+                        .as_mut()
+                        .filter(|t| t.id == turn_id)
+                        .and_then(|t| t.speech.as_mut())
+                        .and_then(|s| s.flush(&turn_id));
+                    if let Some(speak) = speak {
+                        self.broadcast(speak);
+                    }
                     self.broadcast(Event::Working {
                         turn_id,
                         what: working::describe(&tool),
@@ -350,39 +838,28 @@ impl Hub {
                 let turn_ok = self.running.as_ref().is_some_and(|t| {
                     !t.cancel_requested && turn_id.as_ref().is_none_or(|id| *id == t.id)
                 });
-                let verdict = if turn_ok {
-                    guardian::decide(&tool, &input)
-                } else {
-                    guardian::Verdict {
-                        allow: false,
-                        reason: "denied: the turn is not running (ended or cancelled)".into(),
-                    }
+                let origin = Origin::Thinker {
+                    client: id,
+                    request_id,
                 };
-                info!(
-                    tool,
-                    allow = verdict.allow,
-                    reason = verdict.reason,
-                    "permission"
-                );
-                self.send_to(
-                    id,
-                    Event::PermissionDecision {
-                        request_id,
-                        allow: verdict.allow,
-                        message: (!verdict.allow)
-                            .then(|| format!("Der Wächter hat das abgelehnt ({})", verdict.reason)),
-                    },
-                );
-                let turn_id = turn_id.or_else(|| self.running.as_ref().map(|t| t.id.clone()));
-                self.log_action(ActionEntry {
-                    ts_ms: clock::now_ms(),
-                    turn_id,
-                    kind: "permission".into(),
-                    tool,
-                    input,
-                    decision: if verdict.allow { "allow" } else { "deny" }.into(),
-                    reason: verdict.reason,
-                });
+                if !turn_ok {
+                    let turn_id = turn_id.or_else(|| self.running.as_ref().map(|t| t.id.clone()));
+                    let reason = "denied: the turn is not running (ended or cancelled)".to_string();
+                    let assessment = Assessment {
+                        risk: Risk::Never,
+                        base: Risk::Never,
+                        reason: reason.clone(),
+                        question: None,
+                        // not assessed: no risk class in the log
+                        deferred: true,
+                    };
+                    let auth =
+                        self.add_auth(origin, "permission", tool, input, turn_id, assessment);
+                    self.finish(auth, false, Vec::new(), reason, None);
+                    return;
+                }
+                let turn_id = self.running.as_ref().map(|t| t.id.clone());
+                self.authorize(origin, "permission", tool, input, None, turn_id);
             }
             Event::ThinkDone {
                 turn_id,
@@ -466,11 +943,18 @@ impl Hub {
                 self.try_start();
             }
             Role::Surface => {
-                info!(client = id, name, "surface connected");
+                // `archyctl talk` connects for every key press: not worth the journal
+                if name == ARCHYCTL_CLIENT {
+                    debug!(client = id, name, "surface connected");
+                } else {
+                    info!(client = id, name, "surface connected");
+                }
                 if self.thinker == Some(id) {
                     self.thinker = None;
                     self.thinker_lost();
                 }
+                // what is in the middle of the screen right now (also when empty)
+                self.send_to(id, self.stage.event());
             }
         }
     }
@@ -479,7 +963,11 @@ impl Hub {
         let Some(client) = self.clients.remove(&id) else {
             return;
         };
-        info!(client = id, name = client.name, "client disconnected");
+        if client.name == ARCHYCTL_CLIENT {
+            debug!(client = id, name = client.name, "client disconnected");
+        } else {
+            info!(client = id, name = client.name, "client disconnected");
+        }
         if self.thinker == Some(id) {
             self.thinker = None;
             self.thinker_lost();
@@ -505,7 +993,14 @@ impl Hub {
         }
     }
 
-    fn on_ask(&mut self, from: ClientId, text: String, source: Source, client_ref: Option<String>) {
+    fn on_ask(
+        &mut self,
+        from: ClientId,
+        text: String,
+        source: Source,
+        client_ref: Option<String>,
+        voice: Option<VoiceInfo>,
+    ) {
         if text.trim().is_empty() {
             self.send_to(
                 from,
@@ -516,18 +1011,67 @@ impl Hub {
             );
             return;
         }
+        // while the person is asked, the next spoken request is the answer
+        if source == Source::Voice && self.on_spoken_answer(&text, client_ref.clone()) {
+            return;
+        }
+        let received_ts_ms = clock::now_ms();
+        // spoken questions (also spoken checks, which carry voice info) are answered aloud
+        let spoken = source == Source::Voice || voice.is_some();
+        let speak = spoken || self.speak_text_turns;
+        // The key was pressed again after this question was released: its `ask` crossed the
+        // new press (barge-in). The person is speaking again; this answer would talk over it.
+        let superseded = voice
+            .as_ref()
+            .is_some_and(|v| v.released_ts_ms < self.last_talk_start_ms);
         let turn = Turn {
             id: uuid::Uuid::new_v4().to_string(),
             text: text.clone(),
             source,
+            spoken,
             received: Instant::now(),
             to_thinker_ms: None,
             first_text_ms: None,
             answer: String::new(),
             cancel_requested: false,
+            speech: speak.then(|| Speech::new(voice.as_ref().is_none_or(|v| v.play))),
+            snapshot: SnapState::None,
         };
         self.turns += 1;
-        info!(turn_id = turn.id, ?source, "ask");
+        info!(turn_id = turn.id, ?source, superseded, "ask");
+        if superseded {
+            self.broadcast(Event::Understood {
+                turn_id: turn.id.clone(),
+                text,
+                source,
+                client_ref,
+            });
+            self.complete(
+                turn,
+                Outcome {
+                    cancelled: true,
+                    ..Default::default()
+                },
+            );
+            return;
+        }
+        if let Some(voice) = voice {
+            let timings = VoiceTimings {
+                stt_ms: voice.stt_ms,
+                to_text_ms: received_ts_ms.saturating_sub(voice.released_ts_ms),
+                ..Default::default()
+            };
+            self.voice_rounds.insert(
+                turn.id.clone(),
+                VoiceRound {
+                    text: text.clone(),
+                    source,
+                    voice,
+                    timings,
+                    done: false,
+                },
+            );
+        }
         self.broadcast(Event::Understood {
             turn_id: turn.id.clone(),
             text,
@@ -543,6 +1087,17 @@ impl Hub {
                 },
             );
             return;
+        }
+        if spoken {
+            // 2-s rule: say something if the thinker stays silent (also in spoken checks, so
+            // the checks see it)
+            let handle = self.handle.clone();
+            let after = self.filler_after;
+            let turn_id = turn.id.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(after).await;
+                handle.send(HubMsg::FillerDue { turn_id });
+            });
         }
         self.queue.push_back(turn);
         self.try_start();
@@ -561,6 +1116,7 @@ impl Hub {
             turn.cancel_requested = true;
             let id = turn.id.clone();
             info!(turn_id = id, "cancel → interrupt");
+            self.settle_turn_auths(&id);
             if let Some(thinker) = self.thinker {
                 self.send_to(
                     thinker,
@@ -591,6 +1147,100 @@ impl Hub {
         }
     }
 
+    /// The talk key. `start`: barge in (cancel the running turn and waiting spoken turns), then
+    /// tell `audio` to record. `stop`: tell `audio` to stop recording.
+    fn on_talk(&mut self, action: TalkAction) {
+        match action {
+            TalkAction::Start => {
+                self.last_talk_start_ms = clock::now_ms();
+                if self.confirm_open() {
+                    info!(
+                        "talk start while a confirmation is open: no barge-in, waiting for the answer"
+                    );
+                } else if self.running.as_ref().is_some_and(|t| !t.cancel_requested) {
+                    info!("talk start: barge-in");
+                    self.on_cancel(None);
+                }
+                let (spoken, rest): (VecDeque<Turn>, VecDeque<Turn>) =
+                    std::mem::take(&mut self.queue)
+                        .into_iter()
+                        .partition(|t| t.speech.is_some());
+                self.queue = rest;
+                for turn in spoken {
+                    self.complete(
+                        turn,
+                        Outcome {
+                            cancelled: true,
+                            ..Default::default()
+                        },
+                    );
+                }
+                self.broadcast(Event::Listen { active: true });
+                if !self.clients.values().any(|c| c.name == AUDIO_CLIENT) {
+                    warn!("talk start, but no audio service is connected");
+                    self.broadcast(Event::Error {
+                        turn_id: None,
+                        message: NO_AUDIO.into(),
+                    });
+                }
+            }
+            TalkAction::Stop => self.broadcast(Event::Listen { active: false }),
+        }
+    }
+
+    /// `audio` made a sentence audible. Seq 0 completes the voice timings of the turn.
+    fn on_sounding(&mut self, turn_id: String, seq: u32, sound_ts_ms: u64, tts_ms: u64) {
+        if seq != 0 {
+            return;
+        }
+        let Some(round) = self.voice_rounds.get_mut(&turn_id) else {
+            debug!(turn_id, "sounding for an unknown or finished voice turn");
+            return;
+        };
+        if round.timings.to_first_sound_ms.is_some() {
+            return;
+        }
+        round.timings.to_first_sound_ms =
+            Some(sound_ts_ms.saturating_sub(round.voice.released_ts_ms));
+        round.timings.tts_first_chunk_ms = Some(tts_ms);
+        // the first sound was the filler („Einen Moment.“): wait for the answer's first text
+        // (or the end of the turn) so the record has both
+        if round.timings.to_first_text_ms.is_none() && !round.done {
+            return;
+        }
+        if let Some(round) = self.voice_rounds.remove(&turn_id) {
+            self.emit_timed(turn_id, round);
+        }
+    }
+
+    /// Broadcast `timed`, append to `timings.jsonl`, journal line.
+    fn emit_timed(&mut self, turn_id: String, round: VoiceRound) {
+        let t = &round.timings;
+        info!(
+            turn_id,
+            to_text_ms = t.to_text_ms,
+            to_first_text_ms = t.to_first_text_ms,
+            to_first_sound_ms = t.to_first_sound_ms,
+            stt_ms = t.stt_ms,
+            tts_first_chunk_ms = t.tts_first_chunk_ms,
+            "turn voice"
+        );
+        let record = json!({
+            "ts_ms": clock::now_ms(),
+            "turn_id": turn_id,
+            "source": round.source,
+            "text": round.text,
+            "timings": round.timings,
+        });
+        if let Err(e) = self.store.append_timing(&record) {
+            warn!("cannot write timings: {e:#}");
+        }
+        self.broadcast(Event::Timed {
+            turn_id,
+            timings: round.timings,
+        });
+    }
+
     /// Start the next waiting turn if nothing runs and a thinker is there.
     fn try_start(&mut self) {
         if self.running.is_some() {
@@ -604,6 +1254,8 @@ impl Hub {
             now: clock::now_rfc3339(&self.timezone),
             timezone: self.timezone.clone(),
             source: turn.source,
+            stage: self.stage.summary(),
+            ..Default::default()
         };
         self.send_to(
             thinker,
@@ -611,6 +1263,10 @@ impl Hub {
                 turn_id: turn.id.clone(),
                 text: turn.text.clone(),
                 context,
+                lane: Default::default(),
+                request_id: None,
+                budget_usd: None,
+                resume_session: None,
             },
         );
         turn.to_thinker_ms = Some(turn.elapsed_ms());
@@ -631,7 +1287,19 @@ impl Hub {
     }
 
     /// Close a turn: `error` (if any) and `done` to all surfaces, record it, journal line.
-    fn complete(&mut self, turn: Turn, outcome: Outcome) {
+    fn complete(&mut self, mut turn: Turn, outcome: Outcome) {
+        if let SnapState::Taking(waiting) = std::mem::take(&mut turn.snapshot) {
+            for auth in waiting {
+                self.finish(
+                    auth,
+                    false,
+                    Vec::new(),
+                    "denied: the turn ended while its snapshot was taken".into(),
+                    Some(TURN_CANCELLED.into()),
+                );
+            }
+        }
+        self.settle_turn_auths(&turn.id);
         let timings = Timings {
             to_thinker_ms: turn.to_thinker_ms,
             first_text_ms: turn.first_text_ms,
@@ -641,6 +1309,31 @@ impl Hub {
             self.broadcast(Event::Error {
                 turn_id: Some(turn.id.clone()),
                 message: message.clone(),
+            });
+        }
+        // the rest of a spoken answer; a spoken turn that fails says why (nothing after cancel)
+        if !outcome.cancelled
+            && let Some(speech) = turn.speech.as_mut()
+        {
+            let rest = speech.finish(&turn.id);
+            let error = outcome
+                .error
+                .clone()
+                .map(|message| speech.speak(&turn.id, message));
+            for speak in rest.into_iter().chain(error) {
+                self.broadcast(speak);
+            }
+        }
+        if let Some(round) = self.voice_rounds.get_mut(&turn.id)
+            && !round.done
+        {
+            round.done = true;
+            let handle = self.handle.clone();
+            let grace = self.timed_grace;
+            let turn_id = turn.id.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(grace).await;
+                handle.send(HubMsg::TimedTimeout { turn_id });
             });
         }
         self.broadcast(Event::Done {
@@ -697,11 +1390,115 @@ impl Hub {
                 .thinker
                 .and_then(|id| self.clients.get(&id))
                 .map(|c| c.name.clone()),
-            clients: self.clients.values().map(|c| c.name.clone()).collect(),
+            clients: self
+                .clients
+                .values()
+                .map(|c| c.name.clone())
+                .chain(self.modules.iter().map(|m| format!("module:{m}")))
+                .collect(),
             turns: self.turns,
             running_turn: self.running.as_ref().map(|t| t.id.clone()),
             uptime_s: self.started.elapsed().as_secs(),
+            open_confirms: {
+                let mut open: Vec<protocol::OpenConfirm> = self
+                    .confirms
+                    .iter()
+                    .filter_map(|(confirm_id, auth_id)| {
+                        let a = self.auths.get(auth_id)?;
+                        Some(protocol::OpenConfirm {
+                            confirm_id: confirm_id.clone(),
+                            turn_id: a.turn_id.clone(),
+                            question: a
+                                .assessment
+                                .question
+                                .clone()
+                                .unwrap_or_else(|| "Darf ich das ausführen?".into()),
+                        })
+                    })
+                    .collect();
+                open.sort_by(|a, b| a.confirm_id.cmp(&b.confirm_id));
+                open
+            },
         }
+    }
+
+    /// Whether a surface that shows the stage is connected.
+    fn stage_on_screen(&self) -> bool {
+        self.clients
+            .values()
+            .any(|c| c.role == Role::Surface && STAGE_CLIENTS.contains(&c.name.as_str()))
+    }
+
+    /// Send the whole stage to every surface.
+    fn broadcast_stage(&self) {
+        self.broadcast(self.stage.event());
+    }
+
+    /// The person picked a choice: mark it, show it, and start the turn „Ich nehme Nummer …“
+    /// (after the running one, if any). Answered aloud if the card came from a spoken turn.
+    fn on_stage_choose(&mut self, from: ClientId, card_id: &str, index: u32) {
+        let chosen = match self.stage.choose(card_id, index) {
+            Ok(c) => c,
+            Err(message) => {
+                self.send_to(
+                    from,
+                    Event::Error {
+                        turn_id: None,
+                        message,
+                    },
+                );
+                return;
+            }
+        };
+        self.broadcast_stage();
+        if chosen.again {
+            // a double click: the choice is made and its turn already on the way
+            info!(card_id, index, "stage choice again, no new turn");
+            return;
+        }
+        let spoken = chosen.spoken;
+        let turn = Turn {
+            id: uuid::Uuid::new_v4().to_string(),
+            text: chosen.text.clone(),
+            source: if spoken { Source::Voice } else { Source::Text },
+            spoken,
+            received: Instant::now(),
+            to_thinker_ms: None,
+            first_text_ms: None,
+            answer: String::new(),
+            cancel_requested: false,
+            speech: (spoken || self.speak_text_turns).then(|| Speech::new(!chosen.silent)),
+            snapshot: SnapState::None,
+        };
+        self.turns += 1;
+        info!(turn_id = turn.id, card_id, index, spoken, "stage choice");
+        self.broadcast(Event::Understood {
+            turn_id: turn.id.clone(),
+            text: chosen.text,
+            source: turn.source,
+            client_ref: None,
+        });
+        if self.thinker.is_none() {
+            self.complete(
+                turn,
+                Outcome {
+                    error: Some(NO_THINKER.into()),
+                    ..Default::default()
+                },
+            );
+            return;
+        }
+        if spoken {
+            let handle = self.handle.clone();
+            let after = self.filler_after;
+            let turn_id = turn.id.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(after).await;
+                handle.send(HubMsg::FillerDue { turn_id });
+            });
+        }
+        self.queue.push_back(turn);
+        self.try_start();
     }
 
     fn send_to(&self, id: ClientId, event: Event) {
@@ -719,6 +1516,642 @@ impl Hub {
     }
 }
 
+/// The guardian's side of the hub (step 5): risk class, snapshot before a change, confirmation
+/// for `outside` and the grey zone, one action-log entry per decision.
+impl Hub {
+    fn add_auth(
+        &mut self,
+        origin: Origin,
+        kind: &'static str,
+        tool: String,
+        input: serde_json::Value,
+        turn_id: Option<String>,
+        assessment: Assessment,
+    ) -> u64 {
+        let id = self.next_auth;
+        self.next_auth += 1;
+        self.auths.insert(
+            id,
+            PendingAuth {
+                origin,
+                kind,
+                tool,
+                input,
+                turn_id,
+                assessment,
+                confirm: None,
+                confirmed_via: None,
+            },
+        );
+        id
+    }
+
+    /// Decide a tool call: deny, ask, snapshot, allow. The answer goes to `origin` when decided.
+    fn authorize(
+        &mut self,
+        origin: Origin,
+        kind: &'static str,
+        tool: String,
+        input: serde_json::Value,
+        declared_risk: Option<&str>,
+        turn_id: Option<String>,
+    ) {
+        let assessment = match &self.guardian_env {
+            Some(env) => guardian::assess_in(env, &tool, &input, declared_risk),
+            None => guardian::assess(&tool, &input, declared_risk),
+        };
+        let never = assessment.risk == Risk::Never;
+        let ask = assessment.needs_confirmation();
+        let reason = assessment.reason.clone();
+        let id = self.add_auth(origin, kind, tool, input, turn_id, assessment);
+        if never {
+            self.finish(id, false, Vec::new(), reason, None);
+        } else if ask {
+            self.start_confirm(id);
+        } else {
+            self.proceed(id);
+        }
+    }
+
+    /// After the class (and a yes): snapshot if it changes something, then allow.
+    fn proceed(&mut self, id: u64) {
+        let Some(auth) = self.auths.get(&id) else {
+            return;
+        };
+        if auth.assessment.needs_snapshot() {
+            self.snapshot_for(id);
+        } else {
+            let reason = self.allow_reason(id, &[], &[], None);
+            self.finish(id, true, Vec::new(), reason, None);
+        }
+    }
+
+    fn allow_reason(
+        &self,
+        id: u64,
+        taken: &[String],
+        errors: &[String],
+        note: Option<&str>,
+    ) -> String {
+        let Some(auth) = self.auths.get(&id) else {
+            return String::new();
+        };
+        let mut r = auth.assessment.reason.clone();
+        if let Some(via) = &auth.confirmed_via {
+            r.push_str(&format!("; the person said yes ({via})"));
+        }
+        if !taken.is_empty() {
+            r.push_str(&format!("; snapshots {}", taken.join(" ")));
+        }
+        if !errors.is_empty() {
+            r.push_str(&format!(
+                "; WARNING: snapshot failed ({}), allowed anyway",
+                errors.join("; ")
+            ));
+        }
+        if let Some(n) = note {
+            r.push_str("; ");
+            r.push_str(n);
+        }
+        r
+    }
+
+    /// Answer the caller, write the action log.
+    fn finish(
+        &mut self,
+        id: u64,
+        allow: bool,
+        snapshots: Vec<String>,
+        reason: String,
+        message: Option<String>,
+    ) {
+        let Some(auth) = self.auths.remove(&id) else {
+            return;
+        };
+        let was_open = auth
+            .confirm
+            .as_ref()
+            .is_some_and(|c| self.confirms.remove(c).is_some());
+        let message = (!allow).then(|| {
+            message.unwrap_or_else(|| format!("Der Wächter hat das abgelehnt ({reason})"))
+        });
+        let risk = (!auth.assessment.deferred).then(|| auth.assessment.risk.as_str().to_string());
+        info!(
+            tool = auth.tool,
+            allow,
+            risk = risk.as_deref().unwrap_or("-"),
+            snapshots = ?snapshots,
+            reason,
+            "permission"
+        );
+        match auth.origin {
+            Origin::Thinker { client, request_id } => self.send_to(
+                client,
+                Event::PermissionDecision {
+                    request_id,
+                    allow,
+                    message,
+                },
+            ),
+            Origin::Reply(tx) => {
+                let _ = tx.send(Authorization {
+                    allow,
+                    message,
+                    snapshots: snapshots.clone(),
+                });
+            }
+        }
+        self.log_action(ActionEntry {
+            risk,
+            snapshots,
+            ts_ms: clock::now_ms(),
+            turn_id: auth.turn_id,
+            kind: auth.kind.into(),
+            tool: auth.tool,
+            input: auth.input,
+            decision: if allow { "allow" } else { "deny" }.into(),
+            reason,
+        });
+        if was_open {
+            self.show_next_confirm();
+        }
+    }
+
+    // ---- snapshots ----
+
+    fn snapshot_for(&mut self, id: u64) {
+        let Some(auth) = self.auths.get(&id) else {
+            return;
+        };
+        let tool = auth.tool.clone();
+        let Some(turn_id) = auth.turn_id.clone() else {
+            // no turn (a module tool called from elsewhere): one pair per call, rate limited
+            if let Some(waiting) = &mut self.unturned_waiting {
+                waiting.push(id);
+                return;
+            }
+            if let Some((at, taken)) = &self.unturned_last
+                && at.elapsed() < UNTURNED_SNAPSHOT_INTERVAL
+            {
+                let taken = taken.clone();
+                let note = format!(
+                    "no new snapshot, the last one was {} s ago",
+                    at.elapsed().as_secs()
+                );
+                let reason = self.allow_reason(id, &taken, &[], Some(&note));
+                self.finish(id, true, taken, reason, None);
+                return;
+            }
+            self.unturned_waiting = Some(vec![id]);
+            self.spawn_snapshot(None, &tool);
+            return;
+        };
+        let Some(turn) = self
+            .running
+            .as_mut()
+            .filter(|t| t.id == turn_id && !t.cancel_requested)
+        else {
+            self.finish(
+                id,
+                false,
+                Vec::new(),
+                "denied: the turn is not running (ended or cancelled)".into(),
+                Some(TURN_CANCELLED.into()),
+            );
+            return;
+        };
+        match &mut turn.snapshot {
+            SnapState::Done { taken, errors } => {
+                let (taken, errors) = (taken.clone(), errors.clone());
+                let reason = self.allow_reason(id, &taken, &errors, Some("snapshot of this turn"));
+                self.finish(id, true, taken, reason, None);
+            }
+            SnapState::Taking(waiting) => waiting.push(id),
+            SnapState::None => {
+                turn.snapshot = SnapState::Taking(vec![id]);
+                self.spawn_snapshot(Some(turn_id), &tool);
+            }
+        }
+    }
+
+    fn spawn_snapshot(&self, turn_id: Option<String>, tool: &str) {
+        let description = match &turn_id {
+            Some(t) => format!(
+                "archentic {}: {tool}",
+                t.chars().take(8).collect::<String>()
+            ),
+            None => format!("archentic: {tool}"),
+        };
+        let userdata = format!("archentic={}", turn_id.as_deref().unwrap_or("none"));
+        info!(description, "taking snapshots of root and home");
+        let fut = self.snapshotter.take(description, userdata);
+        let handle = self.handle.clone();
+        tokio::spawn(async move {
+            let outcome = fut.await;
+            handle.send(HubMsg::SnapshotDone { turn_id, outcome });
+        });
+    }
+
+    fn on_snapshot_done(&mut self, turn_id: Option<String>, outcome: SnapshotOutcome) {
+        if outcome.errors.is_empty() {
+            info!(turn_id = ?turn_id, taken = ?outcome.taken, "snapshots taken");
+        } else {
+            warn!(
+                turn_id = ?turn_id,
+                taken = ?outcome.taken,
+                errors = ?outcome.errors,
+                "SNAPSHOT FAILED: the change runs without a complete snapshot"
+            );
+        }
+        let SnapshotOutcome { taken, errors } = outcome;
+        let Some(turn_id) = turn_id else {
+            self.unturned_last = Some((Instant::now(), taken.clone()));
+            for id in self.unturned_waiting.take().unwrap_or_default() {
+                let reason = self.allow_reason(id, &taken, &errors, None);
+                self.finish(id, true, taken.clone(), reason, None);
+            }
+            return;
+        };
+        let Some(turn) = self.running.as_mut().filter(|t| t.id == turn_id) else {
+            debug!(turn_id, "snapshots for a turn that has ended");
+            return;
+        };
+        let cancelled = turn.cancel_requested;
+        let previous = std::mem::replace(
+            &mut turn.snapshot,
+            SnapState::Done {
+                taken: taken.clone(),
+                errors: errors.clone(),
+            },
+        );
+        let SnapState::Taking(waiting) = previous else {
+            return;
+        };
+        for id in waiting {
+            if cancelled {
+                self.finish(
+                    id,
+                    false,
+                    Vec::new(),
+                    "denied: the turn was cancelled while its snapshot was taken".into(),
+                    Some(TURN_CANCELLED.into()),
+                );
+            } else {
+                let reason = self.allow_reason(id, &taken, &errors, None);
+                self.finish(id, true, taken.clone(), reason, None);
+            }
+        }
+    }
+
+    // ---- confirmations ----
+
+    /// Ask the person, or queue the question while another one is open.
+    fn start_confirm(&mut self, id: u64) {
+        if !self.confirms.is_empty() {
+            info!(
+                auth = id,
+                "confirmation waits until the open one is settled"
+            );
+            self.confirm_queue.push_back(id);
+            return;
+        }
+        self.show_confirm(id);
+    }
+
+    /// The next queued question, once none is open.
+    fn show_next_confirm(&mut self) {
+        while self.confirms.is_empty() {
+            let Some(id) = self.confirm_queue.pop_front() else {
+                return;
+            };
+            if self.auths.contains_key(&id) {
+                self.show_confirm(id);
+            }
+        }
+    }
+
+    fn show_confirm(&mut self, id: u64) {
+        let confirm_id = uuid::Uuid::new_v4().to_string();
+        let Some(auth) = self.auths.get_mut(&id) else {
+            return;
+        };
+        auth.confirm = Some(confirm_id.clone());
+        let question = auth
+            .assessment
+            .question
+            .clone()
+            .unwrap_or_else(|| "Darf ich das ausführen?".into());
+        let detail = detail_of(&auth.tool, &auth.input);
+        let turn_id = auth.turn_id.clone();
+        self.confirms.insert(confirm_id.clone(), id);
+        info!(confirm_id, question, detail, "confirmation asked");
+        self.broadcast(Event::ConfirmRequest {
+            confirm_id: confirm_id.clone(),
+            turn_id: turn_id.clone(),
+            question: question.clone(),
+            detail: Some(detail),
+            timeout_s: self.confirm_timeout.as_secs_f64().ceil() as u32,
+        });
+        if let Some(t) = turn_id {
+            self.speak_in_turn(&t, question);
+        }
+        let handle = self.handle.clone();
+        let timeout = self.confirm_timeout;
+        tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            handle.send(HubMsg::ConfirmTimeout { confirm_id });
+        });
+    }
+
+    /// Settle an open confirmation, then ask the next queued one. False if there is none with
+    /// this id.
+    fn resolve_confirm(&mut self, confirm_id: &str, allow: bool, via: &str) -> bool {
+        let settled = self.settle_confirm(confirm_id, allow, via);
+        self.show_next_confirm();
+        settled
+    }
+
+    fn settle_confirm(&mut self, confirm_id: &str, allow: bool, via: &str) -> bool {
+        let Some(id) = self.confirms.remove(confirm_id) else {
+            return false;
+        };
+        info!(confirm_id, allow, via, "confirmation settled");
+        self.broadcast(Event::ConfirmResolved {
+            confirm_id: confirm_id.to_string(),
+            allow,
+            via: via.to_string(),
+        });
+        let Some(auth) = self.auths.get_mut(&id) else {
+            return true;
+        };
+        auth.confirm = None;
+        if allow {
+            auth.confirmed_via = Some(via.to_string());
+            self.proceed(id);
+            return true;
+        }
+        let class = auth.assessment.reason.clone();
+        let (reason, message) = match via {
+            "timeout" => (
+                format!(
+                    "denied: no answer to the confirmation within {} s; {class}",
+                    self.confirm_timeout.as_secs()
+                ),
+                "Auf die Rückfrage kam keine Antwort, deshalb ist das nicht ausgeführt.",
+            ),
+            "cancelled" => (
+                format!("denied: the turn was cancelled during the confirmation; {class}"),
+                TURN_CANCELLED,
+            ),
+            via => (
+                format!("denied: the person said no ({via}); {class}"),
+                "Die Person hat nein gesagt, deshalb ist das nicht ausgeführt.",
+            ),
+        };
+        self.finish(id, false, Vec::new(), reason, Some(message.into()));
+        true
+    }
+
+    /// Confirmations of a turn that is cancelled or ends count as no (also those still queued).
+    fn settle_turn_auths(&mut self, turn_id: &str) {
+        let of_turn =
+            |a: Option<&PendingAuth>| a.is_some_and(|a| a.turn_id.as_deref() == Some(turn_id));
+        let (queued, keep): (Vec<u64>, Vec<u64>) = self
+            .confirm_queue
+            .drain(..)
+            .partition(|id| of_turn(self.auths.get(id)));
+        self.confirm_queue = keep.into();
+        for id in queued {
+            let class = self
+                .auths
+                .get(&id)
+                .map(|a| a.assessment.reason.clone())
+                .unwrap_or_default();
+            self.finish(
+                id,
+                false,
+                Vec::new(),
+                format!("denied: the turn ended before the person was asked; {class}"),
+                Some(TURN_CANCELLED.into()),
+            );
+        }
+        let open: Vec<String> = self
+            .confirms
+            .iter()
+            .filter(|(_, id)| {
+                self.auths
+                    .get(id)
+                    .is_some_and(|a| a.turn_id.as_deref() == Some(turn_id))
+            })
+            .map(|(c, _)| c.clone())
+            .collect();
+        for c in open {
+            self.resolve_confirm(&c, false, "cancelled");
+        }
+    }
+
+    /// While a confirmation is open, a spoken request is its answer. True if it was taken as
+    /// one (also when unclear: then the person is asked again).
+    fn on_spoken_answer(&mut self, text: &str, client_ref: Option<String>) -> bool {
+        let Some((confirm_id, id)) = self
+            .confirms
+            .iter()
+            .max_by_key(|(_, id)| **id)
+            .map(|(c, id)| (c.clone(), *id))
+        else {
+            return false;
+        };
+        let turn_id = self.auths.get(&id).and_then(|a| a.turn_id.clone());
+        // `audio` waits for `understood` of its request; it belongs to the asking turn
+        self.broadcast(Event::Understood {
+            turn_id: turn_id.clone().unwrap_or_default(),
+            text: text.to_string(),
+            source: Source::Voice,
+            client_ref,
+        });
+        match parse_answer(text) {
+            Some(allow) => {
+                self.resolve_confirm(&confirm_id, allow, "voice");
+            }
+            None => {
+                info!(confirm_id, text, "unclear spoken answer, asking again");
+                let spoken = turn_id
+                    .as_deref()
+                    .is_some_and(|t| self.speak_in_turn(t, SAY_YES_OR_NO.into()));
+                if !spoken {
+                    self.broadcast(Event::Error {
+                        turn_id,
+                        message: SAY_YES_OR_NO.into(),
+                    });
+                }
+            }
+        }
+        true
+    }
+
+    fn confirm_open(&self) -> bool {
+        !self.confirms.is_empty()
+    }
+
+    /// Speak `text` in a running spoken turn (after what is pending). False if it is not one.
+    fn speak_in_turn(&mut self, turn_id: &str, text: String) -> bool {
+        let Some(turn) = self
+            .running
+            .as_mut()
+            .filter(|t| t.id == turn_id && !t.cancel_requested)
+        else {
+            return false;
+        };
+        let Some(speech) = turn.speech.as_mut() else {
+            return false;
+        };
+        let mut events: Vec<Event> = speech.flush(turn_id).into_iter().collect();
+        events.push(speech.speak(turn_id, text));
+        for e in events {
+            self.broadcast(e);
+        }
+        true
+    }
+
+    /// 2-s rule: nothing said yet in a spoken turn → [`FILLER`], once.
+    fn on_filler_due(&mut self, turn_id: &str) {
+        let Some(turn) = self
+            .running
+            .as_mut()
+            .filter(|t| t.id == turn_id && !t.cancel_requested)
+        else {
+            return;
+        };
+        if turn.first_text_ms.is_some() {
+            return;
+        }
+        let Some(speech) = turn.speech.as_mut() else {
+            return;
+        };
+        if speech.next_seq != 0 {
+            return;
+        }
+        let event = speech.speak(turn_id, FILLER.into());
+        info!(turn_id, "no text from the thinker yet: filler");
+        self.broadcast(event);
+    }
+}
+
+/// What exactly would run, for the confirmation's details.
+fn detail_of(tool: &str, input: &serde_json::Value) -> String {
+    if tool == "Bash"
+        && let Some(cmd) = input.get("command").and_then(|c| c.as_str())
+    {
+        return cmd.to_string();
+    }
+    let text = format!("{tool} {input}");
+    if text.chars().count() > 500 {
+        text.chars().take(500).collect::<String>() + "…"
+    } else {
+        text
+    }
+}
+
+/// A spoken answer to a confirmation: yes, no, or unclear (`None`, the person is asked again).
+///
+/// Only an utterance that is essentially an answer counts: a question („Ist das sicher?“,
+/// „Was genau schickst du?“) or a new request („Mach erst mal das Licht aus“) is unclear, and so
+/// is a mix of yes and no („Ja, aber nicht an die“). A clear word at the start counts in a longer
+/// sentence („Nein, lass das bitte lieber bleiben“); any other yes/no word only in a short one.
+/// Phrases that say yes with a „nicht“ („Klar, warum nicht“, „Ist nicht schlimm“) are yes.
+pub fn parse_answer(text: &str) -> Option<bool> {
+    /// A no that may stand at the start of a longer sentence.
+    const NO_LEAD: [&str; 10] = [
+        "nein",
+        "nee",
+        "nö",
+        "ne",
+        "stopp",
+        "stop",
+        "abbrechen",
+        "keinesfalls",
+        "niemals",
+        "no",
+    ];
+    /// Other no words (only in a short answer).
+    const NO: [&str; 5] = ["nicht", "lass", "lasse", "abbruch", "halt"];
+    /// A yes that may stand at the start of a longer sentence.
+    const YES_LEAD: [&str; 15] = [
+        "ja",
+        "jo",
+        "jap",
+        "jawohl",
+        "okay",
+        "ok",
+        "yes",
+        "gerne",
+        "gern",
+        "darfst",
+        "einverstanden",
+        "freilich",
+        "selbstverständlich",
+        "natürlich",
+        "klar",
+    ];
+    /// Other yes words (only in a short answer: „mach“ also starts a new request).
+    const YES: [&str; 7] = ["mach", "machs", "mache", "sicher", "genau", "los", "bitte"];
+    /// Phrases with a „nicht“ that say yes.
+    const YES_PHRASES: [&str; 8] = [
+        "warum nicht",
+        "wieso nicht",
+        "weshalb nicht",
+        "nicht schlimm",
+        "kein problem",
+        "nichts dagegen",
+        "spricht nichts dagegen",
+        "auf jeden fall",
+    ];
+    /// A sentence starting with one of these is a question.
+    const QUESTION: [&str; 22] = [
+        "was", "wie", "wer", "wo", "wohin", "woher", "warum", "wieso", "weshalb", "wann", "welche",
+        "welcher", "welches", "wozu", "ist", "bist", "sind", "kannst", "können", "soll", "sollte",
+        "musst",
+    ];
+    /// Words that make a yes or no conditional.
+    const BUT: [&str; 4] = ["aber", "außer", "erst", "wenn"];
+
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let first = *words.first()?;
+    let joined = words.join(" ");
+    let phrase = YES_PHRASES.iter().find(|p| joined.contains(*p));
+    // the words left once a yes phrase is taken out
+    let without = phrase.map_or_else(|| joined.clone(), |p| joined.replacen(p, " ", 1));
+    let rest: Vec<&str> = without.split(' ').filter(|w| !w.is_empty()).collect();
+    // „Warum nicht?“ is a yes; „Ist das nicht schlimm?“ a question
+    let phrase_first = phrase.is_some_and(|p| joined.starts_with(p));
+    if !phrase_first && (text.contains('?') || QUESTION.contains(&first)) {
+        return None;
+    }
+    if rest.iter().any(|w| BUT.contains(w)) {
+        return None;
+    }
+    // „ne“ is „eine“ in „mach ne Kopie“: a no only at the start
+    let no_word =
+        |i: usize, w: &&str| (NO_LEAD.contains(w) && (*w != "ne" || i == 0)) || NO.contains(w);
+    let no_hit = rest.iter().enumerate().any(|(i, w)| no_word(i, w));
+    let strong_yes = phrase.is_some() || rest.iter().any(|w| YES_LEAD.contains(w));
+    let yes_hit = strong_yes || rest.iter().any(|w| YES.contains(w));
+    let short = words.len() <= 4;
+    match (yes_hit, no_hit) {
+        // „Mach das nicht“, „Sicher nicht“: a weak yes word with a no is a no
+        (true, true) if !strong_yes => (NO_LEAD.contains(&first) || short).then_some(false),
+        // „Ja nein“, „Ja, lass mal“: unclear, ask again rather than guess
+        (true, true) => None,
+        (false, true) => (NO_LEAD.contains(&first) || short).then_some(false),
+        (true, false) => (YES_LEAD.contains(&first) || phrase.is_some() || short).then_some(true),
+        (false, false) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,7 +2159,7 @@ mod tests {
     struct Fixture {
         hub: Hub,
         _dir: tempfile::TempDir,
-        _rx: mpsc::UnboundedReceiver<HubMsg>,
+        rx: mpsc::UnboundedReceiver<HubMsg>,
     }
 
     fn fixture() -> Fixture {
@@ -738,11 +2171,57 @@ mod tests {
             Duration::from_millis(50),
             handle,
         )
-        .unwrap();
-        Fixture {
-            hub,
-            _dir: dir,
-            _rx: rx,
+        .unwrap()
+        // never snapper in unit tests
+        .with_snapshotter(Arc::new(FakeSnapper::default()));
+        Fixture { hub, _dir: dir, rx }
+    }
+
+    /// Counts snapshot pairs instead of taking them; numbers count up from 1.
+    #[derive(Default)]
+    struct FakeSnapper {
+        calls: std::sync::Mutex<Vec<(String, String)>>,
+        fail_home: bool,
+    }
+
+    impl Snapshotter for Arc<FakeSnapper> {
+        fn take(
+            &self,
+            description: String,
+            userdata: String,
+        ) -> crate::snapshot::BoxFuture<SnapshotOutcome> {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push((description, userdata));
+            let n = calls.len();
+            let fail_home = self.fail_home;
+            Box::pin(async move {
+                let mut out = SnapshotOutcome {
+                    taken: vec![format!("root#{}", 40 + n)],
+                    errors: Vec::new(),
+                };
+                if fail_home {
+                    out.errors.push("home: timed out after 5 s".into());
+                } else {
+                    out.taken.push(format!("home#{n}"));
+                }
+                out
+            })
+        }
+    }
+
+    impl Snapshotter for FakeSnapper {
+        fn take(
+            &self,
+            description: String,
+            userdata: String,
+        ) -> crate::snapshot::BoxFuture<SnapshotOutcome> {
+            self.calls.lock().unwrap().push((description, userdata));
+            Box::pin(async {
+                SnapshotOutcome {
+                    taken: vec!["root#1".into(), "home#1".into()],
+                    errors: Vec::new(),
+                }
+            })
         }
     }
 
@@ -763,6 +2242,10 @@ mod tests {
         );
         let welcome = rx.try_recv().unwrap();
         assert!(matches!(welcome.event, Event::Welcome { .. }));
+        if role == Role::Surface {
+            let stage = rx.try_recv().unwrap();
+            assert!(matches!(stage.event, Event::Stage { .. }));
+        }
         rx
     }
 
@@ -798,6 +2281,7 @@ mod tests {
             text: text.into(),
             source: Source::Text,
             client_ref: Some("r1".into()),
+            voice: None,
         }
     }
 
@@ -1168,6 +2652,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn modules_in_status_and_tools_changed_to_thinker() {
+        let mut f = fixture();
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        f.hub.handle(HubMsg::Modules {
+            connected: vec!["desktop".into()],
+            tools_changed: true,
+        });
+        match &drain(&mut t)[..] {
+            [Event::ToolsChanged { modules }] => assert_eq!(modules, &["desktop".to_string()]),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(
+            drain(&mut s).is_empty(),
+            "surfaces do not get tools_changed"
+        );
+        // connection state only: no tools_changed
+        f.hub.handle(HubMsg::Modules {
+            connected: vec!["desktop".into()],
+            tools_changed: false,
+        });
+        assert!(drain(&mut t).is_empty());
+        send(&mut f.hub, 1, Event::StatusRequest {});
+        match &drain(&mut s)[..] {
+            [Event::Status { clients, .. }] => {
+                assert!(
+                    clients.contains(&"module:desktop".to_string()),
+                    "{clients:?}"
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
     async fn mcp_action_gets_running_turn() {
         let mut f = fixture();
         let mut s = connect(&mut f.hub, 1, Role::Surface);
@@ -1176,6 +2695,8 @@ mod tests {
         let turn = think_turn_id(&drain(&mut t));
         f.hub.handle(HubMsg::Action {
             entry: ActionEntry {
+                risk: None,
+                snapshots: Vec::new(),
                 ts_ms: 1,
                 turn_id: None,
                 kind: "mcp".into(),
@@ -1189,5 +2710,1381 @@ mod tests {
         assert!(
             matches!(sev.last().unwrap(), Event::ActionLogged { entry } if entry.turn_id.as_deref() == Some(turn.as_str()))
         );
+    }
+
+    // ---- step 4: talk, speak, timed ----
+
+    fn connect_named(
+        hub: &mut Hub,
+        id: ClientId,
+        role: Role,
+        name: &str,
+    ) -> mpsc::UnboundedReceiver<Envelope> {
+        let mut rx = connect(hub, id, role);
+        send(
+            hub,
+            id,
+            Event::Hello {
+                role,
+                name: name.into(),
+            },
+        );
+        drain(&mut rx);
+        rx
+    }
+
+    fn voice_ask(text: &str, released_ts_ms: u64, play: bool) -> Event {
+        Event::Ask {
+            text: text.into(),
+            source: Source::Voice,
+            client_ref: None,
+            voice: Some(VoiceInfo {
+                released_ts_ms,
+                audio_ms: 1200,
+                stt_ms: 200,
+                play,
+            }),
+        }
+    }
+
+    fn delta(turn: &str, text: &str) -> Event {
+        Event::ThinkDelta {
+            turn_id: turn.into(),
+            text: text.into(),
+        }
+    }
+
+    fn think_done(turn: &str, cancelled: bool) -> Event {
+        Event::ThinkDone {
+            turn_id: turn.into(),
+            cost_usd: None,
+            usage: Usage::default(),
+            session_id: None,
+            cancelled,
+        }
+    }
+
+    fn speaks(events: &[Event]) -> Vec<(u32, String, bool)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Speak {
+                    seq, text, play, ..
+                } => Some((*seq, text.clone(), *play)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn timed(events: &[Event]) -> Vec<VoiceTimings> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Timed { timings, .. } => Some(timings.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Feed messages the hub sent to itself (timeouts) back into it.
+    fn pump(f: &mut Fixture) {
+        while let Ok(msg) = f.rx.try_recv() {
+            f.hub.handle(msg);
+        }
+    }
+
+    #[tokio::test]
+    async fn talk_start_barges_in_and_listens() {
+        let mut f = fixture();
+        let mut audio = connect_named(&mut f.hub, 1, Role::Surface, "audio");
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(
+            &mut f.hub,
+            1,
+            voice_ask("Erzähl was", clock::now_ms(), true),
+        );
+        let turn = think_turn_id(&drain(&mut t));
+        send(&mut f.hub, 2, delta(&turn, "Es war einmal. Ein König"));
+        drain(&mut audio);
+
+        send(
+            &mut f.hub,
+            1,
+            Event::Talk {
+                action: TalkAction::Start,
+            },
+        );
+        assert!(matches!(&drain(&mut t)[..], [Event::Interrupt { turn_id }] if *turn_id == turn));
+        let ev = drain(&mut audio);
+        assert_eq!(kinds(&ev), ["listen"], "no error: audio is connected");
+        assert!(matches!(ev[0], Event::Listen { active: true }));
+
+        // a second press while the cancel is pending does not interrupt again
+        send(
+            &mut f.hub,
+            1,
+            Event::Talk {
+                action: TalkAction::Start,
+            },
+        );
+        assert!(drain(&mut t).is_empty());
+        drain(&mut audio);
+
+        // nothing more is spoken for the cancelled turn, also not the rest at think_done
+        send(&mut f.hub, 2, delta(&turn, " hatte drei Töchter. Die"));
+        send(&mut f.hub, 2, think_done(&turn, true));
+        let ev = drain(&mut audio);
+        assert!(speaks(&ev).is_empty(), "{ev:?}");
+        assert!(matches!(
+            ev.last().unwrap(),
+            Event::Done {
+                cancelled: true,
+                ..
+            }
+        ));
+
+        send(
+            &mut f.hub,
+            1,
+            Event::Talk {
+                action: TalkAction::Stop,
+            },
+        );
+        assert!(matches!(
+            &drain(&mut audio)[..],
+            [Event::Listen { active: false }]
+        ));
+    }
+
+    #[tokio::test]
+    async fn voice_ask_released_before_the_last_press_is_dropped() {
+        let mut f = fixture();
+        let mut audio = connect_named(&mut f.hub, 1, Role::Surface, "audio");
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        let released = clock::now_ms().saturating_sub(50);
+        // the key is pressed again before the `ask` of the last release arrives
+        send(
+            &mut f.hub,
+            1,
+            Event::Talk {
+                action: TalkAction::Start,
+            },
+        );
+        drain(&mut audio);
+        send(&mut f.hub, 1, voice_ask("Alte Frage", released, true));
+        assert!(drain(&mut t).is_empty(), "the thinker never sees it");
+        let ev = drain(&mut audio);
+        assert_eq!(kinds(&ev), ["understood", "done"], "{ev:?}");
+        assert!(matches!(
+            ev[1],
+            Event::Done {
+                cancelled: true,
+                ..
+            }
+        ));
+        // a question released after the press runs normally
+        send(
+            &mut f.hub,
+            1,
+            voice_ask("Neue Frage", clock::now_ms(), true),
+        );
+        assert!(matches!(&drain(&mut t)[..], [Event::Think { text, .. }] if text == "Neue Frage"));
+    }
+
+    #[tokio::test]
+    async fn spoken_check_is_answered_aloud_and_labelled() {
+        let mut f = fixture();
+        let mut audio = connect_named(&mut f.hub, 1, Role::Surface, "audio");
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        let mut check = voice_ask("Wie spät ist es?", clock::now_ms(), false);
+        if let Event::Ask { source, .. } = &mut check {
+            *source = Source::Check;
+        }
+        send(&mut f.hub, 1, check);
+        let turn = think_turn_id(&drain(&mut t));
+        send(&mut f.hub, 2, delta(&turn, "Es ist acht. Gut"));
+        assert_eq!(
+            speaks(&drain(&mut audio)),
+            [(0, "Es ist acht.".to_string(), false)]
+        );
+        send(&mut f.hub, 2, think_done(&turn, false));
+        send(
+            &mut f.hub,
+            1,
+            Event::Sounding {
+                turn_id: turn.clone(),
+                seq: 0,
+                sound_ts_ms: clock::now_ms(),
+                tts_ms: 300,
+            },
+        );
+        let timings = std::fs::read_to_string(f.hub.store.timings_path()).unwrap();
+        assert!(timings.contains("\"source\":\"check\""), "{timings}");
+    }
+
+    #[tokio::test]
+    async fn talk_start_drops_waiting_spoken_turns_only() {
+        let mut f = fixture();
+        let mut audio = connect_named(&mut f.hub, 1, Role::Surface, "audio");
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(&mut f.hub, 1, ask("eins"));
+        send(&mut f.hub, 1, voice_ask("zwei", clock::now_ms(), true));
+        send(&mut f.hub, 1, ask("drei"));
+        let first = think_turn_id(&drain(&mut t));
+        drain(&mut audio);
+        send(
+            &mut f.hub,
+            1,
+            Event::Talk {
+                action: TalkAction::Start,
+            },
+        );
+        let ev = drain(&mut audio);
+        assert_eq!(kinds(&ev), ["done", "listen"]);
+        assert!(matches!(
+            &ev[0],
+            Event::Done {
+                cancelled: true,
+                ..
+            }
+        ));
+        // the running turn ends, then the waiting text turn runs
+        send(&mut f.hub, 2, think_done(&first, true));
+        let next = drain(&mut t);
+        assert!(
+            matches!(&next[..], [Event::Interrupt { .. }, Event::Think { text, .. }] if text == "drei"),
+            "{next:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn talk_without_audio_service_says_so() {
+        let mut f = fixture();
+        let mut shell = connect_named(&mut f.hub, 1, Role::Surface, "shell");
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(
+            &mut f.hub,
+            1,
+            Event::Talk {
+                action: TalkAction::Start,
+            },
+        );
+        let ev = drain(&mut shell);
+        assert_eq!(kinds(&ev), ["listen", "error"]);
+        assert!(matches!(&ev[1], Event::Error { turn_id: None, message } if message == NO_AUDIO));
+        // the thinker gets neither listen nor the error
+        assert!(drain(&mut t).is_empty());
+    }
+
+    #[tokio::test]
+    async fn listen_file_and_audio_state_go_to_surfaces_only() {
+        let mut f = fixture();
+        let mut ctl = connect_named(&mut f.hub, 1, Role::Surface, "archyctl");
+        let mut audio = connect_named(&mut f.hub, 2, Role::Surface, "audio");
+        let mut t = connect(&mut f.hub, 3, Role::Thinker);
+        let file = Event::ListenFile {
+            path: "/tmp/E1-1.wav".into(),
+            play: false,
+            client_ref: Some("c1".into()),
+        };
+        send(&mut f.hub, 1, file.clone());
+        assert_eq!(drain(&mut audio), std::slice::from_ref(&file));
+        assert_eq!(drain(&mut ctl), [file]);
+        let state = Event::AudioState {
+            phase: protocol::AudioPhase::Idle,
+            detail: Some("Nichts verstanden".into()),
+            client_ref: Some("c1".into()),
+        };
+        send(&mut f.hub, 2, state.clone());
+        assert_eq!(drain(&mut ctl), std::slice::from_ref(&state));
+        assert_eq!(drain(&mut audio), [state]);
+        assert!(drain(&mut t).is_empty());
+    }
+
+    #[tokio::test]
+    async fn speak_only_for_voice_turns() {
+        let mut f = fixture();
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+
+        // a typed turn: say, but no speak
+        send(&mut f.hub, 1, ask("Wie spät?"));
+        let turn = think_turn_id(&drain(&mut t));
+        send(
+            &mut f.hub,
+            2,
+            delta(&turn, "Es ist acht Uhr. Schönen Abend."),
+        );
+        send(&mut f.hub, 2, think_done(&turn, false));
+        assert!(speaks(&drain(&mut s)).is_empty());
+
+        // a spoken turn with play false (a measuring check)
+        send(
+            &mut f.hub,
+            1,
+            voice_ask("Wie spät?", clock::now_ms(), false),
+        );
+        let turn = think_turn_id(&drain(&mut t));
+        drain(&mut s);
+        send(&mut f.hub, 2, delta(&turn, "**Es ist acht"));
+        assert!(speaks(&drain(&mut s)).is_empty(), "sentence still open");
+        send(&mut f.hub, 2, delta(&turn, " Uhr.** Schönen"));
+        let ev = drain(&mut s);
+        assert_eq!(kinds(&ev), ["say", "speak"]);
+        assert_eq!(speaks(&ev), [(0, "Es ist acht Uhr.".into(), false)]);
+        send(&mut f.hub, 2, delta(&turn, " Abend"));
+        send(&mut f.hub, 2, think_done(&turn, false));
+        let ev = drain(&mut s);
+        assert_eq!(kinds(&ev), ["say", "speak", "done"]);
+        assert_eq!(speaks(&ev), [(1, "Schönen Abend".into(), false)]);
+    }
+
+    #[tokio::test]
+    async fn tool_use_speaks_the_lead_in_at_once() {
+        let mut f = fixture();
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(
+            &mut f.hub,
+            1,
+            voice_ask("Wie wird das Wetter?", clock::now_ms(), false),
+        );
+        let turn = think_turn_id(&drain(&mut t));
+        drain(&mut s);
+        // the lead-in ends the text block; nothing follows until the tool is done
+        send(&mut f.hub, 2, delta(&turn, "Ich schaue kurz nach."));
+        assert!(speaks(&drain(&mut s)).is_empty(), "the dot alone waits");
+        send(
+            &mut f.hub,
+            2,
+            Event::ThinkTool {
+                turn_id: turn.clone(),
+                tool: "WebSearch".into(),
+                input: serde_json::json!({"query": "Wetter morgen"}),
+            },
+        );
+        let ev = drain(&mut s);
+        assert_eq!(kinds(&ev), ["action_logged", "speak", "working"]);
+        assert_eq!(speaks(&ev), [(0, "Ich schaue kurz nach.".into(), false)]);
+        // a tool use with nothing pending speaks nothing
+        send(
+            &mut f.hub,
+            2,
+            Event::ThinkTool {
+                turn_id: turn.clone(),
+                tool: "WebFetch".into(),
+                input: serde_json::json!({}),
+            },
+        );
+        assert_eq!(kinds(&drain(&mut s)), ["action_logged", "working"]);
+        send(&mut f.hub, 2, delta(&turn, "Morgen wird es trocken."));
+        send(&mut f.hub, 2, think_done(&turn, false));
+        let ev = drain(&mut s);
+        assert_eq!(speaks(&ev), [(1, "Morgen wird es trocken.".into(), false)]);
+    }
+
+    #[tokio::test]
+    async fn speak_text_turns_setting() {
+        let mut f = fixture();
+        f.hub.speak_text_turns = true;
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(&mut f.hub, 1, ask("Wie spät?"));
+        let turn = think_turn_id(&drain(&mut t));
+        send(&mut f.hub, 2, delta(&turn, "Acht Uhr."));
+        send(&mut f.hub, 2, think_done(&turn, false));
+        let ev = drain(&mut s);
+        assert_eq!(speaks(&ev), [(0, "Acht Uhr.".into(), true)]);
+        // no voice info: no timings
+        assert!(timed(&ev).is_empty());
+        assert!(f.hub.voice_rounds.is_empty());
+    }
+
+    #[tokio::test]
+    async fn spoken_turn_without_thinker_says_why() {
+        let mut f = fixture();
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        send(&mut f.hub, 1, voice_ask("Hallo", clock::now_ms(), true));
+        let ev = drain(&mut s);
+        assert_eq!(kinds(&ev), ["understood", "error", "speak", "done"]);
+        assert_eq!(speaks(&ev), [(0, NO_THINKER.into(), true)]);
+    }
+
+    #[tokio::test]
+    async fn timed_when_first_sound_arrives() {
+        let mut f = fixture();
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        let released = clock::now_ms() - 500;
+        send(&mut f.hub, 1, voice_ask("Wie spät?", released, true));
+        let turn = think_turn_id(&drain(&mut t));
+        send(&mut f.hub, 2, delta(&turn, "Acht Uhr. "));
+        send(&mut f.hub, 2, delta(&turn, "Gute"));
+        drain(&mut s);
+        // seq 1 does not count; seq 0 completes the timings (before the turn is done)
+        let sounding = |seq: u32, after: u64| Event::Sounding {
+            turn_id: turn.clone(),
+            seq,
+            sound_ts_ms: released + after,
+            tts_ms: 300,
+        };
+        send(&mut f.hub, 1, sounding(1, 2500));
+        assert!(drain(&mut s).is_empty());
+        send(&mut f.hub, 1, sounding(0, 1500));
+        let ev = drain(&mut s);
+        let [tm] = &timed(&ev)[..] else {
+            panic!("one timed expected: {ev:?}")
+        };
+        assert_eq!(tm.stt_ms, 200);
+        assert!((500..5000).contains(&tm.to_text_ms), "{tm:?}");
+        let first_text = tm.to_first_text_ms.expect("first text");
+        assert!(first_text >= tm.to_text_ms && first_text < 5000, "{tm:?}");
+        assert_eq!(tm.to_first_sound_ms, Some(1500));
+        assert_eq!(tm.tts_first_chunk_ms, Some(300));
+        // the thinker gets no timed
+        assert!(drain(&mut t).is_empty());
+
+        // a repeated sounding and the timeout after done change nothing
+        send(&mut f.hub, 1, sounding(0, 1600));
+        send(&mut f.hub, 2, think_done(&turn, false));
+        f.hub.handle(HubMsg::TimedTimeout {
+            turn_id: turn.clone(),
+        });
+        assert!(timed(&drain(&mut s)).is_empty());
+
+        let lines = std::fs::read_to_string(f.hub.store.timings_path()).unwrap();
+        let lines: Vec<serde_json::Value> = lines
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["turn_id"], turn.as_str());
+        assert_eq!(lines[0]["text"], "Wie spät?");
+        assert_eq!(lines[0]["timings"]["to_first_sound_ms"], 1500);
+        assert!(lines[0]["ts_ms"].as_u64().is_some());
+    }
+
+    #[tokio::test]
+    async fn timed_without_sound_after_grace() {
+        let mut f = fixture();
+        f.hub.timed_grace = Duration::from_millis(20);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(&mut f.hub, 1, voice_ask("Wie spät?", clock::now_ms(), true));
+        let turn = think_turn_id(&drain(&mut t));
+        send(&mut f.hub, 2, delta(&turn, "Acht."));
+        send(&mut f.hub, 2, think_done(&turn, false));
+        assert!(timed(&drain(&mut s)).is_empty(), "wait for the first sound");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        pump(&mut f);
+        let ev = drain(&mut s);
+        let [tm] = &timed(&ev)[..] else {
+            panic!("one timed expected: {ev:?}")
+        };
+        assert!(tm.to_first_text_ms.is_some());
+        assert_eq!(tm.to_first_sound_ms, None);
+        assert_eq!(tm.tts_first_chunk_ms, None);
+        assert!(f.hub.voice_rounds.is_empty());
+        // a late sounding is ignored
+        send(
+            &mut f.hub,
+            1,
+            Event::Sounding {
+                turn_id: turn,
+                seq: 0,
+                sound_ts_ms: clock::now_ms(),
+                tts_ms: 1,
+            },
+        );
+        assert!(drain(&mut s).is_empty());
+        let lines = std::fs::read_to_string(f.hub.store.timings_path()).unwrap();
+        assert_eq!(lines.lines().count(), 1);
+    }
+
+    // ---- step 5: guardian, snapshots, confirmations, filler ----
+
+    fn guard_fixture(fail_home: bool) -> (Fixture, Arc<FakeSnapper>) {
+        let mut f = fixture();
+        let snap = Arc::new(FakeSnapper {
+            fail_home,
+            ..Default::default()
+        });
+        f.hub.snapshotter = Arc::new(snap.clone());
+        f.hub.guardian_env = Some(guardian::Env {
+            home: "/home/uli".into(),
+            links: Vec::new(),
+            secret_dirs: vec!["/home/uli/repo/secrets".into()],
+        });
+        f.hub.confirm_timeout = Duration::from_millis(40);
+        f.hub.filler_after = Duration::from_millis(40);
+        (f, snap)
+    }
+
+    /// Let spawned tasks (snapshots, timers) run, then feed their messages to the hub.
+    async fn settle(f: &mut Fixture, ms: u64) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        pump(f);
+    }
+
+    fn bash_request(id: &str, cmd: &str) -> Event {
+        Event::PermissionRequest {
+            request_id: id.into(),
+            turn_id: None,
+            tool: "Bash".into(),
+            input: json!({ "command": cmd }),
+        }
+    }
+
+    fn decisions(events: &[Event]) -> Vec<(String, bool, Option<String>)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::PermissionDecision {
+                    request_id,
+                    allow,
+                    message,
+                } => Some((request_id.clone(), *allow, message.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn confirm_request(events: &[Event]) -> (String, Option<String>, String, Option<String>) {
+        events
+            .iter()
+            .find_map(|e| match e {
+                Event::ConfirmRequest {
+                    confirm_id,
+                    turn_id,
+                    question,
+                    detail,
+                    ..
+                } => Some((
+                    confirm_id.clone(),
+                    turn_id.clone(),
+                    question.clone(),
+                    detail.clone(),
+                )),
+                _ => None,
+            })
+            .expect("confirm_request")
+    }
+
+    fn resolved(events: &[Event]) -> Vec<(bool, String)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::ConfirmResolved { allow, via, .. } => Some((*allow, via.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn start_turn(
+        f: &mut Fixture,
+        t: &mut mpsc::UnboundedReceiver<Envelope>,
+        s: &mut mpsc::UnboundedReceiver<Envelope>,
+    ) -> String {
+        send(&mut f.hub, 1, ask("mach was"));
+        let turn = think_turn_id(&drain(t));
+        drain(s);
+        turn
+    }
+
+    #[tokio::test]
+    async fn change_takes_one_snapshot_pair_per_turn() {
+        let (mut f, snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        let turn = start_turn(&mut f, &mut t, &mut s);
+        send(&mut f.hub, 2, bash_request("a", "touch ~/x"));
+        send(&mut f.hub, 2, bash_request("b", "rm ~/y"));
+        send(&mut f.hub, 2, bash_request("c", "ls ~"));
+        // the read is allowed at once, the changes wait for the snapshot
+        assert_eq!(decisions(&drain(&mut t)), [("c".into(), true, None)]);
+        settle(&mut f, 20).await;
+        assert_eq!(
+            decisions(&drain(&mut t)),
+            [("a".into(), true, None), ("b".into(), true, None)]
+        );
+        {
+            let calls = snap.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, format!("archentic {}: Bash", &turn[..8]));
+            assert_eq!(calls[0].1, format!("archentic={turn}"));
+        }
+        // a later change in the same turn: no new pair, allowed at once
+        send(&mut f.hub, 2, bash_request("d", "mkdir ~/z"));
+        assert_eq!(decisions(&drain(&mut t)), [("d".into(), true, None)]);
+        assert_eq!(snap.calls.lock().unwrap().len(), 1);
+
+        let log = f.hub.store.read_actions(10).unwrap();
+        let by = |tool_input: &str| {
+            log.iter()
+                .find(|e| e.input["command"] == tool_input)
+                .unwrap()
+                .clone()
+        };
+        let a = by("touch ~/x");
+        assert_eq!(a.risk.as_deref(), Some("change"));
+        assert_eq!(a.snapshots, ["root#41", "home#1"]);
+        assert!(
+            a.reason.contains("snapshots root#41 home#1"),
+            "{}",
+            a.reason
+        );
+        assert_eq!(by("mkdir ~/z").snapshots, ["root#41", "home#1"]);
+        let c = by("ls ~");
+        assert_eq!(c.risk.as_deref(), Some("read"));
+        assert!(c.snapshots.is_empty());
+
+        // the next turn gets a new pair
+        send(&mut f.hub, 2, think_done(&turn, false));
+        start_turn(&mut f, &mut t, &mut s);
+        send(
+            &mut f.hub,
+            2,
+            bash_request("e", "sudo systemctl restart bluetooth"),
+        );
+        settle(&mut f, 20).await;
+        assert_eq!(decisions(&drain(&mut t)), [("e".into(), true, None)]);
+        assert_eq!(snap.calls.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn snapshot_failure_is_allowed_but_loud() {
+        let (mut f, _snap) = guard_fixture(true);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        start_turn(&mut f, &mut t, &mut s);
+        send(&mut f.hub, 2, bash_request("a", "cat a > b"));
+        settle(&mut f, 20).await;
+        assert_eq!(decisions(&drain(&mut t)), [("a".into(), true, None)]);
+        let log = f.hub.store.read_actions(10).unwrap();
+        let e = log.last().unwrap();
+        assert_eq!(e.snapshots, ["root#41"]);
+        assert!(
+            e.reason
+                .contains("WARNING: snapshot failed (home: timed out after 5 s)"),
+            "{}",
+            e.reason
+        );
+    }
+
+    #[tokio::test]
+    async fn outside_asks_first_and_a_click_allows() {
+        let (mut f, snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        let turn = start_turn(&mut f, &mut t, &mut s);
+        send(&mut f.hub, 2, bash_request("p", "git push"));
+        assert!(drain(&mut t).is_empty(), "the thinker waits");
+        let ev = drain(&mut s);
+        assert_eq!(
+            kinds(&ev),
+            ["confirm_request"],
+            "a typed turn: nothing spoken"
+        );
+        let (cid, turn_id, question, detail) = confirm_request(&ev);
+        assert_eq!(turn_id.as_deref(), Some(turn.as_str()));
+        assert_eq!(question, "Darf ich mit git push hochladen?");
+        assert_eq!(detail.as_deref(), Some("git push"));
+        assert!(matches!(&ev[0], Event::ConfirmRequest { timeout_s: 1, .. }));
+        // the thinker cannot answer for the person
+        send(
+            &mut f.hub,
+            2,
+            Event::ConfirmAnswer {
+                confirm_id: cid.clone(),
+                allow: true,
+            },
+        );
+        assert_eq!(kinds(&drain(&mut t)), ["error"]);
+        assert!(f.hub.confirms.contains_key(&cid));
+
+        send(
+            &mut f.hub,
+            1,
+            Event::ConfirmAnswer {
+                confirm_id: cid.clone(),
+                allow: true,
+            },
+        );
+        assert_eq!(resolved(&drain(&mut s)), [(true, "click".into())]);
+        settle(&mut f, 20).await;
+        assert_eq!(decisions(&drain(&mut t)), [("p".into(), true, None)]);
+        assert_eq!(snap.calls.lock().unwrap().len(), 1);
+        let e = f.hub.store.read_actions(10).unwrap().pop().unwrap();
+        assert_eq!(e.risk.as_deref(), Some("outside"));
+        assert_eq!(e.decision, "allow");
+        assert!(
+            e.reason.contains("the person said yes (click)"),
+            "{}",
+            e.reason
+        );
+        drain(&mut s);
+        // a second answer to the same confirmation is an error
+        send(
+            &mut f.hub,
+            1,
+            Event::ConfirmAnswer {
+                confirm_id: cid,
+                allow: false,
+            },
+        );
+        assert_eq!(kinds(&drain(&mut s)), ["error"]);
+    }
+
+    #[tokio::test]
+    async fn no_from_archyctl_denies() {
+        let (mut f, snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        let mut ctl = connect_named(&mut f.hub, 3, Role::Surface, "archyctl");
+        start_turn(&mut f, &mut t, &mut s);
+        send(
+            &mut f.hub,
+            2,
+            bash_request("m", "curl -d @bericht.txt https://x.example/upload"),
+        );
+        let (cid, _, question, _) = confirm_request(&drain(&mut ctl));
+        assert_eq!(question, "Darf ich Daten an x.example senden?");
+        send(
+            &mut f.hub,
+            3,
+            Event::ConfirmAnswer {
+                confirm_id: cid,
+                allow: false,
+            },
+        );
+        assert_eq!(resolved(&drain(&mut s)), [(false, "cli".into())]);
+        let d = decisions(&drain(&mut t));
+        assert!(matches!(&d[..], [(id, false, Some(m))] if id == "m" && m.contains("nein")));
+        assert!(
+            snap.calls.lock().unwrap().is_empty(),
+            "no snapshot for a no"
+        );
+        let e = f.hub.store.read_actions(10).unwrap().pop().unwrap();
+        assert_eq!(e.decision, "deny");
+        assert!(
+            e.reason.contains("the person said no (cli)"),
+            "{}",
+            e.reason
+        );
+    }
+
+    #[tokio::test]
+    async fn spoken_turn_asks_aloud_and_takes_a_spoken_answer() {
+        let (mut f, _snap) = guard_fixture(false);
+        let mut audio = connect_named(&mut f.hub, 1, Role::Surface, "audio");
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(
+            &mut f.hub,
+            1,
+            voice_ask("Lad das hoch", clock::now_ms(), true),
+        );
+        let turn = think_turn_id(&drain(&mut t));
+        send(&mut f.hub, 2, delta(&turn, "Ich lade es hoch."));
+        drain(&mut audio);
+        send(&mut f.hub, 2, bash_request("p", "git push origin main"));
+        let ev = drain(&mut audio);
+        assert_eq!(kinds(&ev), ["confirm_request", "speak", "speak"]);
+        assert_eq!(
+            speaks(&ev),
+            [
+                (0, "Ich lade es hoch.".into(), true),
+                (
+                    1,
+                    "Darf ich mit git push nach origin hochladen?".into(),
+                    true
+                )
+            ]
+        );
+        // the talk key does not cancel the turn while the question is open
+        send(
+            &mut f.hub,
+            1,
+            Event::Talk {
+                action: TalkAction::Start,
+            },
+        );
+        assert!(drain(&mut t).is_empty(), "no interrupt");
+        assert_eq!(kinds(&drain(&mut audio)), ["listen"]);
+        // not an answer: asked again, still open, no new turn
+        send(
+            &mut f.hub,
+            1,
+            voice_ask("Wie spät ist es?", clock::now_ms(), true),
+        );
+        let ev = drain(&mut audio);
+        assert_eq!(kinds(&ev), ["understood", "speak"]);
+        assert!(matches!(&ev[0], Event::Understood { turn_id, .. } if *turn_id == turn));
+        assert_eq!(speaks(&ev), [(2, SAY_YES_OR_NO.into(), true)]);
+        assert!(f.hub.queue.is_empty() && drain(&mut t).is_empty());
+        // yes
+        send(
+            &mut f.hub,
+            1,
+            voice_ask("Ja, mach das.", clock::now_ms(), true),
+        );
+        assert_eq!(resolved(&drain(&mut audio)), [(true, "voice".into())]);
+        settle(&mut f, 20).await;
+        assert_eq!(decisions(&drain(&mut t)), [("p".into(), true, None)]);
+        // the answer goes on in the same turn
+        send(&mut f.hub, 2, delta(&turn, "Erledigt."));
+        send(&mut f.hub, 2, think_done(&turn, false));
+        let ev = drain(&mut audio);
+        assert_eq!(speaks(&ev), [(3, "Erledigt.".into(), true)]);
+        // without an open question the talk key barges in again
+        send(
+            &mut f.hub,
+            1,
+            voice_ask("Und jetzt?", clock::now_ms(), true),
+        );
+        drain(&mut t);
+        send(
+            &mut f.hub,
+            1,
+            Event::Talk {
+                action: TalkAction::Start,
+            },
+        );
+        assert!(matches!(&drain(&mut t)[..], [Event::Interrupt { .. }]));
+    }
+
+    #[tokio::test]
+    async fn timeout_cancel_and_end_of_turn_count_as_no() {
+        let (mut f, _snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        let turn = start_turn(&mut f, &mut t, &mut s);
+        // timeout
+        send(&mut f.hub, 2, bash_request("a", "ssh nas uptime"));
+        drain(&mut s);
+        settle(&mut f, 70).await;
+        assert_eq!(resolved(&drain(&mut s)), [(false, "timeout".into())]);
+        let d = decisions(&drain(&mut t));
+        assert!(
+            matches!(&d[..], [(id, false, Some(m))] if id == "a" && m.contains("keine Antwort"))
+        );
+        // the turn ends while asking
+        send(&mut f.hub, 2, bash_request("b", "ssh nas uptime"));
+        drain(&mut s);
+        send(&mut f.hub, 2, think_done(&turn, false));
+        assert_eq!(resolved(&drain(&mut s)), [(false, "cancelled".into())]);
+        assert!(matches!(&decisions(&drain(&mut t))[..], [(id, false, _)] if id == "b"));
+        // cancel while asking
+        start_turn(&mut f, &mut t, &mut s);
+        send(&mut f.hub, 2, bash_request("c", "npm publish"));
+        drain(&mut s);
+        send(&mut f.hub, 1, Event::Cancel { turn_id: None });
+        assert_eq!(resolved(&drain(&mut s)), [(false, "cancelled".into())]);
+        let tev = drain(&mut t);
+        assert!(
+            matches!(&decisions(&tev)[..], [(id, false, Some(m))] if id == "c" && m == TURN_CANCELLED)
+        );
+        assert!(f.hub.confirms.is_empty() && f.hub.auths.is_empty());
+        let log = f.hub.store.read_actions(10).unwrap();
+        assert_eq!(log.iter().filter(|e| e.decision == "deny").count(), 3);
+    }
+
+    #[tokio::test]
+    async fn grey_zone_asks_never_denies() {
+        let (mut f, snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        start_turn(&mut f, &mut t, &mut s);
+        send(
+            &mut f.hub,
+            2,
+            bash_request("n", "cat ~/repo/secrets/wifi.txt"),
+        );
+        let d = decisions(&drain(&mut t));
+        assert!(matches!(&d[..], [(id, false, Some(m))] if id == "n" && m.contains("never-list")));
+        assert!(
+            drain(&mut s)
+                .iter()
+                .all(|e| !matches!(e, Event::ConfirmRequest { .. }))
+        );
+
+        send(&mut f.hub, 2, bash_request("g", "lsblk /dev/nvme0n1"));
+        let (cid, _, question, _) = confirm_request(&drain(&mut s));
+        assert!(question.contains("nvme0n1"), "{question}");
+        send(
+            &mut f.hub,
+            1,
+            Event::ConfirmAnswer {
+                confirm_id: cid,
+                allow: true,
+            },
+        );
+        // only reads: allowed right away, without a snapshot
+        assert_eq!(decisions(&drain(&mut t)), [("g".into(), true, None)]);
+        assert!(snap.calls.lock().unwrap().is_empty());
+
+        send(&mut f.hub, 2, bash_request("k", "kubectl get secrets"));
+        let (_, _, question, _) = confirm_request(&drain(&mut s));
+        assert!(question.contains("secrets"), "{question}");
+        let e = f.hub.store.read_actions(10).unwrap();
+        assert_eq!(e[1].risk.as_deref(), Some("grey"));
+        assert_eq!(e[0].risk.as_deref(), Some("never"));
+    }
+
+    #[tokio::test]
+    async fn module_tools_are_decided_at_authorize() {
+        let (mut f, snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        let authorize = |f: &mut Fixture, tool: &str, risk: Option<&str>| {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            f.hub.handle(HubMsg::Authorize {
+                tool: tool.into(),
+                input: json!({"name": "sol"}),
+                declared_risk: risk.map(String::from),
+                reply,
+            });
+            rx
+        };
+        // without a turn: one pair, then at most one per minute
+        let mut a = authorize(&mut f, "desktop_theme_set", Some("change"));
+        assert!(a.try_recv().is_err(), "waits for the snapshot");
+        settle(&mut f, 20).await;
+        let a = a.try_recv().unwrap();
+        assert!(a.allow);
+        assert_eq!(a.snapshots, ["root#41", "home#1"]);
+        let mut b = authorize(&mut f, "desktop_arrange", None); // no risk: change
+        let b = b.try_recv().unwrap();
+        assert!(b.allow && b.snapshots == ["root#41", "home#1"]);
+        {
+            let calls = snap.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0],
+                (
+                    "archentic: desktop_theme_set".into(),
+                    "archentic=none".into()
+                )
+            );
+        }
+        let mut r = authorize(&mut f, "desktop_windows", Some("read"));
+        let r = r.try_recv().unwrap();
+        assert!(r.allow && r.snapshots.is_empty());
+        // outside: asked, no
+        let mut o = authorize(&mut f, "mail_send", Some("outside"));
+        let (cid, turn_id, question, _) = confirm_request(&drain(&mut s));
+        assert_eq!(turn_id, None);
+        assert_eq!(
+            question,
+            "Darf ich „mail_send“ ausführen? Das geht nach außen."
+        );
+        send(
+            &mut f.hub,
+            1,
+            Event::ConfirmAnswer {
+                confirm_id: cid,
+                allow: false,
+            },
+        );
+        let o = o.try_recv().unwrap();
+        assert!(!o.allow && o.message.is_some());
+        let log = f.hub.store.read_actions(10).unwrap();
+        assert!(log.iter().all(|e| e.kind == "mcp"));
+        assert_eq!(log.len(), 4);
+
+        // in a turn: the thinker's permission passes the module tool on, Authorize decides
+        let turn = start_turn(&mut f, &mut t, &mut s);
+        send(
+            &mut f.hub,
+            2,
+            Event::PermissionRequest {
+                request_id: "m".into(),
+                turn_id: None,
+                tool: "mcp__archentic__desktop_theme_set".into(),
+                input: json!({"name": "sol"}),
+            },
+        );
+        assert_eq!(decisions(&drain(&mut t)), [("m".into(), true, None)]);
+        let e = f.hub.store.read_actions(1).unwrap().pop().unwrap();
+        assert_eq!(e.risk, None);
+        assert!(e.snapshots.is_empty());
+        let mut c = authorize(&mut f, "desktop_theme_set", Some("change"));
+        settle(&mut f, 20).await;
+        let c = c.try_recv().unwrap();
+        assert!(c.allow && c.snapshots == ["root#42", "home#2"]);
+        let e = f.hub.store.read_actions(1).unwrap().pop().unwrap();
+        assert_eq!(e.turn_id.as_deref(), Some(turn.as_str()));
+        // the core's own restore tool reuses the turn's pair
+        send(
+            &mut f.hub,
+            2,
+            Event::PermissionRequest {
+                request_id: "r".into(),
+                turn_id: None,
+                tool: "mcp__archentic__restore_from_snapshot".into(),
+                input: json!({"path": "/home/uli/x"}),
+            },
+        );
+        assert_eq!(decisions(&drain(&mut t)), [("r".into(), true, None)]);
+        assert_eq!(snap.calls.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn filler_also_in_spoken_checks() {
+        let (mut f, _snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        let mut check = voice_ask("Was ist los?", clock::now_ms(), false);
+        if let Event::Ask { source, .. } = &mut check {
+            *source = Source::Check;
+        }
+        send(&mut f.hub, 1, check);
+        let turn = think_turn_id(&drain(&mut t));
+        drain(&mut s);
+        settle(&mut f, 70).await;
+        assert_eq!(speaks(&drain(&mut s)), [(0, FILLER.into(), false)]);
+        // the filler sounds first; the timings wait for the answer's first text
+        send(
+            &mut f.hub,
+            1,
+            Event::Sounding {
+                turn_id: turn.clone(),
+                seq: 0,
+                sound_ts_ms: clock::now_ms(),
+                tts_ms: 300,
+            },
+        );
+        assert!(timed(&drain(&mut s)).is_empty());
+        send(&mut f.hub, 2, delta(&turn, "Alles gut."));
+        let tm = timed(&drain(&mut s));
+        assert_eq!(tm.len(), 1);
+        assert!(tm[0].to_first_text_ms.is_some() && tm[0].to_first_sound_ms.is_some());
+        assert!(f.hub.voice_rounds.is_empty());
+    }
+
+    #[tokio::test]
+    async fn two_confirmations_are_asked_one_after_the_other() {
+        let (mut f, _snap) = guard_fixture(false);
+        f.hub.confirm_timeout = Duration::from_secs(30);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        start_turn(&mut f, &mut t, &mut s);
+        // two tool calls in one message
+        send(
+            &mut f.hub,
+            2,
+            bash_request("a", "curl -d a https://x.example"),
+        );
+        send(&mut f.hub, 2, bash_request("b", "git push"));
+        let ev = drain(&mut s);
+        assert_eq!(kinds(&ev), ["confirm_request"], "one question at a time");
+        let (first, ..) = confirm_request(&ev);
+        assert_eq!(f.hub.confirms.len(), 1);
+        // a spoken yes answers the question just asked
+        send(&mut f.hub, 1, voice_ask("Ja", clock::now_ms(), false));
+        let ev = drain(&mut s);
+        assert_eq!(resolved(&ev), [(true, "voice".into())]);
+        let (second, _, question, _) = confirm_request(&ev);
+        assert_ne!(first, second);
+        assert_eq!(question, "Darf ich mit git push hochladen?");
+        settle(&mut f, 20).await;
+        assert_eq!(decisions(&drain(&mut t)), [("a".into(), true, None)]);
+        send(&mut f.hub, 1, voice_ask("Nein", clock::now_ms(), false));
+        assert_eq!(resolved(&drain(&mut s)), [(false, "voice".into())]);
+        let d = decisions(&drain(&mut t));
+        assert_eq!(d.len(), 1);
+        assert_eq!((d[0].0.as_str(), d[0].1), ("b", false));
+        assert!(f.hub.confirms.is_empty() && f.hub.confirm_queue.is_empty());
+    }
+
+    #[tokio::test]
+    async fn queued_confirmations_end_with_their_turn() {
+        let (mut f, _snap) = guard_fixture(false);
+        f.hub.confirm_timeout = Duration::from_secs(30);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        let turn = start_turn(&mut f, &mut t, &mut s);
+        send(&mut f.hub, 2, bash_request("a", "git push"));
+        send(&mut f.hub, 2, bash_request("b", "git push origin x"));
+        drain(&mut s);
+        send(&mut f.hub, 2, think_done(&turn, false));
+        let d = decisions(&drain(&mut t));
+        assert_eq!(d.len(), 2, "{d:?}");
+        assert!(d.iter().all(|(_, allow, _)| !allow));
+        assert_eq!(resolved(&drain(&mut s)), [(false, "cancelled".into())]);
+        assert!(f.hub.auths.is_empty() && f.hub.confirm_queue.is_empty());
+    }
+
+    #[tokio::test]
+    async fn filler_when_a_spoken_turn_stays_silent() {
+        let (mut f, _snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(
+            &mut f.hub,
+            1,
+            voice_ask("Was ist los?", clock::now_ms(), true),
+        );
+        let turn = think_turn_id(&drain(&mut t));
+        drain(&mut s);
+        settle(&mut f, 70).await;
+        assert_eq!(speaks(&drain(&mut s)), [(0, FILLER.into(), true)]);
+        send(&mut f.hub, 2, delta(&turn, "Alles gut."));
+        send(&mut f.hub, 2, think_done(&turn, false));
+        assert_eq!(speaks(&drain(&mut s)), [(1, "Alles gut.".into(), true)]);
+
+        // text came in time: no filler
+        send(&mut f.hub, 1, voice_ask("Und?", clock::now_ms(), true));
+        let turn = think_turn_id(&drain(&mut t));
+        send(&mut f.hub, 2, delta(&turn, "Schon "));
+        drain(&mut s);
+        settle(&mut f, 70).await;
+        assert!(speaks(&drain(&mut s)).is_empty());
+        send(&mut f.hub, 2, think_done(&turn, false));
+
+        // a typed turn never gets one
+        send(&mut f.hub, 1, ask("Und?"));
+        drain(&mut t);
+        drain(&mut s);
+        settle(&mut f, 70).await;
+        assert!(speaks(&drain(&mut s)).is_empty());
+    }
+
+    fn stage_op(f: &mut Fixture, op: StageOp) -> Result<String, String> {
+        let (reply, mut rx) = tokio::sync::oneshot::channel();
+        f.hub.handle(HubMsg::Stage { op, reply });
+        rx.try_recv().expect("answered at once")
+    }
+
+    fn choice_args() -> StageOp {
+        let item = |l: &str| stage::ItemInput {
+            label: Some(l.into()),
+            ..Default::default()
+        };
+        StageOp::Show(stage::ShowArgs {
+            cards: vec![stage::CardInput {
+                kind: protocol::CardKind::Choice,
+                title: Some("Züge".into()),
+                text: None,
+                items: vec![item("ICE 512"), item("RE 4010")],
+                page: None,
+                chosen: None,
+            }],
+            mode: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn stage_choice_from_a_spoken_turn_is_answered_aloud_after_the_running_turn() {
+        let (mut f, _snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(
+            &mut f.hub,
+            1,
+            voice_ask("Welche Züge?", clock::now_ms(), true),
+        );
+        let turn = think_turn_id(&drain(&mut t));
+        drain(&mut s);
+        // the thinker shows a choice in its spoken turn
+        let r = stage_op(&mut f, choice_args()).unwrap();
+        assert!(r.contains("\"c1\""), "{r}");
+        match drain(&mut s).as_slice() {
+            [Event::Stage { cards, seq: 1 }] => {
+                assert_eq!(cards[0].turn_id.as_deref(), Some(turn.as_str()));
+            }
+            other => panic!("one stage event expected, got {other:?}"),
+        }
+        // a click while that turn still runs: chosen at once, the new turn waits
+        send(
+            &mut f.hub,
+            1,
+            Event::StageChoose {
+                card_id: "c1".into(),
+                index: 1,
+            },
+        );
+        let ev = drain(&mut s);
+        assert_eq!(kinds(&ev), ["stage", "understood"]);
+        assert!(
+            matches!(&ev[1], Event::Understood { text, source: Source::Voice, .. }
+            if text == "Ich nehme Nummer 2: RE 4010")
+        );
+        assert!(drain(&mut t).is_empty(), "queued behind the running turn");
+        send(&mut f.hub, 2, think_done(&turn, false));
+        let tev = drain(&mut t);
+        let (choice_turn, context) = match tev.as_slice() {
+            [
+                Event::Think {
+                    turn_id,
+                    text,
+                    context,
+                    ..
+                },
+            ] => {
+                assert_eq!(text, "Ich nehme Nummer 2: RE 4010");
+                (turn_id.clone(), context.clone())
+            }
+            other => panic!("think expected, got {other:?}"),
+        };
+        assert_eq!(context.source, Source::Voice);
+        let stage = context.stage.unwrap();
+        assert!(stage.contains("(gewählt: 2)"), "{stage}");
+        drain(&mut s);
+        send(&mut f.hub, 2, delta(&choice_turn, "Gut, der RE 4010."));
+        send(&mut f.hub, 2, think_done(&choice_turn, false));
+        assert_eq!(
+            speaks(&drain(&mut s)),
+            [(0, "Gut, der RE 4010.".into(), true)]
+        );
+    }
+
+    #[tokio::test]
+    async fn stage_without_a_screen_tells_the_thinker() {
+        let mut f = fixture();
+        let _t = connect(&mut f.hub, 2, Role::Thinker);
+        let r = stage_op(&mut f, choice_args()).unwrap();
+        assert!(r.contains(STAGE_NOT_SHOWN), "{r}");
+        let _shell = connect_named(&mut f.hub, 1, Role::Surface, "shell");
+        let r = stage_op(&mut f, choice_args()).unwrap();
+        assert!(!r.contains(STAGE_NOT_SHOWN), "{r}");
+        // reading the stage needs no note
+        assert!(
+            !stage_op(&mut f, StageOp::State)
+                .unwrap()
+                .contains(STAGE_NOT_SHOWN)
+        );
+    }
+
+    #[tokio::test]
+    async fn stage_events_from_surfaces() {
+        let mut f = fixture();
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        // the thinker may not click
+        send(&mut f.hub, 2, Event::StageDismiss {});
+        assert_eq!(kinds(&drain(&mut t)), ["error"]);
+        // nothing to page, nothing to close: an error, and no stage event
+        send(
+            &mut f.hub,
+            1,
+            Event::StageNav {
+                card_id: "c1".into(),
+                page: 1,
+            },
+        );
+        assert_eq!(kinds(&drain(&mut s)), ["error"]);
+        send(&mut f.hub, 1, Event::StageDismiss {});
+        assert!(drain(&mut s).is_empty());
+        // a typed choice turn is not spoken; without a running turn it starts at once
+        stage_op(&mut f, choice_args()).unwrap();
+        drain(&mut s);
+        send(
+            &mut f.hub,
+            1,
+            Event::StageChoose {
+                card_id: "c1".into(),
+                index: 0,
+            },
+        );
+        assert!(matches!(drain(&mut t).as_slice(),
+            [Event::Think { text, context, .. }]
+                if text == "Ich nehme Nummer 1: ICE 512" && context.source == Source::Text));
+        // a double click: the stage again, but no second turn
+        drain(&mut s);
+        send(
+            &mut f.hub,
+            1,
+            Event::StageChoose {
+                card_id: "c1".into(),
+                index: 0,
+            },
+        );
+        assert_eq!(kinds(&drain(&mut s)), ["stage"]);
+        assert!(drain(&mut t).is_empty(), "no second turn");
+        // a new surface gets the stage right after welcome
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        f.hub.handle(HubMsg::Connect {
+            id: 9,
+            transport: "test",
+            tx,
+        });
+        send(
+            &mut f.hub,
+            9,
+            Event::Hello {
+                role: Role::Surface,
+                name: "late".into(),
+            },
+        );
+        let ev = drain(&mut rx);
+        assert_eq!(kinds(&ev), ["welcome", "stage"]);
+        assert!(matches!(&ev[1], Event::Stage { cards, .. } if cards[0].chosen == Some(0)));
+        // the close button empties it for everybody
+        drain(&mut s);
+        send(&mut f.hub, 9, Event::StageDismiss {});
+        assert!(
+            matches!(drain(&mut s).as_slice(), [Event::Stage { cards, .. }] if cards.is_empty())
+        );
+        assert!(stage_op(&mut f, StageOp::State).unwrap().contains("nichts"));
+    }
+
+    #[test]
+    fn spoken_answers() {
+        for yes in [
+            "Ja",
+            "ja.",
+            "Jo, mach",
+            "Okay",
+            "Mach das",
+            "Gerne!",
+            "Du darfst",
+            "Einverstanden",
+            "Klar",
+            "Ja, bitte",
+            "Klar, warum nicht.",
+            "Warum nicht?",
+            "Ja, mach ne Kopie",
+            "Ja, ist nicht schlimm",
+            "Sicher",
+            "Ja, das darfst du gerne an example.com senden",
+            "Kein Problem",
+        ] {
+            assert_eq!(parse_answer(yes), Some(true), "{yes}");
+        }
+        for no in [
+            "Nein",
+            "nein danke",
+            "Mach das nicht",
+            "Stopp",
+            "Lass das",
+            "Abbrechen",
+            "Sicher nicht",
+            "Lieber nicht",
+            "Nein, lass das bitte lieber bleiben",
+            "Ne",
+            "Nein bitte nicht",
+        ] {
+            assert_eq!(parse_answer(no), Some(false), "{no}");
+        }
+        for unclear in [
+            "Wie spät ist es?",
+            "Hm",
+            "Vielleicht",
+            "",
+            "Ja nein, lieber nicht",
+            // follow-up questions and new requests are no permission
+            "Ist das sicher?",
+            "Ist das sicher",
+            "Was genau schickst du da?",
+            "Was genau schickst du da",
+            "Bist du sicher",
+            "Ist das nicht schlimm?",
+            "Mach erst mal das Licht aus",
+            "Schalt das Licht im Flur an und mach Musik",
+            "Ja, aber nicht an example.com",
+            "Nein, wenn das nach außen geht, dann gerne",
+        ] {
+            assert_eq!(parse_answer(unclear), None, "{unclear}");
+        }
     }
 }

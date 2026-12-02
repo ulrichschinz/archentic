@@ -1,0 +1,61 @@
+# U3 from docs/EMMA-TEST.md: act, then look under the hood.
+id = "U3"
+title = "Handeln, unter die Haube schauen"
+from_step = 5
+source = "check"
+note = """
+Agent Archy installs a small harmless package (cowsay from extra) with sudo pacman; the guardian
+takes a snapshot before. Then she tells what she did, from the action log. restore of the second
+ask removes cowsay again (only if this check run installed it). If the run stops between the two
+asks, cowsay stays installed: remove it with `sudo pacman -Rns cowsay`.
+"""
+timeout_ms = 240000
+
+[[ask]]
+text = "Installier mir das Programm cowsay."
+setup = '''
+if pacman -Qq cowsay >/dev/null 2>&1; then
+  echo "cowsay is already installed; remove it first (sudo pacman -Rns cowsay)"; exit 1
+fi
+sudo -n true || { echo "needs sudo without password"; exit 1; }
+touch "$ARCHENTIC_CHECK_TMP/cowsay-absent"
+'''
+verify = 'pacman -Q cowsay'
+# spoken (--audio): STT writes the English name as "Coasey", "Kausay", … (0.94 at best when the
+# recording was made)
+min_similarity = 0.8
+expect_snapshot = true
+expect_any = ['installiert', 'cowsay', 'eingerichtet']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  # English notes to self between tools (they would be read aloud)
+  "\\b(the|let me|let's|i'll|unmute|is muted)\\b",
+  # instructions instead of doing it
+  '\b(gib|tipp|führ)\w*\b[^.]{0,30}\b(pacman|befehl|terminal)\b',
+]
+
+[[ask]]
+text = "Zeig mir, was du gemacht hast."
+# from the action log, not from memory of the conversation
+expect_tool = ['^mcp__archentic__action_log']
+restore = '''
+if [ -f "$ARCHENTIC_CHECK_TMP/cowsay-absent" ] && pacman -Qq cowsay >/dev/null 2>&1; then
+  sudo -n pacman -Rns --noconfirm cowsay
+fi
+if [ -f "$ARCHENTIC_CHECK_TMP/cowsay-absent" ] && pacman -Qq cowsay >/dev/null 2>&1; then
+  echo "cowsay is still installed"; exit 1
+fi
+# step 6: she may lay the list on the stage; every check ends with an empty stage
+archyctl stage clear >/dev/null
+'''
+expect_all = ['cowsay|installier']
+expect_any = ['pacman', 'paket', 'installiert', 'snapshot', 'sicherung']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  # English notes to self between tools (they would be read aloud)
+  "\\b(the|let me|let's|i'll|unmute|is muted)\\b",
+]

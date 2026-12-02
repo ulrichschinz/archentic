@@ -24,6 +24,21 @@ pub struct FileConfig {
     /// Extra browser origins allowed to open `/events` (e.g. `https://machine-1.example.ts.net:8443`).
     /// Pages on 127.0.0.1, localhost and [::1] are always allowed.
     pub allowed_origins: Option<Vec<String>>,
+    /// Also send `speak` (sentences for TTS) for typed and check turns. Default false: only
+    /// spoken turns are answered aloud.
+    pub speak_text_turns: Option<bool>,
+    /// Take snapper snapshots of `root` and `home` before changes (default true). Off only for
+    /// test instances; every change is then logged with a snapshot warning.
+    pub snapshots: Option<bool>,
+    /// Folder of module manifests (default `~/.config/archentic/modules.d`).
+    pub modules_dir: Option<PathBuf>,
+    /// Cache folder of the core, e.g. for the stage thumbnails (default
+    /// `~/.cache/archentic/core`).
+    pub cache_dir: Option<PathBuf>,
+    /// Agent Archy's snapshots younger than this stay, all of them (default 48).
+    pub snapshot_keep_all_hours: Option<u32>,
+    /// After that, the newest one per calendar day stays for this many days (default 14).
+    pub snapshot_keep_daily_days: Option<u32>,
 }
 
 /// Effective settings of the core.
@@ -37,6 +52,20 @@ pub struct Config {
     pub cancel_grace: Duration,
     /// Extra browser origins for the WebSocket (see [`FileConfig::allowed_origins`]).
     pub allowed_origins: Vec<String>,
+    /// Send `speak` for text/check turns too (see [`FileConfig::speak_text_turns`]).
+    pub speak_text_turns: bool,
+    /// See [`FileConfig::snapshots`].
+    pub snapshots: bool,
+    /// How long Agent Archy's own snapshots are kept (two pots, step 6).
+    pub snapshot_retention: crate::snapshot::Retention,
+    /// Folder of module manifests; `None` = no modules (tests).
+    pub modules_dir: Option<PathBuf>,
+    /// How often the module folder is read again and modules are checked.
+    pub modules_poll: Duration,
+    /// Cache folder (thumbnails of the stage in `thumbs/`).
+    pub cache_dir: PathBuf,
+    /// Serve the stage page from `<web_dir>/stage/` instead of the built-in copy (development).
+    pub web_dir: Option<PathBuf>,
 }
 
 /// Values given on the command line (they win over the file).
@@ -45,6 +74,9 @@ pub struct Overrides {
     pub addr: Option<String>,
     pub socket: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
+    pub modules_dir: Option<PathBuf>,
+    pub cache_dir: Option<PathBuf>,
+    pub web_dir: Option<PathBuf>,
 }
 
 fn home() -> PathBuf {
@@ -62,6 +94,19 @@ pub fn default_config_path() -> PathBuf {
         .join("core.toml")
 }
 
+/// `$XDG_CONFIG_HOME/archentic` (settings of all archentic services).
+pub fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"))
+        .join("archentic")
+}
+
+/// `$XDG_CONFIG_HOME/archentic/modules.d`
+pub fn default_modules_dir() -> PathBuf {
+    config_dir().join("modules.d")
+}
+
 /// `$XDG_RUNTIME_DIR/archentic/core.sock`
 pub fn default_socket_path() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
@@ -69,6 +114,15 @@ pub fn default_socket_path() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("archentic")
         .join(protocol::SOCKET_NAME)
+}
+
+/// `$XDG_CACHE_HOME/archentic/core`
+pub fn default_cache_dir() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".cache"))
+        .join("archentic")
+        .join("core")
 }
 
 /// `$XDG_DATA_HOME/archentic`
@@ -91,6 +145,13 @@ impl Config {
             timezone: crate::clock::machine_timezone(),
             cancel_grace: Duration::from_secs(5),
             allowed_origins: Vec::new(),
+            speak_text_turns: false,
+            snapshots: true,
+            snapshot_retention: crate::snapshot::Retention::default(),
+            modules_dir: Some(default_modules_dir()),
+            modules_poll: Duration::from_secs(2),
+            cache_dir: default_cache_dir(),
+            web_dir: None,
         }
     }
 
@@ -137,6 +198,26 @@ impl Config {
         if let Some(origins) = fc.allowed_origins {
             c.allowed_origins = origins;
         }
+        if let Some(d) = o.modules_dir.or(fc.modules_dir) {
+            c.modules_dir = Some(d);
+        }
+        if let Some(d) = o.cache_dir.or(fc.cache_dir) {
+            c.cache_dir = d;
+        }
+        c.web_dir = o.web_dir;
+        if let Some(on) = fc.speak_text_turns {
+            c.speak_text_turns = on;
+        }
+        if let Some(on) = fc.snapshots {
+            c.snapshots = on;
+        }
+        if let Some(h) = fc.snapshot_keep_all_hours {
+            anyhow::ensure!(h >= 1, "snapshot_keep_all_hours must be at least 1");
+            c.snapshot_retention.keep_all_hours = h;
+        }
+        if let Some(d) = fc.snapshot_keep_daily_days {
+            c.snapshot_retention.keep_daily_days = d;
+        }
         Ok(c)
     }
 }
@@ -165,5 +246,27 @@ mod tests {
     fn missing_default_file_is_fine() {
         let c = Config::from_parts(FileConfig::default(), Overrides::default()).unwrap();
         assert_eq!(c.addr.port(), 8890);
+        assert!(!c.speak_text_turns);
+    }
+
+    #[test]
+    fn snapshot_retention_from_file() {
+        let c = Config::from_parts(FileConfig::default(), Overrides::default()).unwrap();
+        assert_eq!(c.snapshot_retention.keep_all_hours, 48);
+        assert_eq!(c.snapshot_retention.keep_daily_days, 14);
+        let fc: FileConfig =
+            toml::from_str("snapshot_keep_all_hours = 24\nsnapshot_keep_daily_days = 7").unwrap();
+        let c = Config::from_parts(fc, Overrides::default()).unwrap();
+        assert_eq!(c.snapshot_retention.keep_all_hours, 24);
+        assert_eq!(c.snapshot_retention.keep_daily_days, 7);
+        let fc: FileConfig = toml::from_str("snapshot_keep_all_hours = 0").unwrap();
+        assert!(Config::from_parts(fc, Overrides::default()).is_err());
+    }
+
+    #[test]
+    fn speak_text_turns_from_file() {
+        let fc: FileConfig = toml::from_str("speak_text_turns = true").unwrap();
+        let c = Config::from_parts(fc, Overrides::default()).unwrap();
+        assert!(c.speak_text_turns);
     }
 }

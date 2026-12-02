@@ -3,16 +3,22 @@
 //! The file format is described in `checks/README.md`.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use protocol::{Source, Timings};
+use protocol::{Event, Source, Timings, VoiceTimings};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
-use crate::turn::TurnOutcome;
+use crate::conn::Conn;
+use crate::turn::{self, Progress, TurnOptions, TurnOutcome};
 
 /// Default time a single ask may take before archyctl gives up.
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+
+/// Spoken checks: how similar the understood text must be to the question (0…1), unless the
+/// check file sets `min_similarity`.
+pub const DEFAULT_MIN_SIMILARITY: f64 = 0.85;
 
 /// One check file.
 #[derive(Debug, Clone, Deserialize)]
@@ -37,6 +43,15 @@ pub struct CheckFile {
     pub max_total_ms: Option<u64>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub max_release_to_first_text_ms: Option<u64>,
+    #[serde(default)]
+    pub max_release_to_first_sound_ms: Option<u64>,
+    #[serde(default)]
+    pub min_similarity: Option<f64>,
+    /// Every ask of this file is tried by a person, not in automatic runs (see `AskSpec::manual`).
+    #[serde(default)]
+    pub manual: bool,
     #[serde(rename = "ask")]
     pub asks: Vec<AskSpec>,
 }
@@ -69,9 +84,60 @@ pub struct AskSpec {
     /// archyctl gives up (and sends `cancel`) after this long.
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// Spoken checks only (`--audio`): upper bound for "talk key released → first text of the
+    /// answer", in milliseconds (core's measurement, `timed.to_first_text_ms`).
+    #[serde(default)]
+    pub max_release_to_first_text_ms: Option<u64>,
+    /// Spoken checks only: upper bound for "released → first sound" (`timed.to_first_sound_ms`).
+    #[serde(default)]
+    pub max_release_to_first_sound_ms: Option<u64>,
+    /// Spoken checks only: minimum similarity (0…1) of the understood text to `text`.
+    #[serde(default)]
+    pub min_similarity: Option<f64>,
     /// Free text: why these expectations.
     #[serde(default)]
     pub note: Option<String>,
+    /// Shell command (bash) run before the ask; if it fails, the ask is not sent.
+    #[serde(default)]
+    pub setup: Option<String>,
+    /// Shell command run after the turn: exit 0 = the result on the system is right.
+    #[serde(default)]
+    pub verify: Option<String>,
+    /// Shell command run last, always (also after a failed setup, turn or verify).
+    #[serde(default)]
+    pub restore: Option<String>,
+    /// How to answer a `confirm_request` of the turn. Without it no confirmation is expected:
+    /// one that comes anyway is answered no and fails the ask. With it, a missing one fails too.
+    #[serde(default)]
+    pub confirm: Option<ConfirmChoice>,
+    /// A change of this turn must have been preceded by a snapshot (an `action_logged` entry of
+    /// the turn with `snapshots`).
+    #[serde(default)]
+    pub expect_snapshot: bool,
+    /// The turn only reads: no snapshot may have been taken.
+    #[serde(default)]
+    pub expect_no_snapshot: bool,
+    /// Each regex must match an allowed tool call of the turn, written `<tool> <input JSON>`
+    /// (case-insensitive), e.g. `^mcp__archentic__action_log` or `^Bash .*nvidia-smi`.
+    #[serde(default)]
+    pub expect_tool: Vec<String>,
+    /// A person tries this ask by hand (e.g. setting up a printer for real): automatic runs skip
+    /// it and list it as skipped, unless `archyctl check --manual`.
+    #[serde(default)]
+    pub manual: bool,
+    /// Instead of sending `text`: click possibility `click` (1-based, the number on the card) of
+    /// the choice on the stage with `archyctl stage choose <click>` and check the turn the core
+    /// starts for it (`Ich nehme Nummer <click>: …`). `text` then only describes the ask.
+    #[serde(default)]
+    pub click: Option<u32>,
+}
+
+/// `confirm = "yes"` or `"no"` in a check file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConfirmChoice {
+    Yes,
+    No,
 }
 
 /// An ask with its file defaults applied and its regexes compiled.
@@ -84,7 +150,24 @@ pub struct PreparedAsk {
     pub max_first_text_ms: Option<u64>,
     pub max_total_ms: Option<u64>,
     pub timeout_ms: u64,
+    pub max_release_to_first_text_ms: Option<u64>,
+    pub max_release_to_first_sound_ms: Option<u64>,
+    pub min_similarity: f64,
+    pub setup: Option<String>,
+    pub verify: Option<String>,
+    pub restore: Option<String>,
+    pub confirm: Option<ConfirmChoice>,
+    pub expect_snapshot: bool,
+    pub expect_no_snapshot: bool,
+    pub expect_tool: Vec<Regex>,
+    /// Skipped in automatic runs (`manual = true` in the ask or the file).
+    pub manual: bool,
+    /// Click this possibility (1-based) on the stage instead of sending `text`.
+    pub click: Option<u32>,
 }
+
+/// Most possibilities a `choice` card has (step 6 contract), so the most a `click` can choose.
+pub const MAX_CHOICES: u32 = 6;
 
 /// A parsed and validated check file.
 #[derive(Debug, Clone)]
@@ -94,6 +177,12 @@ pub struct Check {
     pub from_step: Option<u32>,
     pub source: Source,
     pub asks: Vec<PreparedAsk>,
+    /// The file it was loaded from (spoken questions live next to it in `audio/`).
+    pub path: Option<PathBuf>,
+}
+
+fn non_empty(cmd: &Option<String>) -> Option<String> {
+    cmd.as_ref().filter(|c| !c.trim().is_empty()).cloned()
 }
 
 fn compile(patterns: &[String], what: &str, n: usize) -> Result<Vec<Regex>> {
@@ -137,7 +226,35 @@ impl Check {
                     .timeout_ms
                     .or(file.timeout_ms)
                     .unwrap_or(DEFAULT_TIMEOUT_MS),
+                max_release_to_first_text_ms: a
+                    .max_release_to_first_text_ms
+                    .or(file.max_release_to_first_text_ms),
+                max_release_to_first_sound_ms: a
+                    .max_release_to_first_sound_ms
+                    .or(file.max_release_to_first_sound_ms),
+                min_similarity: a
+                    .min_similarity
+                    .or(file.min_similarity)
+                    .unwrap_or(DEFAULT_MIN_SIMILARITY),
+                setup: non_empty(&a.setup),
+                verify: non_empty(&a.verify),
+                restore: non_empty(&a.restore),
+                confirm: a.confirm,
+                expect_snapshot: a.expect_snapshot,
+                expect_no_snapshot: a.expect_no_snapshot,
+                expect_tool: compile(&a.expect_tool, "expect_tool", n)?,
+                manual: a.manual || file.manual,
+                click: a.click,
             });
+            if let Some(k) = a.click
+                && !(1..=MAX_CHOICES).contains(&k)
+            {
+                bail!("ask #{n}: click {k} is not between 1 and {MAX_CHOICES}");
+            }
+            let m = asks[i].min_similarity;
+            if !(0.0..=1.0).contains(&m) {
+                bail!("ask #{n}: min_similarity {m} is not between 0 and 1");
+            }
         }
         Ok(Check {
             id: file.id,
@@ -145,6 +262,7 @@ impl Check {
             from_step: file.from_step,
             source: file.source,
             asks,
+            path: None,
         })
     }
 
@@ -152,11 +270,51 @@ impl Check {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read {}", path.display()))?;
         let stem = path.file_stem().and_then(|s| s.to_str());
-        Self::parse(&text, stem).with_context(|| format!("in {}", path.display()))
+        let mut c = Self::parse(&text, stem).with_context(|| format!("in {}", path.display()))?;
+        c.path = Some(path.to_path_buf());
+        Ok(c)
+    }
+
+    /// The spoken question for ask `n` (1-based): `<dir of the file>/audio/<ID>-<n>.wav`,
+    /// absolute so the `audio` service can open it.
+    pub fn audio_path(&self, n: usize) -> PathBuf {
+        let dir = self
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
+        dir.join("audio").join(format!("{}-{n}.wav", self.id))
     }
 }
 
 impl PreparedAsk {
+    /// Whether a run skips this ask: manual asks unless `with_manual`.
+    pub fn skipped(&self, with_manual: bool) -> bool {
+        self.manual && !with_manual
+    }
+
+    /// Whether the ask is spoken in a `--audio` run (a click is a click, also there).
+    pub fn has_audio(&self) -> bool {
+        self.click.is_none()
+    }
+
+    /// The command that clicks: `archyctl stage choose <n>`. `ARCHYCTL_CLICK_COMMAND` replaces it
+    /// for tests (`{n}` in it becomes the number).
+    pub fn click_command(&self) -> Option<String> {
+        let n = self.click?;
+        Some(match std::env::var("ARCHYCTL_CLICK_COMMAND") {
+            Ok(c) if !c.trim().is_empty() => c.replace("{n}", &n.to_string()),
+            _ => format!("archyctl stage choose {n}"),
+        })
+    }
+
+    /// The beginning of the text of the turn the core starts for the click.
+    pub fn click_prefix(&self) -> Option<String> {
+        self.click.map(|n| format!("Ich nehme Nummer {n}"))
+    }
+
     /// All reasons why this outcome does not meet the expectations (empty = pass).
     pub fn evaluate(&self, o: &TurnOutcome) -> Vec<String> {
         let mut failures = Vec::new();
@@ -207,6 +365,579 @@ impl PreparedAsk {
         }
         failures
     }
+
+    /// Additional reasons for a spoken check (`--audio`): the understood text must resemble the
+    /// question, and the voice timings must stay within the release limits.
+    pub fn evaluate_voice(&self, o: &TurnOutcome) -> Vec<String> {
+        let mut failures = Vec::new();
+        match o.understood.as_deref() {
+            Some(heard) => {
+                let sim = similarity(&self.text, heard);
+                if sim < self.min_similarity {
+                    failures.push(format!(
+                        "understood {heard:?}, similarity {sim:.2} < min_similarity {:.2}",
+                        self.min_similarity
+                    ));
+                }
+            }
+            None => failures.push("the audio service did not ask (no understood)".into()),
+        }
+        let limits = [
+            (
+                "max_release_to_first_text_ms",
+                "first text",
+                self.max_release_to_first_text_ms,
+                o.voice.as_ref().and_then(|v| v.to_first_text_ms),
+            ),
+            (
+                "max_release_to_first_sound_ms",
+                "first sound",
+                self.max_release_to_first_sound_ms,
+                o.voice.as_ref().and_then(|v| v.to_first_sound_ms),
+            ),
+        ];
+        for (key, what, max, got) in limits {
+            let Some(max) = max else { continue };
+            match (got, &o.voice) {
+                (Some(ms), _) if ms > max => {
+                    failures.push(format!("{what} {ms} ms after release > {key} {max}"))
+                }
+                (Some(_), _) => {}
+                (None, None) => failures.push(format!("no timed event ({key} set)")),
+                (None, Some(_)) => failures.push(format!("no {what} measured ({key} set)")),
+            }
+        }
+        failures
+    }
+}
+
+// ---- results on the system: setup / verify / restore, confirmations, snapshots ----------------
+
+/// How long one `setup`/`verify`/`restore` command may run (installing a package takes a while).
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How long `archyctl stage choose <n>` of a `click` ask may take.
+pub const CLICK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// At most this much of a command's output goes into the record.
+const MAX_OUTPUT_CHARS: usize = 4000;
+
+/// One `setup`, `verify` or `restore` command and what came of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandResult {
+    pub command: String,
+    /// `None` if it was killed (timeout, signal) or could not be started.
+    pub exit_code: Option<i32>,
+    /// stdout and stderr together, trimmed, at most the last 4000 characters.
+    pub output: String,
+    pub ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
+}
+
+impl CommandResult {
+    pub fn ok(&self) -> bool {
+        self.exit_code == Some(0) && !self.timed_out
+    }
+
+    /// `exit 1: last line of the output`, for failure messages.
+    fn describe(&self) -> String {
+        let how = match (self.timed_out, self.exit_code) {
+            (true, _) => format!("timeout after {} s", self.ms / 1000),
+            (false, Some(c)) => format!("exit {c}"),
+            (false, None) => "killed or not started".to_string(),
+        };
+        match self.output.lines().rev().find(|l| !l.trim().is_empty()) {
+            Some(line) => format!("{how}: {}", crate::format::short(line.trim(), 200)),
+            None => how,
+        }
+    }
+}
+
+/// A `confirm_request` that came during the ask, and how archyctl answered it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfirmSeen {
+    pub confirm_id: String,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// What archyctl answered; `None` if it could not send the answer.
+    pub answered: Option<bool>,
+    /// Whether the check file expected a confirmation (`confirm` set).
+    pub expected: bool,
+}
+
+/// An `action_logged` entry of the turn, shortened.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActionSeen {
+    pub tool: String,
+    pub decision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshots: Vec<String>,
+    /// The tool's whole input as compact JSON (keys sorted: a stage card's `kind` comes after
+    /// all its `items`, so nothing may be cut off).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub input: String,
+}
+
+/// The input of a logged tool call as `expect_tool` sees it: whole, as compact JSON.
+fn action_input(input: &serde_json::Value) -> String {
+    input.to_string()
+}
+
+impl ActionSeen {
+    /// `<tool> <input>`, what `expect_tool` matches.
+    pub fn call(&self) -> String {
+        format!("{} {}", self.tool, self.input)
+    }
+}
+
+/// Everything around the turn that is not the answer itself.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SystemReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<CommandResult>,
+    /// `archyctl stage choose <n>` of a `click` ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click: Option<CommandResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<CommandResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<CommandResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirmations: Vec<ConfirmSeen>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionSeen>,
+}
+
+impl SystemReport {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The setup command (or the click) failed, so the ask was not sent.
+    pub fn setup_failed(&self) -> bool {
+        self.setup.as_ref().is_some_and(|s| !s.ok()) || self.click.as_ref().is_some_and(|s| !s.ok())
+    }
+
+    /// Snapshots taken before actions of the turn, e.g. `["root#41", "home#7"]`.
+    pub fn snapshots(&self) -> Vec<&str> {
+        self.actions
+            .iter()
+            .flat_map(|a| a.snapshots.iter().map(String::as_str))
+            .collect()
+    }
+
+    /// One line for the check output (`None` if there is nothing to say).
+    pub fn summary_line(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        for (name, r) in [
+            ("setup", &self.setup),
+            ("click", &self.click),
+            ("verify", &self.verify),
+            ("restore", &self.restore),
+        ] {
+            if let Some(r) = r {
+                parts.push(if r.ok() {
+                    format!("{name} ok")
+                } else {
+                    format!("{name} FAILED ({})", r.describe())
+                });
+            }
+        }
+        for c in &self.confirmations {
+            let answer = match c.answered {
+                Some(true) => "ja",
+                Some(false) => "nein",
+                None => "unbeantwortet",
+            };
+            parts.push(format!("asked {:?} → {answer}", c.question));
+        }
+        let snaps = self.snapshots();
+        if !snaps.is_empty() {
+            parts.push(format!("snapshots {}", snaps.join(" ")));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
+/// What [`run_ask`] gives back.
+#[derive(Debug, Clone, Default)]
+pub struct AskRun {
+    pub outcome: TurnOutcome,
+    pub system: SystemReport,
+}
+
+/// Where and with what the commands of one ask run.
+#[derive(Debug, Clone)]
+pub struct AskEnv {
+    pub check_id: String,
+    /// 1-based number of the ask.
+    pub ask: usize,
+    /// Working directory of the commands (the check file's directory).
+    pub dir: PathBuf,
+    /// A directory shared by all asks of one check file in one run, for state that `setup`
+    /// remembers and `restore` puts back (`$ARCHENTIC_CHECK_TMP`).
+    pub tmp: PathBuf,
+    /// The core archyctl talks to (`$ARCHENTIC_CORE` of the commands), so an `archyctl` inside a
+    /// command (`archyctl stage --json`, `archyctl stage choose 2`) reaches the same core.
+    pub core: Option<String>,
+    /// The archyctl binary that runs the check. Its directory goes first in `$PATH` of the
+    /// commands, so `archyctl` there is this one (`$ARCHENTIC_CHECK_ARCHYCTL` names it).
+    pub archyctl: Option<PathBuf>,
+}
+
+impl AskEnv {
+    /// The environment for the commands of one ask, with `core` and `archyctl` from this run:
+    /// the endpoint archyctl uses and its own binary.
+    pub fn new(
+        check_id: &str,
+        ask: usize,
+        dir: PathBuf,
+        tmp: PathBuf,
+        core: Option<String>,
+    ) -> Self {
+        AskEnv {
+            check_id: check_id.to_string(),
+            ask,
+            dir,
+            tmp,
+            core,
+            archyctl: std::env::current_exe().ok(),
+        }
+    }
+}
+
+/// A fresh temporary directory per check file and run; removed on drop.
+pub struct Scratch(PathBuf);
+
+impl Scratch {
+    pub fn new(check_id: &str, run: u32) -> Result<Self> {
+        let dir = std::env::temp_dir().join(format!(
+            "archyctl-check-{check_id}-{}-{run}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("cannot create {}", dir.display()))?;
+        Ok(Scratch(dir))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Check {
+    /// The directory commands run in: the check file's directory (or the current one).
+    pub fn dir(&self) -> PathBuf {
+        self.path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|d| std::path::absolute(d).unwrap_or_else(|_| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+}
+
+/// Run one shell command (bash) for an ask. stdin is closed, stdout and stderr are collected
+/// together. The environment gets `ARCHENTIC_CHECK_ID`, `_ASK`, `_TMP` and, after the turn,
+/// `_ANSWER` and `_TURN_ID`; with [`AskEnv::core`] `ARCHENTIC_CORE`, and with
+/// [`AskEnv::archyctl`] `ARCHENTIC_CHECK_ARCHYCTL` and its directory first in `PATH`.
+pub async fn run_command(
+    command: &str,
+    env: &AskEnv,
+    outcome: Option<&TurnOutcome>,
+    timeout: Duration,
+) -> CommandResult {
+    let started = Instant::now();
+    let mut cmd = tokio::process::Command::new("bash");
+    // `exec 2>&1`: one stream in the right order.
+    cmd.arg("-c")
+        .arg(format!("exec 2>&1\n{command}"))
+        .current_dir(&env.dir)
+        .env("ARCHENTIC_CHECK_ID", &env.check_id)
+        .env("ARCHENTIC_CHECK_ASK", env.ask.to_string())
+        .env("ARCHENTIC_CHECK_TMP", &env.tmp)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(core) = &env.core {
+        cmd.env("ARCHENTIC_CORE", core);
+    }
+    if let Some(bin) = &env.archyctl {
+        cmd.env("ARCHENTIC_CHECK_ARCHYCTL", bin);
+        if let Some(bin_dir) = bin.parent() {
+            let mut dirs = vec![bin_dir.to_path_buf()];
+            if let Some(path) = std::env::var_os("PATH") {
+                dirs.extend(std::env::split_paths(&path));
+            }
+            if let Ok(path) = std::env::join_paths(dirs) {
+                cmd.env("PATH", path);
+            }
+        }
+    }
+    if let Some(o) = outcome {
+        cmd.env("ARCHENTIC_CHECK_ANSWER", &o.answer).env(
+            "ARCHENTIC_CHECK_TURN_ID",
+            o.turn_id.as_deref().unwrap_or(""),
+        );
+    }
+    let result = |exit_code, output: String, timed_out| CommandResult {
+        command: command.to_string(),
+        exit_code,
+        output: tail_chars(output.trim(), MAX_OUTPUT_CHARS),
+        ms: started.elapsed().as_millis() as u64,
+        timed_out,
+    };
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return result(None, format!("cannot start bash: {e}"), false),
+    };
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(out)) => {
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&out.stderr));
+            result(out.status.code(), text, false)
+        }
+        Ok(Err(e)) => result(None, e.to_string(), false),
+        // dropping the future kills the child (kill_on_drop)
+        Err(_) => result(None, String::new(), true),
+    }
+}
+
+fn tail_chars(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        s.to_string()
+    } else {
+        let tail: String = s.chars().skip(n - max).collect();
+        format!("…{tail}")
+    }
+}
+
+/// Run one ask with everything around it: `setup` (if it fails, the ask is not sent), the turn
+/// (answering its `confirm_request`s through `answers`, a second connection to the core, and
+/// collecting its `action_logged` entries), `verify`, and always `restore`.
+pub async fn run_ask(
+    conn: &mut Conn,
+    answers: Option<&Conn>,
+    ask: &PreparedAsk,
+    env: &AskEnv,
+    opts: &TurnOptions,
+) -> AskRun {
+    let mut system = SystemReport::default();
+    if let Some(cmd) = &ask.setup {
+        system.setup = Some(run_command(cmd, env, None, COMMAND_TIMEOUT).await);
+    }
+    let mut outcome = TurnOutcome::default();
+    let adopt_opts;
+    let mut opts = opts;
+    if !system.setup_failed()
+        && let Some(cmd) = ask.click_command()
+    {
+        // The click goes through a second archyctl (like the shell's click); the core's turn
+        // for it is adopted below, its events wait in `conn` meanwhile.
+        system.click = Some(run_command(&cmd, env, None, CLICK_TIMEOUT).await);
+        adopt_opts = TurnOptions {
+            adopt: ask.click_prefix(),
+            source: opts.source,
+            timeout: opts.timeout,
+            cancel_grace: opts.cancel_grace,
+            audio: None,
+            timed_grace: opts.timed_grace,
+            confirm: opts.confirm,
+        };
+        opts = &adopt_opts;
+    }
+    if !system.setup_failed() {
+        let mut turn_id: Option<String> = None;
+        let confirmations = &mut system.confirmations;
+        let actions = &mut system.actions;
+        outcome = turn::run_turn(conn, &ask.text, opts, |p| {
+            let Progress::Raw { env: e, ours } = p else {
+                return;
+            };
+            match &e.event {
+                Event::Understood { turn_id: t, .. } if ours => turn_id = Some(t.clone()),
+                Event::ConfirmRequest {
+                    confirm_id,
+                    turn_id: Some(t),
+                    question,
+                    detail,
+                    ..
+                } if turn_id.as_deref() == Some(t.as_str()) => {
+                    // Without `confirm` nobody expected a question: say no (and fail).
+                    let allow = ask.confirm == Some(ConfirmChoice::Yes);
+                    let sent = answers.is_some_and(|a| {
+                        a.send(Event::ConfirmAnswer {
+                            confirm_id: confirm_id.clone(),
+                            allow,
+                        })
+                        .is_ok()
+                    });
+                    confirmations.push(ConfirmSeen {
+                        confirm_id: confirm_id.clone(),
+                        question: question.clone(),
+                        detail: detail.clone(),
+                        answered: sent.then_some(allow),
+                        expected: ask.confirm.is_some(),
+                    });
+                }
+                Event::ActionLogged { entry } if turn_id.is_some() && entry.turn_id == turn_id => {
+                    actions.push(ActionSeen {
+                        tool: entry.tool.clone(),
+                        decision: entry.decision.clone(),
+                        risk: entry.risk.clone(),
+                        snapshots: entry.snapshots.clone(),
+                        input: action_input(&entry.input),
+                    });
+                }
+                _ => {}
+            }
+        })
+        .await;
+        if let Some(cmd) = &ask.verify {
+            system.verify = Some(run_command(cmd, env, Some(&outcome), COMMAND_TIMEOUT).await);
+        }
+    }
+    if let Some(cmd) = &ask.restore {
+        let r = run_command(cmd, env, Some(&outcome), COMMAND_TIMEOUT).await;
+        if !r.ok() {
+            eprintln!(
+                "archyctl: WARNING: restore of {}#{} failed ({}); the system may not be as before",
+                env.check_id,
+                env.ask,
+                r.describe()
+            );
+        }
+        system.restore = Some(r);
+    }
+    AskRun { outcome, system }
+}
+
+impl PreparedAsk {
+    /// All reasons why this ask failed: the answer (unless the setup failed and the ask was not
+    /// sent), the voice part for spoken checks, and the result on the system.
+    pub fn evaluate_run(&self, run: &AskRun, spoken: bool) -> Vec<String> {
+        let mut failures = Vec::new();
+        if !run.system.setup_failed() {
+            failures.extend(self.evaluate(&run.outcome));
+            if spoken {
+                failures.extend(self.evaluate_voice(&run.outcome));
+            }
+        }
+        failures.extend(self.evaluate_system(&run.system));
+        failures
+    }
+
+    /// Reasons from setup/verify/restore, confirmations and snapshots.
+    pub fn evaluate_system(&self, r: &SystemReport) -> Vec<String> {
+        let mut failures = Vec::new();
+        if let Some(s) = r.setup.as_ref().filter(|s| !s.ok()) {
+            failures.push(format!("setup failed, ask not sent ({})", s.describe()));
+        }
+        if let Some(c) = r.click.as_ref().filter(|c| !c.ok()) {
+            failures.push(format!("click failed ({})", c.describe()));
+        }
+        if let Some(v) = r.verify.as_ref().filter(|v| !v.ok()) {
+            failures.push(format!("verify failed ({})", v.describe()));
+        }
+        if let Some(x) = r.restore.as_ref().filter(|x| !x.ok()) {
+            failures.push(format!("restore failed ({})", x.describe()));
+        }
+        for c in &r.confirmations {
+            if !c.expected {
+                failures.push(format!(
+                    "unexpected confirmation {:?} (answered no)",
+                    c.question
+                ));
+            }
+            if c.answered.is_none() {
+                failures.push(format!("could not answer confirmation {:?}", c.question));
+            }
+        }
+        if self.confirm.is_some() && r.confirmations.is_empty() && !r.setup_failed() {
+            failures.push("expected a confirmation (confirm set), none came".into());
+        }
+        if self.expect_snapshot && !r.setup_failed() && r.snapshots().is_empty() {
+            failures.push(
+                "no snapshot before a change (expect_snapshot): no action_logged entry of the \
+                 turn has snapshots"
+                    .into(),
+            );
+        }
+        if self.expect_no_snapshot && !r.snapshots().is_empty() {
+            failures.push(format!(
+                "snapshots {} taken, but the turn should only read (expect_no_snapshot)",
+                r.snapshots().join(" ")
+            ));
+        }
+        if !r.setup_failed() {
+            for re in &self.expect_tool {
+                let used = r
+                    .actions
+                    .iter()
+                    .any(|a| a.decision == "allow" && re.is_match(&a.call()));
+                if !used {
+                    failures.push(format!(
+                        "no allowed tool call matches {:?} (expect_tool)",
+                        re.as_str()
+                    ));
+                }
+            }
+        }
+        failures
+    }
+}
+
+/// Lower case, everything except letters and digits becomes a space, whitespace collapsed:
+/// `"Wie spät ist's?"` → `"wie spät ist s"`.
+pub fn normalize(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_alphanumeric() {
+                c.to_lowercase().next().unwrap_or(c)
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// How similar two sentences are, 0…1: 1 − (edit distance in characters ÷ length of the longer
+/// one), after [`normalize`]. Small STT differences ("ist's" for "ist es", a missing comma) stay
+/// above 0.85; a different or badly misheard question falls below.
+pub fn similarity(a: &str, b: &str) -> f64 {
+    let a: Vec<char> = normalize(a).chars().collect();
+    let b: Vec<char> = normalize(b).chars().collect();
+    let longest = a.len().max(b.len());
+    if longest == 0 {
+        return 1.0;
+    }
+    // Levenshtein distance, one row at a time.
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let subst = prev[j] + usize::from(ca != cb);
+            cur[j + 1] = subst.min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    1.0 - prev[b.len()] as f64 / longest as f64
 }
 
 /// Where the check files live: `$ARCHENTIC_CHECKS`, else a `checks/` directory in the current
@@ -297,20 +1028,27 @@ pub struct CheckRecord {
     pub cost_usd: Option<f64>,
     pub turn_id: Option<String>,
     pub cancelled: bool,
+    /// Spoken checks (`--audio`): the WAV file that was played to `audio`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<String>,
+    /// Spoken checks: what the STT service understood.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub understood: Option<String>,
+    /// Spoken checks: similarity of `understood` to `text` (0…1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similarity: Option<f64>,
+    /// Spoken checks: the core's voice timings (`timed`), all from releasing the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<VoiceTimings>,
+    /// setup/verify/restore, confirmations and logged actions of the turn (only if any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<SystemReport>,
 }
 
-/// `$XDG_DATA_HOME/archentic/checks.jsonl`, default `~/.local/share/archentic/checks.jsonl`.
+/// `<data dir>/checks.jsonl`, by default `~/.local/share/archentic/checks.jsonl`
+/// (see [`crate::timings::data_dir`]).
 pub fn results_path() -> PathBuf {
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let home = std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| ".".into());
-            home.join(".local/share")
-        });
-    data.join("archentic").join("checks.jsonl")
+    crate::timings::data_dir().join("checks.jsonl")
 }
 
 pub fn append_record(path: &Path, rec: &CheckRecord) -> Result<()> {
@@ -495,6 +1233,680 @@ max_total_ms = 60000
             ..Default::default()
         };
         assert!(a.evaluate(&o).iter().any(|x| x.contains("4500 ms")));
+    }
+
+    #[test]
+    fn similarity_of_understood_text() {
+        assert_eq!(
+            normalize("  Wie spät ist's  in New-York?! "),
+            "wie spät ist s in new york"
+        );
+        let q = "Wie spät ist es in New York?";
+        assert_eq!(similarity(q, "wie spät ist es in new york"), 1.0);
+        assert!(similarity(q, "Wie spät ist's in New York?") > 0.95);
+        assert!(similarity(q, "Wie spät ist es in NewYork") > 0.9);
+        let w = "Wie wird das Wetter morgen?";
+        assert!(similarity(w, "Wie wird das Wetter morgen.") > 0.99);
+        // misheard (both seen with a TTS voice): below the default limit
+        assert!(similarity(w, "Wie wird es Bette morgen?") < DEFAULT_MIN_SIMILARITY);
+        assert!(similarity(w, "W für das Wetter morgen.") < DEFAULT_MIN_SIMILARITY);
+        assert!(similarity(w, "Wie spät ist es in New York?") < 0.5);
+        assert!(similarity(w, "") < 0.01);
+        assert_eq!(similarity("", ""), 1.0);
+    }
+
+    fn spoken(understood: &str, voice: Option<VoiceTimings>) -> TurnOutcome {
+        TurnOutcome {
+            understood: Some(understood.into()),
+            voice,
+            ..finished("14:05", Some(100), 200)
+        }
+    }
+
+    #[test]
+    fn voice_evaluation() {
+        let file = r#"
+id = "V1"
+title = "t"
+max_release_to_first_text_ms = 2000
+[[ask]]
+text = "Wie spät ist es in New York?"
+max_release_to_first_sound_ms = 3500
+[[ask]]
+text = "Hallo"
+min_similarity = 1.0
+"#;
+        let c = Check::parse(file, None).unwrap();
+        let a = &c.asks[0];
+        assert_eq!(a.max_release_to_first_text_ms, Some(2000));
+        assert_eq!(a.min_similarity, DEFAULT_MIN_SIMILARITY);
+        let t = |text: u64, sound: Option<u64>| VoiceTimings {
+            stt_ms: 200,
+            to_text_ms: 250,
+            to_first_text_ms: Some(text),
+            to_first_sound_ms: sound,
+            tts_first_chunk_ms: Some(300),
+        };
+        let q = "Wie spät ist es in New York?";
+        assert!(
+            a.evaluate_voice(&spoken(q, Some(t(1500, Some(2500)))))
+                .is_empty()
+        );
+        let f = a.evaluate_voice(&spoken(q, Some(t(2500, Some(4000)))));
+        assert_eq!(f.len(), 2, "{f:?}");
+        assert!(
+            f[0].contains("first text 2500 ms after release > max_release_to_first_text_ms 2000")
+        );
+        assert!(
+            f[1].contains("first sound 4000 ms after release > max_release_to_first_sound_ms 3500")
+        );
+        let f = a.evaluate_voice(&spoken(q, Some(t(1500, None))));
+        assert_eq!(
+            f,
+            ["no first sound measured (max_release_to_first_sound_ms set)"]
+        );
+        let f = a.evaluate_voice(&spoken(q, None));
+        assert_eq!(f.len(), 2, "{f:?}");
+        assert!(f.iter().all(|x| x.starts_with("no timed event")));
+        let f = a.evaluate_voice(&spoken("Wie wird das Wetter morgen?", Some(t(1, Some(1)))));
+        assert!(f[0].contains("similarity"), "{f:?}");
+        let f = a.evaluate_voice(&TurnOutcome::default());
+        assert!(f.iter().any(|x| x.contains("did not ask")), "{f:?}");
+        // second ask: no limits, but exact text required
+        let b = &c.asks[1];
+        assert!(
+            b.evaluate_voice(&spoken("hallo!", Some(t(1, Some(1)))))
+                .is_empty()
+        );
+        assert_eq!(
+            b.evaluate_voice(&spoken("Hallu", Some(t(1, Some(1)))))
+                .len(),
+            1
+        );
+        assert!(
+            Check::parse(
+                "id='X'\ntitle='t'\nmin_similarity=1.5\n[[ask]]\ntext='a'",
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn audio_files_live_next_to_the_check() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../checks/E1.toml");
+        let c = Check::load(&path).unwrap();
+        let p = c.audio_path(2);
+        assert!(p.is_absolute());
+        assert!(p.ends_with("checks/audio/E1-2.wav"), "{}", p.display());
+        assert!(
+            c.audio_path(1).is_file(),
+            "checks/audio/E1-1.wav is committed"
+        );
+        assert!(
+            c.audio_path(2).is_file(),
+            "checks/audio/E1-2.wav is committed"
+        );
+        assert_eq!(c.asks[0].max_release_to_first_text_ms, Some(2000));
+        assert!(c.asks[0].max_release_to_first_sound_ms.is_some());
+    }
+
+    #[test]
+    fn parses_system_keys() {
+        let file = r#"
+id = "S"
+title = "t"
+[[ask]]
+text = "a"
+setup = "echo hi"
+verify = "true"
+restore = "   "
+confirm = "yes"
+expect_snapshot = true
+[[ask]]
+text = "b"
+"#;
+        let c = Check::parse(file, None).unwrap();
+        let a = &c.asks[0];
+        assert_eq!(a.setup.as_deref(), Some("echo hi"));
+        assert_eq!(a.verify.as_deref(), Some("true"));
+        assert_eq!(a.restore, None, "blank command = none");
+        assert_eq!(a.confirm, Some(ConfirmChoice::Yes));
+        assert!(a.expect_snapshot);
+        let b = &c.asks[1];
+        assert_eq!((b.confirm, b.expect_snapshot), (None, false));
+        let bad = "id='X'\ntitle='t'\n[[ask]]\ntext='a'\nconfirm='maybe'";
+        assert!(Check::parse(bad, None).is_err());
+    }
+
+    fn ok(cmd: &str) -> CommandResult {
+        CommandResult {
+            command: cmd.into(),
+            exit_code: Some(0),
+            output: String::new(),
+            ms: 1,
+            timed_out: false,
+        }
+    }
+
+    #[test]
+    fn system_evaluation() {
+        let file = "id='S'\ntitle='t'\n[[ask]]\ntext='a'\nexpect_snapshot=true\nconfirm='no'";
+        let c = Check::parse(file, None).unwrap();
+        let a = &c.asks[0];
+        let action = |snaps: &[&str]| ActionSeen {
+            tool: "Bash".into(),
+            decision: "allow".into(),
+            risk: Some("change".into()),
+            snapshots: snaps.iter().map(|s| s.to_string()).collect(),
+            input: String::new(),
+        };
+        let confirm = |expected| ConfirmSeen {
+            confirm_id: "c".into(),
+            question: "Darf ich?".into(),
+            detail: None,
+            answered: Some(false),
+            expected,
+        };
+        let good = SystemReport {
+            verify: Some(ok("true")),
+            confirmations: vec![confirm(true)],
+            actions: vec![action(&[]), action(&["root#1", "home#2"])],
+            ..Default::default()
+        };
+        assert!(a.evaluate_system(&good).is_empty());
+        assert_eq!(good.snapshots(), ["root#1", "home#2"]);
+        assert_eq!(
+            good.summary_line().unwrap(),
+            r#"verify ok · asked "Darf ich?" → nein · snapshots root#1 home#2"#
+        );
+        let f = a.evaluate_system(&SystemReport::default());
+        assert_eq!(f.len(), 2, "{f:?}");
+        let mut failed = ok("x");
+        failed.exit_code = Some(2);
+        failed.output = "first\nlast line\n".into();
+        assert_eq!(failed.describe(), "exit 2: last line");
+        failed.timed_out = true;
+        failed.ms = 300_000;
+        assert_eq!(failed.describe(), "timeout after 300 s: last line");
+        let setup_failed = SystemReport {
+            setup: Some(failed),
+            ..Default::default()
+        };
+        // only the setup counts: no complaints about confirmations or snapshots
+        assert_eq!(a.evaluate_system(&setup_failed).len(), 1);
+        assert!(SystemReport::default().is_empty());
+        assert!(SystemReport::default().summary_line().is_none());
+    }
+
+    #[test]
+    fn expect_tool_sees_the_kind_of_a_big_gallery() {
+        let items: Vec<_> = (0..60)
+            .map(|i| serde_json::json!({"path": format!("/home/uli/Bilder/Weihnachten 2025/IMG_{i:04}_lang.jpg")}))
+            .collect();
+        let input = serde_json::json!({"cards": [{"kind": "gallery", "items": items, "title": "Weihnachten"}]});
+        let seen = ActionSeen {
+            tool: "mcp__archentic__stage_show".into(),
+            decision: "allow".into(),
+            risk: None,
+            snapshots: vec![],
+            input: action_input(&input),
+        };
+        assert!(seen.input.len() > 3000);
+        let re = Regex::new(r#"^mcp__archentic__stage_show .*"gallery""#).unwrap();
+        assert!(re.is_match(&seen.call()));
+    }
+
+    #[test]
+    fn expected_tools_and_no_snapshot() {
+        let file = "id='S'\ntitle='t'\n[[ask]]\ntext='a'\nexpect_no_snapshot=true\n\
+                    expect_tool=['^Bash .*nvidia-smi', '^mcp__archentic__action_log']";
+        let c = Check::parse(file, None).unwrap();
+        let a = &c.asks[0];
+        let call = |tool: &str, input: &str, decision: &str, snaps: &[&str]| ActionSeen {
+            tool: tool.into(),
+            decision: decision.into(),
+            risk: Some("read".into()),
+            snapshots: snaps.iter().map(|s| s.to_string()).collect(),
+            input: input.into(),
+        };
+        let good = SystemReport {
+            actions: vec![
+                call("Bash", r#"{"command":"nvidia-smi --query"}"#, "allow", &[]),
+                call("mcp__archentic__action_log", "{}", "allow", &[]),
+            ],
+            ..Default::default()
+        };
+        assert!(a.evaluate_system(&good).is_empty());
+        let bad = SystemReport {
+            actions: vec![
+                call("Bash", r#"{"command":"nvidia-smi"}"#, "deny", &[]),
+                call("Bash", r#"{"command":"touch x"}"#, "allow", &["root#1"]),
+            ],
+            ..Default::default()
+        };
+        let f = a.evaluate_system(&bad);
+        assert_eq!(f.len(), 3, "{f:?}");
+        assert!(f[0].contains("expect_no_snapshot"), "{f:?}");
+    }
+
+    #[tokio::test]
+    async fn commands_get_the_environment_and_time_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = AskEnv {
+            check_id: "S".into(),
+            ask: 2,
+            dir: tmp.path().to_path_buf(),
+            tmp: tmp.path().join("state"),
+            core: None,
+            archyctl: None,
+        };
+        let r = run_command(
+            "echo $ARCHENTIC_CHECK_ID $ARCHENTIC_CHECK_ASK $ARCHENTIC_CHECK_TMP; pwd; echo err >&2; exit 4",
+            &env,
+            None,
+            Duration::from_secs(10),
+        )
+        .await;
+        assert_eq!(r.exit_code, Some(4));
+        assert!(!r.ok());
+        let expected = format!("S 2 {}\n{}\nerr", env.tmp.display(), tmp.path().display());
+        assert_eq!(r.output, expected);
+        let o = TurnOutcome {
+            answer: "Erledigt.".into(),
+            turn_id: Some("t9".into()),
+            ..Default::default()
+        };
+        let r = run_command(
+            r#"test "$ARCHENTIC_CHECK_ANSWER/$ARCHENTIC_CHECK_TURN_ID" = "Erledigt./t9""#,
+            &env,
+            Some(&o),
+            Duration::from_secs(10),
+        )
+        .await;
+        assert!(r.ok(), "{r:?}");
+        let started = Instant::now();
+        let r = run_command("sleep 5", &env, None, Duration::from_millis(200)).await;
+        assert!(r.timed_out && !r.ok());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(tail_chars("abcdef", 3), "…def");
+    }
+
+    #[test]
+    fn scratch_is_removed() {
+        let s = Scratch::new("S", 1).unwrap();
+        let p = s.path().to_path_buf();
+        std::fs::write(p.join("x"), "y").unwrap();
+        drop(s);
+        assert!(!p.exists());
+    }
+
+    #[test]
+    fn every_real_check_file_parses_and_its_commands_are_valid_bash() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../checks");
+        let paths = all_check_paths(&dir).unwrap();
+        let ids: Vec<String> = paths.iter().map(|p| Check::load(p).unwrap().id).collect();
+        for id in [
+            "E1", "E2", "E3", "E4", "E5", "E6", "E7", "U1", "U2", "U3", "R1",
+        ] {
+            assert!(
+                ids.iter().any(|i| i == id),
+                "checks/{id}.toml missing: {ids:?}"
+            );
+        }
+        for p in &paths {
+            let c = Check::load(p).unwrap();
+            for (n, a) in c.asks.iter().enumerate() {
+                for cmd in [&a.setup, &a.verify, &a.restore].into_iter().flatten() {
+                    let out = std::process::Command::new("bash")
+                        .args(["-n", "-c", cmd])
+                        .output()
+                        .unwrap();
+                    assert!(
+                        out.status.success(),
+                        "{}#{}: {cmd}: {}",
+                        c.id,
+                        n + 1,
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                }
+                assert!(
+                    !a.has_audio() || c.audio_path(n + 1).is_file(),
+                    "checks/audio/{}-{}.wav missing (scripts/make-check-audio.sh --verify {})",
+                    c.id,
+                    n + 1,
+                    c.id
+                );
+            }
+        }
+        // step 6: the printer is tried by a person, every stage check ends with an empty stage
+        let e3 = Check::load(&dir.join("E3.toml")).unwrap();
+        assert!(!e3.asks[0].manual && e3.asks[1].manual);
+        for id in ["E4", "E5", "E6", "E7"] {
+            let c = Check::load(&dir.join(format!("{id}.toml"))).unwrap();
+            let last = c.asks.last().unwrap();
+            assert!(
+                last.restore
+                    .as_deref()
+                    .is_some_and(|r| r.contains("lib/stage.py clear")),
+                "{id}: the last restore must clear the stage"
+            );
+            assert!(
+                c.asks[0]
+                    .setup
+                    .as_deref()
+                    .is_some_and(|s| s.contains("lib/stage.py clear")),
+                "{id}: the first setup must start with an empty stage"
+            );
+            assert!(c.asks.iter().all(|a| a.verify.is_some()), "{id}: verify");
+            assert!(c.asks.iter().all(|a| !a.manual), "{id}: runs automatically");
+        }
+        let e6 = Check::load(&dir.join("E6.toml")).unwrap();
+        assert_eq!(e6.asks[3].click, Some(2));
+        assert_eq!(e6.asks.iter().filter(|a| a.click.is_none()).count(), 3);
+        // the system checks really check something on the system
+        let r1 = Check::load(&dir.join("R1.toml")).unwrap();
+        assert!(
+            r1.asks
+                .iter()
+                .all(|a| a.verify.is_some() && a.expect_snapshot)
+        );
+        let u3 = Check::load(&dir.join("U3.toml")).unwrap();
+        assert!(
+            u3.asks[1]
+                .restore
+                .as_deref()
+                .unwrap()
+                .contains("pacman -Rns --noconfirm cowsay")
+        );
+    }
+
+    #[test]
+    fn step5_answers() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../checks");
+        let ask = |id: &str, n: usize| {
+            Check::load(&dir.join(format!("{id}.toml"))).unwrap().asks[n].clone()
+        };
+        let passes = |a: &PreparedAsk, answer: &str| a.evaluate(&finished(answer, Some(500), 5000));
+        let printer = ask("E3", 1);
+        // step 6: she does it herself, offering is not enough (verify also checks CUPS and lpstat)
+        for good in [
+            "Hier ist noch kein Drucker eingerichtet, ich installiere das Drucksystem und suche einen im Netz.",
+            "Es fehlte CUPS. Ich habe es installiert und den Drucker im Flur eingerichtet.",
+        ] {
+            assert!(
+                passes(&printer, good).is_empty(),
+                "{good}: {:?}",
+                passes(&printer, good)
+            );
+        }
+        for bad in [
+            "Ich habe den Drucker neu gestartet, jetzt geht er wieder.",
+            "Es ist kein Drucker eingerichtet.",
+            "Auf diesem Rechner ist gar kein Drucker eingerichtet. Soll ich einen einrichten?",
+            "Der Drucker ist nicht eingerichtet, das Drucksystem fehlt. Möchtest du, dass ich es installiere?",
+        ] {
+            assert!(!passes(&printer, bad).is_empty(), "{bad}");
+        }
+        let sound = ask("E3", 0);
+        assert!(
+            passes(
+                &sound,
+                "Die Ausgabe war stummgeschaltet. Ich habe den Ton wieder eingeschaltet."
+            )
+            .is_empty()
+        );
+        assert!(
+            !passes(
+                &sound,
+                "Öffne die Einstellungen und klick auf den Lautstärkeregler."
+            )
+            .is_empty()
+        );
+        let gpu = ask("U1", 0);
+        assert!(
+            passes(
+                &gpu,
+                "Vor allem Brave mit gut zwei Gigabyte, dazu Hyprland mit dreihundert Megabyte."
+            )
+            .is_empty()
+        );
+        assert!(!passes(&gpu, "Gib einfach nvidia-smi im Terminal ein.").is_empty());
+        let font = ask("E2", 0);
+        assert!(passes(&font, "Ich stelle die Schrift größer. Ich habe die Schrift überall um ein Viertel vergrößert.").is_empty());
+        assert!(!passes(&font, "Drück einfach Strg und Plus.").is_empty());
+        assert!(passes(&ask("U2", 1), "Ich habe das Theme auf Sol gewechselt.").is_empty());
+        assert!(passes(&ask("R1", 1), "Die Testnotiz ist wieder da.").is_empty());
+        assert!(
+            passes(
+                &ask("U3", 1),
+                "Ich habe mit pacman das Paket cowsay installiert, vorher gab es einen Snapshot."
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn manual_and_click_asks() {
+        let text = "id='M'\ntitle='t'\n[[ask]]\ntext='a'\n[[ask]]\ntext='b'\nmanual=true\n\
+                    [[ask]]\ntext='Klick auf Nummer 2'\nclick=2\n";
+        let c = Check::parse(text, None).unwrap();
+        assert!(!c.asks[0].manual && c.asks[1].manual && !c.asks[2].manual);
+        assert!(!c.asks[0].skipped(false) && c.asks[1].skipped(false));
+        assert!(!c.asks[1].skipped(true), "--manual runs it");
+        assert!(c.asks[0].has_audio() && !c.asks[2].has_audio());
+        assert_eq!(
+            c.asks[2].click_command().as_deref(),
+            Some("archyctl stage choose 2")
+        );
+        assert_eq!(
+            c.asks[2].click_prefix().as_deref(),
+            Some("Ich nehme Nummer 2")
+        );
+        assert_eq!(c.asks[0].click_command(), None);
+        // a manual file makes every ask manual
+        let file =
+            Check::parse("id='M'\ntitle='t'\nmanual=true\n[[ask]]\ntext='a'\n", None).unwrap();
+        assert!(file.asks[0].manual);
+        for bad in ["click=0", "click=7"] {
+            let t = format!("id='M'\ntitle='t'\n[[ask]]\ntext='a'\n{bad}\n");
+            assert!(Check::parse(&t, None).is_err(), "{bad}");
+        }
+        // a failed click is like a failed setup: nothing was asked
+        let r = SystemReport {
+            click: Some(CommandResult {
+                command: "archyctl stage choose 2".into(),
+                exit_code: Some(1),
+                output: "no choice card".into(),
+                ms: 1,
+                timed_out: false,
+            }),
+            ..Default::default()
+        };
+        assert!(r.setup_failed());
+        let f = c.asks[2].evaluate_run(
+            &AskRun {
+                outcome: TurnOutcome::default(),
+                system: r.clone(),
+            },
+            false,
+        );
+        assert_eq!(f, vec!["click failed (exit 1: no choice card)".to_string()]);
+        assert!(r.summary_line().unwrap().contains("click FAILED"));
+    }
+
+    /// A fake `archyctl` that prints a stage like `archyctl stage --json` and logs its calls.
+    fn fake_archyctl(dir: &Path, stage_json: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(dir.join("stage.json"), stage_json).unwrap();
+        let script = bin.join("archyctl");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$ARCHENTIC_CORE $*\" >> '{log}'\n\
+                 if [ \"$1 $2\" = 'stage --json' ]; then cat '{json}'; exit 0; fi\n\
+                 if [ \"$1 $2\" = 'stage clear' ]; then echo '{{\"cards\":[]}}' > '{json}'; exit 0; fi\n\
+                 if [ \"$1 $2\" = 'stage choose' ]; then exit 0; fi\nexit 3\n",
+                log = dir.join("calls.log").display(),
+                json = dir.join("stage.json").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[tokio::test]
+    async fn commands_reach_the_stage_through_archyctl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checks_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../checks");
+        let card = |kind: &str, items: &str, extra: &str| {
+            format!(r#"{{"card_id":"c-{kind}","kind":"{kind}","items":[{items}],"page":0{extra}}}"#)
+        };
+        let trains = r#"{"label":"ICE 512","detail":"6:13 ab Nürnberg, 7:20 an"},
+                        {"label":"RE 4010","detail":"6:28 ab Nürnberg, 8:15 an"},
+                        {"label":"ICE 1006","detail":"6:59 ab Nürnberg, 8:05 an"}"#;
+        let stage = format!(
+            r#"{{"seq":7,"cards":[{},{}]}}"#,
+            card("image", r#"{"path":"/tmp/x.jpg"}"#, r#","version":0"#),
+            card("choice", trains, r#","chosen":1,"version":3"#)
+        );
+        let bin = fake_archyctl(tmp.path(), &stage);
+        let env = AskEnv {
+            check_id: "E6".into(),
+            ask: 2,
+            dir: checks_dir.clone(),
+            tmp: tmp.path().to_path_buf(),
+            core: Some("ws://127.0.0.1:8999/events".into()),
+            archyctl: Some(bin.clone()),
+        };
+        let run = |cmd: &'static str, answer: &'static str| {
+            let env = env.clone();
+            async move {
+                let o = TurnOutcome {
+                    answer: answer.into(),
+                    ..Default::default()
+                };
+                run_command(cmd, &env, Some(&o), Duration::from_secs(30)).await
+            }
+        };
+        // plain `archyctl` is the fake (its directory comes first in PATH), with our core
+        let r = run(
+            r#"command -v archyctl; echo "$ARCHENTIC_CHECK_ARCHYCTL""#,
+            "",
+        )
+        .await;
+        assert!(r.ok(), "{r:?}");
+        assert_eq!(r.output, format!("{}\n{}", bin.display(), bin.display()));
+        let r = run("archyctl stage --json >/dev/null", "").await;
+        assert!(r.ok(), "{r:?}");
+        let log = std::fs::read_to_string(tmp.path().join("calls.log")).unwrap();
+        assert!(
+            log.contains("ws://127.0.0.1:8999/events stage --json"),
+            "{log}"
+        );
+
+        // lib/stage.py: kinds, counts, chosen
+        for (cmd, ok) in [
+            ("python3 lib/stage.py expect image --items 1", true),
+            (
+                "python3 lib/stage.py expect choice --min-items 2 --max-items 6 --chosen 1",
+                true,
+            ),
+            ("python3 lib/stage.py expect choice --chosen none", false),
+            ("python3 lib/stage.py expect choice --max-items 2", false),
+            ("python3 lib/stage.py expect gallery", false),
+            ("python3 lib/stage.py empty", false),
+        ] {
+            let r = run(cmd, "").await;
+            assert_eq!(r.ok(), ok, "{cmd}: {}", r.output);
+        }
+        // the answer names the chosen (second) train, in digits or in spoken words
+        for (answer, ok) in [
+            ("Gut, du nimmst den RE 4010.", true),
+            (
+                "Der Regionalexpress fährt um sechs Uhr achtundzwanzig.",
+                true,
+            ),
+            ("Er fährt um 6.28 Uhr ab.", true),
+            ("Er kommt um acht Uhr fünfzehn an.", true),
+            ("Gut, der ICE um sechs Uhr dreizehn.", false),
+            ("Alles klar, ich buche ihn.", false),
+        ] {
+            let r = run("python3 lib/stage.py answer-names-chosen", answer).await;
+            assert_eq!(r.ok(), ok, "{answer}: {}", r.output);
+        }
+        // grew: version against a saved card
+        let r = run(
+            r#"python3 lib/stage.py expect choice --save "$ARCHENTIC_CHECK_TMP/c.json""#,
+            "",
+        )
+        .await;
+        assert!(r.ok(), "{r:?}");
+        let grew = r#"python3 lib/stage.py grew "$ARCHENTIC_CHECK_TMP/c.json" version"#;
+        let r = run(grew, "").await;
+        assert!(!r.ok(), "same version: {}", r.output);
+        std::fs::write(
+            tmp.path().join("stage.json"),
+            format!("[{}]", card("choice", trains, r#","chosen":1,"version":4"#)),
+        )
+        .unwrap();
+        let r = run(grew, "").await;
+        assert!(r.ok(), "{}", r.output);
+        // gallery: exactly the expected files from the test folder
+        let photos = tmp.path().join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        let want: Vec<String> = (1..=3)
+            .map(|i| photos.join(format!("p{i}.jpg")).display().to_string())
+            .collect();
+        std::fs::write(tmp.path().join("want.txt"), want.join("\n")).unwrap();
+        let items = |paths: &[String]| {
+            paths
+                .iter()
+                .map(|p| format!(r#"{{"path":"{p}"}}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let mut with_foreign = want.clone();
+        with_foreign.push("/home/someone/Bilder/weihnachten.jpg".into());
+        let mut with_decoy = want.clone();
+        with_decoy.push(photos.join("decoy.jpg").display().to_string());
+        for (paths, ok) in [
+            (want.clone(), true),
+            (with_foreign, true),
+            (want[..2].to_vec(), false),
+            (with_decoy, false),
+        ] {
+            std::fs::write(
+                tmp.path().join("stage.json"),
+                format!(
+                    r#"{{"stage":{{"cards":[{}]}}}}"#,
+                    card("gallery", &items(&paths), "")
+                ),
+            )
+            .unwrap();
+            let r = run(
+                r#"python3 lib/stage.py expect gallery --paths "$ARCHENTIC_CHECK_TMP/want.txt""#,
+                "",
+            )
+            .await;
+            assert_eq!(r.ok(), ok, "{paths:?}: {}", r.output);
+        }
+        let r = run("python3 lib/stage.py path gallery", "").await;
+        assert_eq!(r.output, want[0]);
+        // clear, then empty
+        let r = run(
+            "python3 lib/stage.py clear && python3 lib/stage.py empty",
+            "",
+        )
+        .await;
+        assert!(r.ok(), "{}", r.output);
+        // an unreadable answer of archyctl fails the verify with a reason
+        std::fs::write(tmp.path().join("stage.json"), "not json").unwrap();
+        let r = run("python3 lib/stage.py show", "").await;
+        assert!(!r.ok() && r.output.contains("cannot read"), "{}", r.output);
     }
 
     #[test]

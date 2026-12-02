@@ -28,4 +28,13 @@ decision: string,
 /**
  * Why the guardian decided this way.
  */
-reason: string, };
+reason: string, 
+/**
+ * Risk class the guardian assigned (`read`, `change`, `final`, `outside`, `never`), see
+ * `docs/MODULES.md`. Missing in entries written before step 5.
+ */
+risk?: string | null, 
+/**
+ * Snapshots taken before this action, e.g. `["root#41", "home#7"]`.
+ */
+snapshots?: Array<string>, };

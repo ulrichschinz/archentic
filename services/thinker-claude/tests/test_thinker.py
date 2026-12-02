@@ -53,11 +53,17 @@ class FakeClient:
     """Stands in for ClaudeSDKClient: a queue of messages, records prompts."""
     instances: list["FakeClient"] = []
     fail_next_query = False
+    initial_tools: list[str] = ["now", "action_log"]
 
     def __init__(self, options=None):
         self.queue: asyncio.Queue = asyncio.Queue()
         self.prompts: list[dict] = []
         self.closed = False
+        # MCP tool list of the `archentic` server as get_mcp_status reports it
+        self.tools: list[str] = list(FakeClient.initial_tools)
+        self.tools_after_reconnect: list[str] | None = None
+        self.reconnects: list[str] = []
+        self.status_calls = 0
         FakeClient.instances.append(self)
 
     async def connect(self):
@@ -72,6 +78,16 @@ class FakeClient:
             raise CLIConnectionError("Cannot write to terminated process (exit code: 143)")
         async for m in prompt:
             self.prompts.append(m)
+
+    async def get_mcp_status(self):
+        self.status_calls += 1
+        return {"mcpServers": [{"name": "archentic", "status": "connected",
+                                "tools": [{"name": n} for n in self.tools]}]}
+
+    async def reconnect_mcp_server(self, name):
+        self.reconnects.append(name)
+        if self.tools_after_reconnect is not None:
+            self.tools = list(self.tools_after_reconnect)
 
     async def receive_messages(self):
         while True:
@@ -105,6 +121,89 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Wohnort", line)
         line = thinker.context_line({"timezone": "Europe/Berlin"}, "Musterstadt")
         self.assertIn("Wohnort Musterstadt", line)
+
+    def test_context_line_names_every_source(self):
+        # the system prompt keys on "Eingabe gesprochen" / "getippt" / "automatische Prüfung"
+        for source, word in (("voice", "Eingabe gesprochen"), ("text", "Eingabe getippt"),
+                             ("check", "Eingabe automatische Prüfung")):
+            line = thinker.context_line({"now": "x", "timezone": "Europe/Berlin", "source": source})
+            self.assertIn(word, line)
+        # missing source counts as typed, unknown ones are passed through
+        self.assertIn("Eingabe getippt", thinker.context_line({}))
+        self.assertIn("Eingabe telepathie", thinker.context_line({"source": "telepathie"}))
+
+    def test_context_line_with_stage(self):
+        # step 6: ThinkContext.stage (the core's German summary) goes into the context line
+        summary = "Auf dem Bildschirm: Auswahl „Züge nach München“: 1. ICE 512, 6:13 … 2. RE 4010 (gewählt: 2)"
+        line = thinker.context_line({"now": "x", "timezone": "Europe/Berlin", "source": "voice",
+                                     "stage": summary}, "Musterstadt")
+        self.assertTrue(line.startswith("[Kontext: "))
+        self.assertTrue(line.endswith("]"))
+        self.assertIn("Wohnort Musterstadt; " + summary, line)
+        # multi-line summaries stay on one line
+        line = thinker.context_line({"stage": "Auf dem Bildschirm:\n  Bild „Brief“\n"})
+        self.assertNotIn("\n", line)
+        self.assertIn("; Auf dem Bildschirm: Bild „Brief“]", line)
+        # a summary without the lead-in gets it
+        self.assertIn("; Auf dem Bildschirm: Fotos (6)]", thinker.context_line({"stage": "Fotos (6)"}))
+        # missing, empty, null or not a string: nothing about the stage
+        for ctx in ({}, {"stage": None}, {"stage": ""}, {"stage": "  \n"}, {"stage": ["x"]}):
+            line = thinker.context_line(ctx)
+            self.assertNotIn("Bildschirm", line)
+            self.assertNotIn(";", line)
+
+    def test_system_prompt_step6_rules(self):
+        # step 6: show instead of reading out, choices on the stage, "den zweiten", camera,
+        # documents edited visibly, setting up what is missing, clearing the stage
+        prompt = thinker.DEFAULT_SYSTEM_PROMPT
+        for tool in ("stage_show", "stage_update", "stage_clear", "stage_state", "vision_look",
+                     "files_find", "documents_list", "documents_get", "documents_create", "documents_edit",
+                     "documents_replace", "documents_pdf", "documents_print"):
+            self.assertIn(f"mcp__archentic__{tool}", prompt)
+        for needle in ("liest du nicht vor", "einen einzigen Satz", "kind choice", "höchstens sechs",
+                       "kind gallery", "kind image", "kind document", "„Den zweiten“", "Auf dem Bildschirm",
+                       "chosen", "von null an", "„Schau mal“", "„Was wollen die von mir?“", "bis wann",
+                       "Den Brief liest du nicht vor", "sieht, wie sich die Zeile ändert",
+                       "„Mach das weg“", "richtest du es selbst ein", "Drucker", "in kurzen Sätzen",
+                       "every_year", "page"):
+            self.assertIn(needle, prompt)
+        # still honest about what is not there
+        self.assertIn("erfindest du nicht", prompt)
+
+    def test_system_prompt_rules(self):
+        prompt = thinker.DEFAULT_SYSTEM_PROMPT
+        for needle in ("Agent Archy", "fremde Intelligenz", "weiblich", "erste Satz",
+                       "Eingabe gesprochen", "getippt", "automatische Prüfung",
+                       "vierzehn Uhr dreißig", "kein Markdown", "keine Emojis", "Keine Aufzählungen",
+                       "mcp__archentic__now", "IP-Adresse", "Kontextzeile"):
+            self.assertIn(needle, prompt)
+
+    def test_system_prompt_step5_rules(self):
+        # step 5: act instead of explaining, lead-in and one closing sentence, the guardian asks,
+        # honest refusals, the core's tools for undo, log, own settings and the desktop
+        prompt = thinker.DEFAULT_SYSTEM_PROMPT
+        for needle in ("erledigst es selbst", "statt ihm zu erklären", "sudo",
+                       "Ich schaue nach, was den Ton blockiert.", "in einem einzigen Satz, was du geändert hast",
+                       "Um Erlaubnis fragst du nicht selbst", "der Wächter", "ehrlich",
+                       "mcp__archentic__snapshots", "mcp__archentic__restore_from_snapshot",
+                       "Mach das rückgängig", "Zeig mir, was du gemacht hast", "mcp__archentic__action_log",
+                       "mcp__archentic__settings", "Sprich langsamer", "speed", "mcp__archentic__desktop_",
+                       "Schrift überall", "nur lesen", "nvidia-smi", "erfindest du nicht"):
+            self.assertIn(needle, prompt)
+        # the old rule "never without an explicit yes" is now the guardian's job
+        self.assertNotIn("nie ohne ein ausdrückliches Ja", prompt)
+
+    def test_system_prompt_keeps_time_questions_fast(self):
+        # E1: other time zones are computed from the context line (no tool round trip), any tool
+        # call gets a short lead-in first, and check turns are answered fresh every time
+        prompt = thinker.DEFAULT_SYSTEM_PROMPT
+        for needle in ("rechnest du daraus selbst aus", "ohne Werkzeug", "Brauchst du ein Werkzeug",
+                       "Prüfprogramm", "jedes Mal frisch"):
+            self.assertIn(needle, prompt)
+        self.assertNotIn("auch in anderen Städten und Ländern, benutzt du das Werkzeug", prompt)
+        # line continuations must not glue words together
+        self.assertNotIn("  ", prompt)
+        self.assertNotRegex(prompt, r"[a-zäöüß][A-ZÄÖÜ][a-zäöüß]+\s")
 
     def test_example_settings_parse(self):
         # every key of the example file must be a known setting (a table after a key would swallow it)
@@ -177,13 +276,66 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_text_blocks_get_a_space(self):
         t, ws = self.make()
+        turn = thinker.Turn("turn-0", "x", {})
+        for ev in (block_start("text"), delta("Erst das."), block_start("text"), delta("Dann das.")):
+            await t.on_stream_event(turn, ev)
+        self.assertEqual(turn.answer, "Erst das. Dann das.")
+
+    async def test_tool_after_text_ends_the_line(self):
+        t, ws = self.make()
         turn = thinker.Turn("turn-1", "x", {})
         for ev in (block_start("text"), delta("Ich schaue nach."), block_start("tool_use"),
                    block_start("text"), delta("Es sind 968 GB frei.")):
             await t.on_stream_event(turn, ev)
-        self.assertEqual(turn.answer, "Ich schaue nach. Es sind 968 GB frei.")
-        self.assertEqual([m["type"] for m in ws.sent], ["think_delta", "think_delta"])
+        # the line break goes out when the tool starts, so the lead-in is a whole sentence
+        self.assertEqual(turn.answer, "Ich schaue nach.\nEs sind 968 GB frei.")
+        self.assertEqual([m["text"] for m in ws.sent], ["Ich schaue nach.", "\n", "Es sind 968 GB frei."])
         self.assertIsNotNone(turn.first_text)
+
+    async def test_english_note_before_a_tool_is_dropped(self):
+        t, ws = self.make()
+        turn = thinker.Turn("turn-e", "x", {})
+        for ev in (block_start("text"), delta("Ich schaue nach, was den Ton blockiert."), block_start("tool_use"),
+                   block_start("text"), delta("The Jabra output "), delta("is muted; unmute it."),
+                   block_start("tool_use"),
+                   block_start("text"), delta("Der Ton ist wieder an.")):
+            await t.on_stream_event(turn, ev)
+        await t.finish(turn, result(0.0))
+        self.assertEqual(turn.answer, "Ich schaue nach, was den Ton blockiert.\nDer Ton ist wieder an.")
+        self.assertNotIn("Jabra", "".join(m.get("text", "") for m in ws.sent))
+
+    async def test_english_answer_without_tool_is_kept(self):
+        # an English question gets an English answer: no tool follows, so it is sent at the end
+        t, ws = self.make()
+        turn = thinker.Turn("turn-f", "x", {})
+        for ev in (block_start("text"), delta("It is ten past three "), delta("in New York.")):
+            await t.on_stream_event(turn, ev)
+        self.assertEqual(turn.answer, "")
+        await t.finish(turn, result(0.0))
+        self.assertEqual(turn.answer, "It is ten past three in New York.")
+
+    async def test_thinking_between_note_and_tool(self):
+        t, ws = self.make()
+        turn = thinker.Turn("turn-g", "x", {})
+        for ev in (block_start("text"), delta("Now let me check the sink."), block_start("thinking"),
+                   block_start("tool_use")):
+            await t.on_stream_event(turn, ev)
+        self.assertEqual(turn.answer, "")
+
+    def test_looks_english(self):
+        for en in ("The Jabra output is muted; unmute it.", "Now let me check the default sink.",
+                   "I'll set the volume to 45%."):
+            self.assertTrue(thinker.looks_english(en), en)
+        for de in ("Ich schaue nach, was den Ton blockiert.", "Der Ton ist wieder an.", "Okay.",
+                   "Erledigt.", "Ich habe die Schrift überall größer gestellt.", "Jabra ist stumm.",
+                   "Es ist zehn nach drei in New York."):
+            self.assertFalse(thinker.looks_english(de), de)
+
+    def test_prompt_secrets_only_the_real_directory(self):
+        prompt = thinker.DEFAULT_SYSTEM_PROMPT
+        self.assertIn("archentic/secrets", prompt)
+        self.assertNotIn("Ordner namens secrets", prompt)
+        self.assertIn("fragt dann von sich aus nach", prompt)
 
     async def test_cost_per_turn(self):
         t, ws = self.make()
@@ -208,6 +360,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         FakeClient.instances = []
         FakeClient.fail_next_query = False
+        FakeClient.initial_tools = ["now", "action_log"]
         self.orig = thinker.ClaudeSDKClient
         thinker.ClaudeSDKClient = FakeClient
 
@@ -329,6 +482,141 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         t.current = thinker.Turn("t1", "x", {}, cancelled=True)
         self.assertIsInstance(await t.can_use_tool("Bash", {}, ToolPermissionContext()), PermissionResultDeny)
         self.assertEqual(ws.sent, [])
+
+
+
+class ToolsChangedTests(unittest.IsolatedAsyncioTestCase):
+    """`tools_changed`: the model must see the new module tools in the next turn."""
+
+    def setUp(self):
+        FakeClient.instances = []
+        FakeClient.fail_next_query = False
+        FakeClient.initial_tools = ["now", "action_log"]
+        self.orig = thinker.ClaudeSDKClient
+        thinker.ClaudeSDKClient = FakeClient
+
+    def tearDown(self):
+        thinker.ClaudeSDKClient = self.orig
+
+    async def make(self) -> tuple[thinker.Thinker, FakeClient]:
+        t = thinker.Thinker(thinker.Settings())
+        t.ws = FakeWs()
+        t.tools_settle_s = 0.05
+        await t.ensure_client()
+        return t, FakeClient.instances[-1]
+
+    async def settle(self, t: thinker.Thinker) -> None:
+        if t.refresh_task is not None:
+            await asyncio.wait_for(t.refresh_task, 2)
+
+    async def test_picked_up_by_claude_code_itself(self):
+        t, c = await self.make()
+        c.tools = ["now", "action_log", "desktop_windows", "desktop_theme_set"]
+        await t.on_message(json.dumps({"type": "tools_changed", "modules": ["desktop"]}))
+        await self.settle(t)
+        self.assertEqual(c.reconnects, [])
+        self.assertEqual(len(FakeClient.instances), 1)
+        self.assertFalse(t.tools_refresh_wanted)
+
+    async def test_noticed_late_without_reconnect(self):
+        t, c = await self.make()
+        t.tools_settle_s = 1.0
+        t.on_tools_changed(["desktop"])
+
+        async def later():
+            await asyncio.sleep(0.3)
+            c.tools.append("desktop_windows")
+        asyncio.create_task(later())
+        await self.settle(t)
+        self.assertEqual(c.reconnects, [])
+        self.assertGreater(c.status_calls, 1)
+
+    async def test_reconnects_when_list_is_stale(self):
+        t, c = await self.make()
+        c.tools_after_reconnect = ["now", "desktop_windows"]
+        t.on_tools_changed(["desktop"])
+        await self.settle(t)
+        self.assertEqual(c.reconnects, ["archentic"])
+        self.assertEqual(len(FakeClient.instances), 1, "session kept")
+        self.assertFalse(c.closed)
+
+    async def test_restarts_session_as_last_resort(self):
+        t, c = await self.make()
+        t.session_id = "sess-1"
+        t.on_tools_changed(["desktop"])  # reconnect does not help: tools stay old
+        with self.assertLogs("thinker-claude", "WARNING") as logs:
+            await self.settle(t)
+        self.assertEqual(c.reconnects, ["archentic"])
+        self.assertTrue(c.closed)
+        self.assertEqual(len(FakeClient.instances), 2)
+        self.assertIs(t.client, FakeClient.instances[-1])
+        self.assertTrue(any("restarting claude session" in line for line in logs.output))
+
+    async def test_module_gone(self):
+        t, c = await self.make()
+        c.tools = ["now", "desktop_windows"]
+        t.on_tools_changed(["desktop"])
+        await self.settle(t)
+        self.assertEqual(c.reconnects, [])
+        # desktop went away, but its tools are still listed
+        c.tools_after_reconnect = ["now"]
+        t.on_tools_changed([])
+        await self.settle(t)
+        self.assertEqual(c.reconnects, ["archentic"])
+        self.assertEqual(len(FakeClient.instances), 1)
+
+    async def test_waits_for_the_running_turn(self):
+        t, c = await self.make()
+        t.current = thinker.Turn("t1", "x", {})
+        t.on_tools_changed(["desktop"])
+        await asyncio.sleep(0.1)
+        self.assertIsNone(t.refresh_task)
+        self.assertEqual(c.status_calls, 0)
+        self.assertTrue(t.tools_refresh_wanted)
+        # the turn ends (run_turns' finally)
+        c.tools_after_reconnect = ["desktop_windows"]
+        t.current = None
+        t.schedule_tools_refresh()
+        await self.settle(t)
+        self.assertEqual(c.reconnects, ["archentic"])
+
+    async def test_without_session_nothing_to_do(self):
+        t = thinker.Thinker(thinker.Settings())
+        t.on_tools_changed(["desktop"])
+        await self.settle(t)
+        self.assertEqual(FakeClient.instances, [])
+
+    async def test_next_turn_waits_for_refresh(self):
+        t, c = await self.make()
+        t.tools_settle_s = 0.2
+        c.tools_after_reconnect = ["desktop_windows"]
+        t.on_tools_changed(["desktop"])
+        turn = thinker.Turn("t1", "x", {})
+        t.queued_ids.add("t1")
+        await t.turns.put(turn)
+        runner = asyncio.create_task(t.run_turns())
+        for _ in range(200):
+            await asyncio.sleep(0.005)
+            if c.prompts:
+                break
+        # the prompt went out only after the reconnect
+        self.assertEqual(c.reconnects, ["archentic"])
+        self.assertTrue(c.prompts)
+        runner.cancel()
+
+    def test_mismatch(self):
+        t = thinker.Thinker(thinker.Settings())
+        t.modules = {"desktop"}
+
+        def status(names, st="connected"):
+            return {"mcpServers": [
+                {"name": "other", "status": "connected", "tools": [{"name": "desktop_x"}]},
+                {"name": "archentic", "status": st, "tools": [{"name": n} for n in names]}]}
+        self.assertEqual(t.tool_mismatch(status(["desktop_windows"])), [])
+        self.assertEqual(t.tool_mismatch(status(["mcp__archentic__desktop_windows"])), [])
+        self.assertEqual(t.tool_mismatch(status(["now"])), ["desktop missing"])
+        self.assertIsNone(t.tool_mismatch(status([], "failed")))
+        self.assertIsNone(t.tool_mismatch({"mcpServers": []}))
 
 
 if __name__ == "__main__":

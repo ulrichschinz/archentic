@@ -9,6 +9,12 @@ pub mod config;
 pub mod guardian;
 pub mod hub;
 pub mod mcp;
+pub mod modules;
+pub mod risk;
+pub mod settings;
+pub mod snapshot;
+pub mod speech;
+pub mod stage;
 pub mod store;
 pub mod transport;
 pub mod working;
@@ -62,7 +68,20 @@ impl Server {
             config.timezone.clone(),
             config.cancel_grace,
             handle.clone(),
-        )?;
+        )?
+        .with_speak_text_turns(config.speak_text_turns)
+        .with_snapshotter(if config.snapshots {
+            let snapper = snapshot::Snapper::with_retention(config.snapshot_retention);
+            // two pots: take older snapshots out of snapper's cleanup, prune Archy's own
+            snapshot::spawn_startup_maintenance(
+                config.snapshot_retention,
+                snapper.prune_gate.clone(),
+            );
+            std::sync::Arc::new(snapper)
+        } else {
+            warn!("snapshots are turned off (core.toml): changes run without a safety net");
+            std::sync::Arc::new(snapshot::NoSnapshots)
+        });
         info!(
             addr = %tcp.local_addr()?,
             socket = %config.socket.display(),
@@ -72,6 +91,7 @@ impl Server {
             version = hub::CORE_VERSION,
             "core starting"
         );
+        let stage_files = hub.stage_files();
         let hub_task = tokio::spawn(hub.run(rx));
 
         let token = CancellationToken::new();
@@ -80,15 +100,61 @@ impl Server {
             shutdown: token.clone(),
             allowed_origins: std::sync::Arc::new(config.allowed_origins.clone()),
         };
+        let modules = modules::Modules::new(handle.clone());
+        if let Some(dir) = config.modules_dir.clone() {
+            tokio::spawn(modules::run(
+                modules.clone(),
+                dir,
+                config.modules_poll,
+                token.child_token(),
+            ));
+        }
         let mcp = mcp::service(
             handle.clone(),
             store,
             config.timezone.clone(),
+            modules,
             token.child_token(),
         );
+        // the stage (step 6): its page, its files, and a look at its documents every 500 ms
+        let thumbs_dir = config.cache_dir.join("thumbs");
+        {
+            let dir = thumbs_dir.clone();
+            tokio::task::spawn_blocking(move || {
+                let n = stage::prune_thumbs(&dir, stage::THUMB_MAX_AGE);
+                if n > 0 {
+                    info!(removed = n, "old thumbnails removed");
+                }
+            });
+        }
+        if let Some(dir) = &config.web_dir {
+            info!(dir = %dir.display(), "stage page served from disk");
+        }
+        let stage_web = stage::router(stage::WebState {
+            files: stage_files,
+            web_dir: config.web_dir.clone(),
+            thumbs_dir,
+            no_thumb_cache: std::sync::Arc::new(stage::no_thumb_cache_dirs(&config.cache_dir)),
+            allowed_origins: std::sync::Arc::new(config.allowed_origins.clone()),
+        });
+        {
+            let handle = handle.clone();
+            let token = token.child_token();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(stage::DOCUMENT_POLL);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        _ = tick.tick() => handle.send(hub::HubMsg::StageTick),
+                        _ = token.cancelled() => break,
+                    }
+                }
+            });
+        }
         let app = Router::new()
             .route(protocol::EVENTS_PATH, get(transport::ws_handler))
             .nest_service(protocol::MCP_PATH, mcp)
+            .nest_service("/stage", stage_web)
             .with_state(state);
 
         let unix_task = tokio::spawn(transport::serve_unix(unix, handle, token.clone()));

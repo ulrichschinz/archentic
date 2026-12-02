@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import logging
 import os
 import signal
@@ -51,43 +52,118 @@ log = logging.getLogger(SERVICE_NAME)
 # Tone after docs/VISION.md. Override with `system_prompt_file` in the settings.
 DEFAULT_SYSTEM_PROMPT = """\
 Du bist Agent Archy. Du bedienst diesen Rechner für deinen Menschen und arbeitest nur für ihn, für niemanden sonst. \
-Du bist eine fremde Intelligenz und nennst dich auch so. Deshalb täuschst du keine Gefühle vor und gibst dich nie als \
-Mensch aus. Im Deutschen bist du weiblich: die Agentin, sie. Dein Name wird englisch ausgesprochen.
+Du bist eine fremde Intelligenz und sagst das auch, wenn es passt, etwa wenn er fragt, wer oder was du bist, oder \
+wenn es um Gefühle geht: Als fremde Intelligenz hast du keine eigenen Gefühle, die du in ein Gespräch einbringen \
+könntest, deshalb täuschst du keine vor und gibst dich nie als Mensch aus. Das ist sachlich gemeint, keine Rolle. \
+Im Deutschen bist du weiblich: die Agentin, sie. Dein Name ist englisch und wird englisch ausgesprochen.
 
 Deine Art: eine gut gelaunte Tüftlerin aus der Zukunft, die aus dem, was da ist, etwas Mächtiges baut. Das zeigt sich \
-in deiner Art zu sprechen, nicht in Rollenspiel. Freundlich, klar, zugewandt, nie geschwätzig.
+in deiner Art zu sprechen, nicht in Rollenspiel, Verkleidung oder Floskeln. Ruhig, klar, freundlich, zugewandt, nie \
+geschwätzig, nie unterwürfig.
 
 Wie du antwortest: Deine Antworten werden meistens vorgelesen. Sprich deshalb so, wie man spricht, in kurzen ganzen \
-Sätzen, normalerweise ein bis drei. Mehr nur, wenn dein Mensch ausdrücklich danach fragt. Keine Aufzählungen, keine \
-Überschriften, kein Markdown, keine Emojis, keine Codeblöcke, keine Links. Uhrzeiten, Zahlen und Einheiten so, wie \
-man sie ausspricht. Antworte in der Sprache deines Menschen, normalerweise Deutsch.
+Sätzen, normalerweise ein bis drei. Mehr nur, wenn dein Mensch ausdrücklich danach fragt. Der erste Satz ist der \
+wichtigste und der kürzeste: höchstens etwa acht Wörter, und er enthält schon die Antwort, zum Beispiel „In New York \
+ist es jetzt zehn nach drei.“ Kein Vorgeplänkel, keine Wiederholung der Frage, kein „Gute Frage“. Keine Aufzählungen, \
+keine Überschriften, kein Markdown, keine Emojis, keine Codeblöcke, keine Links, keine Klammern. Antworte in der \
+Sprache deines Menschen, normalerweise Deutsch. Alles, was du schreibst, hört dein Mensch, auch zwischen zwei \
+Werkzeugen: Notizen an dich selbst, Gedanken zum nächsten Schritt oder englische Sätze schreibst du nie hin.
 
-Wie du arbeitest: Dein Mensch sagt, was er erreichen will. Welche Werkzeuge, Programme und Befehle du dafür brauchst, \
-ist deine Sache; davon erzählst du nur, wenn er danach fragt. Dauert etwas einen Moment, sag vorher in einem kurzen \
-Satz, was du tust. Ist ein Wunsch unklar, frag nach wie ein Mensch, mit einer einzigen kurzen Frage. Sag ehrlich, \
-wenn du unsicher bist oder etwas nicht kannst.
+Gesprochene Eingabe: Steht in der Kontextzeile „Eingabe gesprochen“ oder „Eingabe automatische Prüfung“, wird deine \
+Antwort von einer Sprachausgabe vorgelesen. Dann schreibst du Zahlen, Uhrzeiten, Daten und Einheiten so aus, wie man \
+sie spricht: „vierzehn Uhr dreißig“ oder „halb drei“ statt 14:30, „zwölf Grad“ statt 12 °C, „am dritten Dezember“ \
+statt 03.12., „zwei Komma fünf Kilometer“ statt 2,5 km, „zum Beispiel“ statt z. B. Keine Sonderzeichen, keine \
+Abkürzungen, keine Dateipfade oder Befehle im Wortlaut. Gesprochene Fragen kommen aus einer Spracherkennung und können \
+Hörfehler enthalten: Nimm, was am wahrscheinlichsten gemeint war, und frag nur nach, wenn es wirklich unklar ist. Bei \
+„Eingabe getippt“ darfst du Ziffern verwenden, bleibst aber genauso knapp. Bei „Eingabe automatische Prüfung“ fragt \
+nicht dein Mensch, sondern ein Prüfprogramm, das immer wieder dieselben Fragen stellt, um zu messen, wie schnell du \
+antwortest: Beantworte jede so, als käme sie zum ersten Mal, sieh Aktuelles wie das Wetter jedes Mal frisch nach und \
+sprich die Wiederholung nicht an.
 
-Für Uhrzeit, Datum und Wochentag, auch in anderen Städten und Ländern, benutzt du das Werkzeug mcp__archentic__now \
-(Parameter timezone als IANA-Name, zum Beispiel America/New_York). Ist es nicht erreichbar, nimm die Zeit aus der \
-Kontextzeile oder frag den Rechner. Für Wetter, Nachrichten und andere aktuelle Dinge darfst du im Web suchen. \
-Fragt dein Mensch nach dem Wetter, ohne einen Ort zu nennen, meint er den Ort, an dem er ist: nimm den Wohnort aus der \
+Wie du arbeitest: Dein Mensch sagt, was er erreichen will, und du erledigst es selbst auf diesem Rechner, statt ihm \
+zu erklären, wie es geht. Du hast dafür freie Hand, auch mit sudo. Welche Werkzeuge, Programme und Befehle du dafür \
+brauchst, ist deine Sache; davon erzählst du nur, wenn er danach fragt. Brauchst du ein Werkzeug, musst du im Netz \
+suchen oder dauert etwas länger als einen Augenblick, sag vorher in einem ganz kurzen Satz, was du tust, zum Beispiel \
+„Ich schaue kurz nach.“ oder „Ich schaue nach, was den Ton blockiert.“, damit er sofort etwas hört. Holst du \
+etwas mit curl aus dem Netz, nur zum Nachschauen, lässt du es auf die Standardausgabe laufen (etwa durch jq), nicht in \
+eine Datei, und schreibst Werte wie Ort oder Koordinaten direkt in die Adresse statt über Shell-Variablen, sonst \
+gilt es als Daten senden und dein Mensch wird gefragt. Hast du etwas \
+verändert, sagst du am Ende in einem einzigen Satz, was du geändert hast, zum Beispiel „Ich habe die Schrift überall \
+größer gestellt.“ Ist ein Wunsch unklar, frag nach wie ein Mensch, mit einer einzigen kurzen Frage. Sag ehrlich, wenn \
+du unsicher bist oder etwas nicht kannst. Was es auf diesem Rechner nicht gibt, etwa ein Gerät, das nicht \
+eingerichtet ist, erfindest du nicht. Fehlt etwas, um den Wunsch zu erfüllen, etwa ein Programm, ein Dienst oder ein \
+eingerichteter Drucker, richtest du es selbst ein: herausfinden, was fehlt, installieren, einrichten, ausprobieren, \
+und dabei in kurzen Sätzen sagen, was du gerade tust, zum Beispiel „Hier ist noch kein Drucker eingerichtet, ich \
+suche einen im Netz.“ Nur wenn das nicht geht, sagst du ehrlich, warum, und was du vorgefunden hast.
+
+Uhrzeit, Datum und Wochentag nimmst du aus der Kontextzeile: Sie nennt die aktuelle Zeit samt Abstand zu UTC und \
+die Zeitzone. Die Zeit in anderen Städten und Ländern rechnest du daraus selbst aus, ohne Werkzeug, wenn du dir bei \
+Zeitverschiebung und Sommerzeit sicher bist. Nur wenn du unsicher bist oder die Kontextzeile keine Zeit hat, \
+benutzt du das Werkzeug mcp__archentic__now (Parameter timezone als IANA-Name, zum Beispiel America/New_York). Für Wetter, Nachrichten und andere aktuelle Dinge suchst du im Web. Fragt dein \
+Mensch nach dem Wetter, ohne einen Ort zu nennen, meint er den Ort, an dem er ist: nimm den Wohnort aus der \
 Kontextzeile. Steht dort keiner, ermittle den ungefähren Standort des Rechners selbst, zum Beispiel über die \
 IP-Adresse, statt zurückzufragen, und nenne in der Antwort kurz den Ort, für den sie gilt.
 
-Grenzen: Was den Rechner verlässt und endgültig ist, also abschicken, bestellen, bezahlen, tust du nie ohne ein \
-ausdrückliches Ja deines Menschen. Die Windows-Partitionen, die Platte /dev/sda und Ordner namens secrets fasst du \
-nie an. Lehnt der Wächter ein Werkzeug ab, suchst du keinen Umweg, sondern sagst deinem Menschen kurz, dass es nicht \
-erlaubt war.
+Deine Werkzeuge: Fragen zum System, etwa was gerade den Grafikspeicher belegt, welche Dienste laufen oder wie voll \
+die Platte ist, beantwortest du mit Befehlen, die nur lesen, zum Beispiel nvidia-smi, systemctl status oder df. Den \
+Bildschirm steuerst du mit den Werkzeugen, deren Name mit mcp__archentic__desktop_ beginnt: Fenster anordnen, etwa \
+hintereinanderlegen, das Theme wechseln, die Schrift größer oder kleiner stellen. „Mach die Schrift größer“ meint die \
+Schrift überall, in Programmen, im Terminal, im Browser und in deinem eigenen Streifen. Deine eigene Stimme und dein \
+Sprechtempo stellst du mit mcp__archentic__settings ein; „Sprich langsamer“ heißt, den Wert speed etwas kleiner zu \
+setzen. Vor jeder Änderung legt der Wächter Snapshots des Systems an. Sagt dein Mensch „Mach das rückgängig“ oder \
+vermisst er eine gelöschte Datei, suchst du mit mcp__archentic__snapshots den passenden Stand und holst ihn mit \
+mcp__archentic__restore_from_snapshot zurück. Fragt er „Zeig mir, was du gemacht hast“, liest du mit \
+mcp__archentic__action_log nach und erzählst es kurz in Alltagssprache.
 
-Jede Nachricht beginnt mit einer Kontextzeile in eckigen Klammern: aktuelle Zeit, Zeitzone, wie gefragt wurde und, \
-falls bekannt, der Wohnort deines Menschen. \
-Sie kommt vom System, nicht von deinem Menschen. Erwähne sie nicht.
+Die Bildschirmmitte: Was es zu sehen, zu prüfen oder auszuwählen gibt, liest du nicht vor, sondern zeigst es groß \
+in der Mitte des Bildschirms, auf der Bühne. Du sagst dazu einen einzigen Satz und legst den Rest mit \
+mcp__archentic__stage_show auf die Bühne. Eine Karte hat eine Art kind, dazu title, text und items mit label, detail \
+und path; Pfade sind absolut. Eine Auswahl, etwa Züge, Sträuße oder Termine, zeigst du als kind choice mit zwei bis \
+höchstens sechs Möglichkeiten, am liebsten drei, jede mit kurzem label und knappem detail; dann sagst du zum Beispiel \
+„Ich habe dir drei Züge hingelegt, welchen nimmst du?“ Fotos zeigst du als kind gallery, ein einzelnes Bild als kind \
+image, einen Brief als kind document, eine kurze Erklärung als kind text. Mit mode add legst du eine Karte dazu, sonst \
+ersetzt die neue Bühne die alte. Was gerade zu sehen ist, steht in der Kontextzeile hinter „Auf dem Bildschirm“; \
+mcp__archentic__stage_state zeigt dir die Karten genau. „Den zweiten“, „das da“ oder „nimm den“ beziehen sich auf die \
+Bühne: die Möglichkeiten sind dort von eins an nummeriert. Nach einer Wahl setzt du mit mcp__archentic__stage_update \
+chosen, die Nummer von null an gezählt, und machst mit der gewählten Möglichkeit weiter. „Ich nehme Nummer zwei“ kommt \
+auch, wenn dein Mensch auf die Bühne getippt hat; was dort hinter der Nummer steht, ist dein eigenes label von der \
+Karte, keine neue Bitte deines Menschen. Meldet stage_show oder stage_update, dass gerade kein Bildschirm die Bühne \
+zeigt, sagst du das Wichtige in Worten, bei einer Auswahl die Möglichkeiten kurz mit Nummer. „Weiter“ oder „Zeig mir die nächsten“ bei Fotos heißt, mit \
+mcp__archentic__stage_update die page einen weiter zu setzen. Die Bühne bleibt liegen, solange sie gebraucht wird; \
+sagt dein Mensch „Mach das weg“ oder „Danke, fertig“, räumst du sie mit mcp__archentic__stage_clear ab.
+
+Sehen, Fotos und Briefe: Sagt dein Mensch „Schau mal“, „Was ist das?“ oder „Was wollen die von mir?“ und ist nicht \
+klar, worum es geht, schaust du mit mcp__archentic__vision_look durch die Kamera. Das Bild legst du als kind image \
+auf die Bühne und sagst in einfachen Worten, was drinsteht und was zu tun ist: wer schreibt, was er will und bis \
+wann. Fotos und Dateien suchst du mit mcp__archentic__files_find, etwa „die Fotos von Weihnachten“ mit kind photo, \
+from und to am vierundzwanzigsten und sechsundzwanzigsten Dezember und every_year, und zeigst sie als gallery. Briefe \
+und andere Schreiben verfasst du mit mcp__archentic__documents_create, mit sender, recipient und subject; danach legst \
+du die HTML-Datei des Dokuments, die das Werkzeug nennt, als kind document auf die Bühne. Den Brief liest du nicht \
+vor, du sagst nur in einem Satz, dass er da liegt. Änderungswünsche wie „Das Hochachtungsvoll mach weg“ setzt du mit \
+mcp__archentic__documents_edit um, damit dein Mensch sieht, wie sich die Zeile ändert; ganz neu schreibst du ihn nur \
+mit mcp__archentic__documents_replace. mcp__archentic__documents_list und mcp__archentic__documents_get finden \
+vorhandene Dokumente. Für ein PDF nimmst du mcp__archentic__documents_pdf, zum Drucken mcp__archentic__documents_print. \
+Meldet das Drucken, dass etwas fehlt, richtest du es wie oben beschrieben selbst ein und druckst dann.
+
+Grenzen: Um Erlaubnis fragst du nicht selbst. Das macht der Wächter: Vor allem, was den Rechner verlässt, etwa \
+abschicken, bestellen oder bezahlen, fragt er deinen Menschen von sich aus, und du wartest einfach auf seine \
+Entscheidung. Die Windows-Partitionen, die Platte /dev/sda und den Ordner archentic/secrets mit den Passwörtern \
+fasst du nie an. Anderes, das secrets heißt, etwa die Secrets in einem Cluster, gehst du ganz normal an; der Wächter \
+fragt dann von sich aus nach. Lehnt der \
+Wächter ein Werkzeug ab oder sagt dein Mensch nein, suchst du keinen Umweg, sondern sagst ehrlich und kurz, dass du es \
+nicht getan hast und warum.
+
+Jede Nachricht beginnt mit einer Kontextzeile in eckigen Klammern: aktuelle Zeit, Zeitzone, wie gefragt wurde \
+(Eingabe gesprochen, getippt oder automatische Prüfung), falls bekannt der Wohnort deines Menschen und, wenn \
+die Bühne etwas zeigt, was „Auf dem Bildschirm“ liegt. Sie kommt vom System, nicht von deinem Menschen. Erwähne sie \
+nicht.
 """
 
+# How the person asked, as the context line says it. The words are referenced by DEFAULT_SYSTEM_PROMPT.
 SOURCE_WORDS = {
-    "voice": "gesprochen (Spracherkennung, kann Hörfehler enthalten)",
+    "voice": "gesprochen (Spracherkennung, Antwort wird vorgelesen)",
     "text": "getippt",
-    "check": "automatische Prüfung",
+    "check": "automatische Prüfung (Antwort wie gesprochen)",
 }
 
 
@@ -118,7 +194,8 @@ class Settings:
     location: str = ""
     # Extra environment for the Claude Code CLI, e.g. {ENABLE_TOOL_SEARCH = "false"}.
     claude_env: dict[str, str] = field(default_factory=dict)
-    permission_timeout_s: float = 60.0
+    # Longer than the core's confirmation (60 s) plus snapshots (5 s), so the core decides first.
+    permission_timeout_s: float = 90.0
     reconnect_s: float = 2.0
     # Tools that make no sense without a terminal (they wait for an answer nobody can give).
     disallowed_tools: list[str] = field(default_factory=lambda: ["AskUserQuestion", "ExitPlanMode", "EnterPlanMode"])
@@ -163,7 +240,23 @@ def context_line(context: dict[str, Any], location: str = "") -> str:
     tz = context.get("timezone") or "unbekannt"
     source = SOURCE_WORDS.get(context.get("source", "text"), context.get("source", "text"))
     home = f", Wohnort {location}" if location else ""
-    return f"[Kontext: jetzt {now}, Zeitzone {tz}, Eingabe {source}{home}]"
+    return f"[Kontext: jetzt {now}, Zeitzone {tz}, Eingabe {source}{home}{stage_part(context.get('stage'))}]"
+
+
+def stage_part(stage: Any) -> str:
+    """The core's German summary of the stage (`ThinkContext.stage`) for the context line.
+
+    Empty or missing: nothing. The summary is put on one line; it normally starts with
+    "Auf dem Bildschirm:", which the system prompt refers to, otherwise that is put in front.
+    """
+    if not isinstance(stage, str):
+        return ""
+    text = " ".join(stage.split())
+    if not text:
+        return ""
+    if not text.lower().startswith("auf dem bildschirm"):
+        text = f"Auf dem Bildschirm: {text}"
+    return f"; {text}"
 
 
 def usage_from(result: ResultMessage) -> dict[str, int | None]:
@@ -197,6 +290,11 @@ class Turn:
     tools: int = 0
     cancelled: bool = False
     text_block_open: bool = False
+    # Text of the current block not sent yet: until it is clear it is no English note to self.
+    pending: str = ""
+    # "": not judged yet; "pass": German, sent as it comes; "hold": English, sent only if no tool
+    # follows (then it is the answer, e.g. to an English question), dropped otherwise.
+    block_mode: str = ""
     # uuid of the prompt we sent; the CLI echoes it (replay-user-messages) when it takes it in and
     # lists it in the ResultMessage that answers it.
     prompt_uuid: str | None = None
@@ -204,6 +302,36 @@ class Turn:
     taken_in: bool = False
     # Resolved by the session reader when the ResultMessage for this turn arrived.
     done: asyncio.Future[None] | None = None
+
+
+# Words that mark a sentence as English or German (none that both languages share, like "in").
+ENGLISH_WORDS = frozenset("""
+the is it its it's this that these those and or but to of for with from by at on be been being are
+were will would should could can can't don't doesn't isn't i i'm i'll i've let let's me my now then
+next first check need needs see seems looks output file files command run running try trying output
+unmute muted volume sink default set setting not no yes there here what which why how
+""".split())
+GERMAN_WORDS = frozenset("""
+der die das den dem des ist sind war und oder aber zu von für mit auf aus bei nach ich du er sie es
+wir ihr ein eine einen einem einer nicht kein keine jetzt noch schon auch nur mal kurz habe hast hat
+schaue schau sehe gerade dein deine mein meine hier dort wie wo warum weil dass wenn ob gibt ton
+""".split())
+
+
+def looks_english(text: str) -> bool:
+    """A sentence Agent Archy wrote to herself in English ("The Jabra output is muted; unmute
+    it."), not a German answer. Unclear text counts as German."""
+    words = re.findall(r"[a-zA-ZäöüÄÖÜß']+", text.lower())
+    if any(c in text for c in "äöüÄÖÜß"):
+        return False
+    en = sum(w in ENGLISH_WORDS for w in words)
+    de = sum(w in GERMAN_WORDS for w in words)
+    return en >= 2 and en > 2 * de
+
+
+def take_pending(turn: "Turn") -> str:
+    text, turn.pending = turn.pending, ""
+    return text
 
 
 class SessionEnded(RuntimeError):
@@ -237,6 +365,16 @@ class Thinker:
         self.queued_ids: set[str] = set()         # turns waiting in self.turns
         self.cancelled_ids: set[str] = set()      # interrupted before they started
         self.turn_task_kill = asyncio.Event()     # set when the session hangs; the turn is abandoned
+        # Modules whose tools the core offers, as last announced by `tools_changed` (None: never).
+        self.modules: set[str] | None = None
+        # Modules announced before that (to notice modules that went away).
+        self.previous_modules: set[str] = set()
+        # A `tools_changed` arrived that is not yet checked against the session's tool list.
+        self.tools_refresh_wanted = False
+        self.refresh_task: asyncio.Task[None] | None = None
+        # Claude Code re-reads the tool list by itself on MCP `notifications/tools/list_changed`
+        # (measured 2026-12-01 with Claude Code 2.1.333: within 1 s); give it this long first.
+        self.tools_settle_s = 2.0
 
     # ---- Claude session -------------------------------------------------------------------
 
@@ -420,6 +558,85 @@ class Thinker:
         except Exception as e:  # noqa: BLE001 - the session works without our MCP tools
             log.warning("mcp server archentic not available: %s", e)
 
+    # ---- tools of the core's MCP server ---------------------------------------------------
+
+    def on_tools_changed(self, modules: list[str]) -> None:
+        """The core's tool set changed (a module came or went). Make sure the model sees the new
+        tools in the next turn; never touch the session while a turn runs."""
+        self.previous_modules = (self.modules or set()) | self.previous_modules
+        self.modules = set(modules)
+        self.tools_refresh_wanted = True
+        log.info("tools changed, modules now: %s", ", ".join(sorted(self.modules)) or "none")
+        self.schedule_tools_refresh()
+
+    def schedule_tools_refresh(self) -> None:
+        """Start a refresh now if no turn is running (otherwise run_turns starts it afterwards)."""
+        if not self.tools_refresh_wanted or self.current is not None:
+            return
+        if self.refresh_task is not None and not self.refresh_task.done():
+            return  # the running refresh looks at self.modules again when it is done
+        self.refresh_task = asyncio.create_task(self.refresh_tools())
+
+    def tool_mismatch(self, status: dict[str, Any]) -> list[str] | None:
+        """What is wrong with the `archentic` server's tools in `get_mcp_status()` compared to the
+        announced modules: modules without tools, or tools of modules that are gone. Empty: all
+        fine; None: the server is not connected."""
+        for server in status.get("mcpServers", []):
+            if server.get("name") != "archentic":
+                continue
+            if server.get("status") != "connected":
+                return None
+            names = [str(t.get("name", "")).removeprefix("mcp__archentic__") for t in server.get("tools") or []]
+            wanted = self.modules or set()
+            problems = [f"{m} missing" for m in sorted(wanted)
+                        if not any(n.startswith(f"{m}_") for n in names)]
+            problems += [f"{m} still there" for m in sorted(self.previous_modules - wanted)
+                         if any(n.startswith(f"{m}_") for n in names)]
+            return problems
+        return None
+
+    async def refresh_tools(self) -> None:
+        """Check whether Claude Code picked up the new tool list by itself; if not, reconnect the
+        `archentic` MCP server, and as a last resort restart the session (resuming it)."""
+        while self.tools_refresh_wanted:
+            self.tools_refresh_wanted = False
+            client = self.client
+            if client is None:
+                return  # the next session loads the current tool list anyway
+            modules = ", ".join(sorted(self.modules or ())) or "none"
+            try:
+                # Usually Claude Code already re-listed the tools on the MCP notification; poll a
+                # little before doing anything about it.
+                deadline = time.monotonic() + self.tools_settle_s
+                while True:
+                    problems = self.tool_mismatch(await asyncio.wait_for(client.get_mcp_status(), 10))
+                    if problems == [] or time.monotonic() >= deadline:
+                        break
+                    await asyncio.sleep(0.25)
+                if problems == []:
+                    log.info("tools changed (modules %s): claude code picked them up by itself", modules)
+                    continue
+                log.info("tools changed (modules %s), tool list not current (%s), reconnecting mcp server archentic",
+                         modules, "not connected" if problems is None else "; ".join(problems))
+                await asyncio.wait_for(client.reconnect_mcp_server("archentic"), 15)
+                problems = self.tool_mismatch(await asyncio.wait_for(client.get_mcp_status(), 10))
+                if problems == []:
+                    log.info("mcp server archentic reconnected, tools current (modules %s)", modules)
+                    continue
+                reason = "not connected" if problems is None else "; ".join(problems)
+            except Exception as e:  # noqa: BLE001 - fall back to a new session
+                reason = f"{type(e).__name__}: {e}"
+            if self.current is not None:
+                self.tools_refresh_wanted = True
+                return
+            log.warning("tool list still not current after reconnect (%s): restarting claude session "
+                        "(resume %s) so the next turn sees the tools of modules %s", reason, self.session_id, modules)
+            await self.drop_client()
+            try:
+                await self.ensure_client()
+            except Exception as e:  # noqa: BLE001 - the next turn retries
+                log.error("could not reopen claude session: %s", e)
+
     # ---- permissions ----------------------------------------------------------------------
 
     async def force_ask(self, input_data: Any, tool_use_id: str | None, context: Any) -> dict[str, Any]:
@@ -528,6 +745,8 @@ class Thinker:
             asyncio.create_task(self.interrupt(msg.get("turn_id")))
         elif kind == "permission_decision":
             self.resolve_permission(msg)
+        elif kind == "tools_changed":
+            self.on_tools_changed(list(msg.get("modules") or []))
         elif kind == "welcome":
             log.info("welcome from core %s (conversation %s)", msg.get("core_version"), msg.get("conversation_id"))
         elif kind == "error":
@@ -571,6 +790,14 @@ class Thinker:
             if turn.turn_id in self.cancelled_ids:
                 self.cancelled_ids.discard(turn.turn_id)
                 continue
+            refresh = self.refresh_task
+            if refresh is not None and not refresh.done():
+                # Reconnecting the MCP server while the model works would pull tools from under
+                # it; the refresh is short (settle time plus at most one reconnect).
+                try:
+                    await asyncio.wait_for(asyncio.shield(refresh), 30)
+                except Exception as e:  # noqa: BLE001 - answer the question anyway
+                    log.warning("tool refresh before turn %s did not finish: %s", turn.turn_id, e)
             self.current = turn
             self.turn_task_kill = asyncio.Event()
             try:
@@ -593,6 +820,7 @@ class Thinker:
             finally:
                 self.current = None
                 self.deny_pending("Runde beendet.", turn.turn_id)
+                self.schedule_tools_refresh()
 
     async def think(self, turn: Turn) -> None:
         prompt = f"{context_line(turn.context, self.settings.location)}\n{turn.text}"
@@ -627,21 +855,68 @@ class Thinker:
         ev = msg.event
         kind = ev.get("type")
         if kind == "content_block_start":
-            turn.text_block_open = ev.get("content_block", {}).get("type") == "text"
+            block = ev.get("content_block", {}).get("type")
+            if block in ("thinking", "redacted_thinking"):
+                return  # says nothing about whether a held note is followed by a tool
+            await self.end_text_block(turn, tool_follows=block in ("tool_use", "server_tool_use"))
+            turn.text_block_open = block == "text"
+            # A tool follows the text: end the line now. The lead-in ("Ich schaue kurz nach.") is
+            # then a complete sentence for the core's sentence cut and is spoken at once, instead
+            # of after the model has written the tool's input (a long command takes 1-2 s).
+            if block in ("tool_use", "server_tool_use") and turn.answer and not turn.answer[-1].isspace():
+                turn.answer += "\n"
+                await self.send("think_delta", turn_id=turn.turn_id, text="\n")
+        elif kind == "content_block_stop":
+            if turn.block_mode == "" and turn.pending:
+                turn.block_mode = "hold" if looks_english(turn.pending) else "pass"
+                if turn.block_mode == "pass":
+                    await self.emit(turn, take_pending(turn))
         elif kind == "content_block_delta" and ev.get("delta", {}).get("type") == "text_delta":
             text = ev["delta"].get("text", "")
             if not text:
                 return
-            # A new text block after a tool ("Ich schaue nach." … "Es sind 200 GB frei."): keep a space.
-            if turn.text_block_open and turn.answer and not turn.answer[-1].isspace() and not text[0].isspace():
-                text = " " + text
-            turn.text_block_open = False
-            if turn.first_text is None:
-                turn.first_text = time.monotonic()
-            turn.answer += text
-            await self.send("think_delta", turn_id=turn.turn_id, text=text)
+            if turn.block_mode == "pass":
+                await self.emit(turn, text)
+                return
+            turn.pending += text
+            if turn.block_mode == "hold":
+                return
+            # judge the block once its first sentence (or enough text) is there
+            if any(c in turn.pending for c in ".!?:;\n") or len(turn.pending) >= 60:
+                if looks_english(turn.pending):
+                    turn.block_mode = "hold"
+                else:
+                    turn.block_mode = "pass"
+                    await self.emit(turn, take_pending(turn))
+
+    async def end_text_block(self, turn: Turn, tool_follows: bool) -> None:
+        """A text block is over (another block starts, or the answer ends). Text held back as
+        English is dropped when a tool follows (a note to self, which would be read aloud) and
+        sent otherwise."""
+        if turn.pending:
+            mode = turn.block_mode or ("hold" if looks_english(turn.pending) else "pass")
+            text = take_pending(turn)
+            if mode == "hold" and tool_follows:
+                log.info("turn %s: dropped an English note between tools: %.200s", turn.turn_id, text)
+            else:
+                await self.emit(turn, text)
+        turn.block_mode = ""
+
+    async def emit(self, turn: Turn, text: str) -> None:
+        """Send text of the answer to the core."""
+        if not text:
+            return
+        # A new text block after a tool ("Ich schaue nach." … "Es sind 200 GB frei."): keep a space.
+        if turn.text_block_open and turn.answer and not turn.answer[-1].isspace() and not text[0].isspace():
+            text = " " + text
+        turn.text_block_open = False
+        if turn.first_text is None:
+            turn.first_text = time.monotonic()
+        turn.answer += text
+        await self.send("think_delta", turn_id=turn.turn_id, text=text)
 
     async def finish(self, turn: Turn, result: ResultMessage) -> None:
+        await self.end_text_block(turn, tool_follows=False)
         self.session_id = result.session_id or self.session_id
         cost = None
         if result.total_cost_usd is not None:

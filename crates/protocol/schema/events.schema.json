@@ -74,11 +74,69 @@
         "type": {
           "type": "string",
           "const": "ask"
+        },
+        "voice": {
+          "description": "Set by `audio` for spoken requests (source `voice`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoiceInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "type",
         "text"
+      ]
+    },
+    {
+      "description": "The talk key was pressed or released. The core answers with `listen` to all surfaces;\non `start` it also cancels a running turn (barge-in).",
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/TalkAction"
+        },
+        "type": {
+          "type": "string",
+          "const": "talk"
+        }
+      },
+      "required": [
+        "type",
+        "action"
+      ]
+    },
+    {
+      "description": "Treat this WAV file like a recording from the microphone (`archyctl check --audio`).\nThe core passes it on unchanged to all surfaces; `audio` handles it.",
+      "type": "object",
+      "properties": {
+        "client_ref": {
+          "description": "Passed through by `audio` into `ask.client_ref` and `audio_state.client_ref`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute path of a WAV file readable by the `audio` service.",
+          "type": "string"
+        },
+        "play": {
+          "description": "Play the answer aloud.",
+          "type": "boolean",
+          "default": false
+        },
+        "type": {
+          "type": "string",
+          "const": "listen_file"
+        }
+      },
+      "required": [
+        "type",
+        "path"
       ]
     },
     {
@@ -287,6 +345,13 @@
         "core_version": {
           "type": "string"
         },
+        "open_confirms": {
+          "description": "Confirmations waiting for an answer (step 5), so `archyctl confirm yes|no` without an\nid can answer the only open one. Missing from cores before step 5.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OpenConfirm"
+          }
+        },
         "running_turn": {
           "type": [
             "string",
@@ -345,11 +410,402 @@
       ]
     },
     {
+      "description": "Start (`active: true`) or stop recording. Sent after `talk`.",
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "type": {
+          "type": "string",
+          "const": "listen"
+        }
+      },
+      "required": [
+        "type",
+        "active"
+      ]
+    },
+    {
+      "description": "One sentence of the answer of a spoken turn, ready for TTS. `seq` counts from 0 per turn.",
+      "type": "object",
+      "properties": {
+        "play": {
+          "description": "Play it aloud (copied from `ask.voice.play`).",
+          "type": "boolean"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "speak"
+        }
+      },
+      "required": [
+        "type",
+        "turn_id",
+        "seq",
+        "text",
+        "play"
+      ]
+    },
+    {
+      "description": "Voice timings of a spoken turn, sent once the first sound (or the end of the turn) is\nknown. Also written to `~/.local/share/archentic/timings.jsonl`.",
+      "type": "object",
+      "properties": {
+        "timings": {
+          "$ref": "#/$defs/VoiceTimings"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "timed"
+        }
+      },
+      "required": [
+        "type",
+        "turn_id",
+        "timings"
+      ]
+    },
+    {
+      "description": "State of the `audio` service. `detail` in plain German for the shell, e.g.\n\"Nichts verstanden\".",
+      "type": "object",
+      "properties": {
+        "client_ref": {
+          "description": "The `client_ref` of the `listen_file` this belongs to, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/AudioPhase"
+        },
+        "type": {
+          "type": "string",
+          "const": "audio_state"
+        }
+      },
+      "required": [
+        "type",
+        "phase"
+      ]
+    },
+    {
+      "description": "`audio` started to make sentence `seq` of a turn audible.",
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sound_ts_ms": {
+          "description": "Wall clock (ms since epoch) when the first audio of this sentence went to the speaker\n(or arrived from TTS when `play` is false).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tts_ms": {
+          "description": "`speak` received → first TTS audio chunk, in ms.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "sounding"
+        }
+      },
+      "required": [
+        "type",
+        "turn_id",
+        "seq",
+        "sound_ts_ms",
+        "tts_ms"
+      ]
+    },
+    {
+      "description": "The guardian needs a yes or no from the person before an action may run (it leaves the\nmachine, or it is in the grey zone of the never list). Surfaces show it with buttons; for\na spoken turn the core also speaks `question` (as `speak`) and takes the next spoken\nrequest as the answer.",
+      "type": "object",
+      "properties": {
+        "confirm_id": {
+          "type": "string"
+        },
+        "detail": {
+          "description": "What exactly would run (command, tool input), for \"show me the details\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "description": "Plain German question, e.g. „Darf ich die Mail an Lena senden?“",
+          "type": "string"
+        },
+        "timeout_s": {
+          "description": "After this many seconds without an answer the core decides no.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "turn_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "confirm_request"
+        }
+      },
+      "required": [
+        "type",
+        "confirm_id",
+        "question",
+        "timeout_s"
+      ]
+    },
+    {
+      "description": "The person answered a `confirm_request` (click in the shell, `archyctl confirm`).",
+      "type": "object",
+      "properties": {
+        "allow": {
+          "type": "boolean"
+        },
+        "confirm_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "confirm_answer"
+        }
+      },
+      "required": [
+        "type",
+        "confirm_id",
+        "allow"
+      ]
+    },
+    {
+      "description": "A confirmation is settled (answer, spoken answer, timeout or cancelled turn).",
+      "type": "object",
+      "properties": {
+        "allow": {
+          "type": "boolean"
+        },
+        "confirm_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "confirm_resolved"
+        },
+        "via": {
+          "description": "`click`, `voice`, `cli`, `timeout`, `cancelled`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "confirm_id",
+        "allow",
+        "via"
+      ]
+    },
+    {
+      "description": "The whole stage after every change, and right after `welcome` to every new surface. An\nempty list means nothing to show (the stage surface disappears).",
+      "type": "object",
+      "properties": {
+        "cards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Card"
+          }
+        },
+        "seq": {
+          "description": "Counts up with every change.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "stage"
+        }
+      },
+      "required": [
+        "type",
+        "cards",
+        "seq"
+      ]
+    },
+    {
+      "description": "The person picked a choice (click or `archyctl stage choose`). `index` is 0-based. The\ncore sets `chosen` and starts a turn „Ich nehme Nummer <index+1>: <label>“.",
+      "type": "object",
+      "properties": {
+        "card_id": {
+          "type": "string"
+        },
+        "index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "stage_choose"
+        }
+      },
+      "required": [
+        "type",
+        "card_id",
+        "index"
+      ]
+    },
+    {
+      "description": "The person paged a gallery. No turn.",
+      "type": "object",
+      "properties": {
+        "card_id": {
+          "type": "string"
+        },
+        "page": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "stage_nav"
+        }
+      },
+      "required": [
+        "type",
+        "card_id",
+        "page"
+      ]
+    },
+    {
+      "description": "The person closed the stage („Schließen“). The core empties it.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "stage_dismiss"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "Archy speaks up by herself (a reminder, a request is done, a question from the\nbackground). Sent when the core delivers it, which follows the rules of tact; the core\nalso sends the text as `speak`.",
+      "type": "object",
+      "properties": {
+        "notice_id": {
+          "type": "string"
+        },
+        "priority": {
+          "$ref": "#/$defs/NoticePriority"
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "notice"
+        }
+      },
+      "required": [
+        "type",
+        "notice_id",
+        "text",
+        "priority"
+      ]
+    },
+    {
+      "description": "The set of tools behind the core's MCP endpoint changed (a module came or went). The\nthinker should refresh its tool list (reconnect the `archentic` MCP server).",
+      "type": "object",
+      "properties": {
+        "modules": {
+          "description": "Names of the modules whose tools are now offered.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "type": {
+          "type": "string",
+          "const": "tools_changed"
+        }
+      },
+      "required": [
+        "type",
+        "modules"
+      ]
+    },
+    {
       "description": "Think about this request and answer.",
       "type": "object",
       "properties": {
+        "budget_usd": {
+          "description": "Upper limit of the cost of this turn in USD (`background`, `dream`).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
         "context": {
           "$ref": "#/$defs/ThinkContext"
+        },
+        "lane": {
+          "description": "Which session works on it (step 7). Missing = `main`.",
+          "$ref": "#/$defs/Lane",
+          "default": "main"
+        },
+        "request_id": {
+          "description": "The request a `background` turn works on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resume_session": {
+          "description": "Claude session to resume for this turn (a `background` request continued later).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "text": {
           "type": "string"
@@ -575,6 +1031,20 @@
           "description": "Why the guardian decided this way.",
           "type": "string"
         },
+        "risk": {
+          "description": "Risk class the guardian assigned (`read`, `change`, `final`, `outside`, `never`), see\n`docs/MODULES.md`. Missing in entries written before step 5.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshots": {
+          "description": "Snapshots taken before this action, e.g. `[\"root#41\", \"home#7\"]`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "tool": {
           "description": "Tool name as the thinker sees it, e.g. `Bash`, `mcp__archentic__now`.",
           "type": "string"
@@ -599,6 +1069,234 @@
         "input",
         "decision",
         "reason"
+      ]
+    },
+    "AudioPhase": {
+      "description": "What the `audio` service is doing (shown by the shell).",
+      "type": "string",
+      "enum": [
+        "idle",
+        "listening",
+        "transcribing",
+        "speaking"
+      ]
+    },
+    "Card": {
+      "description": "One card on the stage (the things shown large in the middle of the screen).",
+      "type": "object",
+      "properties": {
+        "card_id": {
+          "description": "Assigned by the core (`stage_show`).",
+          "type": "string"
+        },
+        "chosen": {
+          "description": "Choice: index of the chosen item (0-based), once chosen.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "items": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CardItem"
+          }
+        },
+        "kind": {
+          "$ref": "#/$defs/CardKind"
+        },
+        "page": {
+          "description": "Gallery: index of the picture shown large (0-based).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turn_id": {
+          "description": "The turn that put the card on the stage.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "Counts up whenever the card's content changes (e.g. its document file was written again).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "card_id",
+        "kind"
+      ]
+    },
+    "CardItem": {
+      "description": "One thing in a card: a picture, a document or a choice.",
+      "type": "object",
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute path of a file on this machine (picture or document).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "Set by the core: where the surfaces fetch the file (`/stage/file/<token>`, relative to the\ncore's HTTP address). Pictures take `?w=<px>` for a smaller JPEG.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "CardKind": {
+      "description": "What a stage card shows (step 6).",
+      "oneOf": [
+        {
+          "description": "`text` (Markdown, short, large type), optional `title`.",
+          "type": "string",
+          "const": "text"
+        },
+        {
+          "description": "One picture: `items[0].path`, optional `items[0].label`.",
+          "type": "string",
+          "const": "image"
+        },
+        {
+          "description": "Several pictures to page through: `items[]` (`path`, `label?`), current one is `page`.",
+          "type": "string",
+          "const": "gallery"
+        },
+        {
+          "description": "A document that changes before the person's eyes: `items[0].path` (an HTML file).",
+          "type": "string",
+          "const": "document"
+        },
+        {
+          "description": "2 to 6 numbered choices: `items[]` (`label`, `detail?`, `path?` for a picture), `chosen`.",
+          "type": "string",
+          "const": "choice"
+        }
+      ]
+    },
+    "Lane": {
+      "description": "Which line of work a `think` belongs to (step 7). Each lane has its own Claude session.",
+      "oneOf": [
+        {
+          "description": "The conversation with the person.",
+          "type": "string",
+          "const": "main"
+        },
+        {
+          "description": "A request Archy works on by herself (one session per request).",
+          "type": "string",
+          "const": "background"
+        },
+        {
+          "description": "The nightly look back over the day (a fresh session every time).",
+          "type": "string",
+          "const": "dream"
+        }
+      ]
+    },
+    "NoticePriority": {
+      "description": "How soon a notice should reach the person (step 7, principle 7 \"Takt\").",
+      "oneOf": [
+        {
+          "description": "As soon as no recording runs (after the current sentence if Archy speaks).",
+          "type": "string",
+          "const": "urgent"
+        },
+        {
+          "description": "When it is quiet: no recording, no speech, no turn, 5 s of calm.",
+          "type": "string",
+          "const": "normal"
+        },
+        {
+          "description": "Collected and told along with the next notice or at the end of the next turn.",
+          "type": "string",
+          "const": "low"
+        }
+      ]
+    },
+    "OpenConfirm": {
+      "description": "A `confirm_request` that has not been resolved yet (listed in `status`).",
+      "type": "object",
+      "properties": {
+        "confirm_id": {
+          "type": "string"
+        },
+        "question": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "confirm_id",
+        "question"
+      ]
+    },
+    "PersonaInfo": {
+      "description": "The active persona as the thinker needs it (step 7).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "File name of the persona, e.g. `archy`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "What she or he is called, e.g. `Agent Archy`.",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "The persona part of the system prompt (tone, address, verbosity) in German.",
+          "type": "string"
+        },
+        "spoken_name": {
+          "description": "How the name is written for the voice, e.g. `Eydschent Artschi`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "spoken_name",
+        "prompt"
       ]
     },
     "Role": {
@@ -630,6 +1328,26 @@
           "description": "An automatic test request (`archyctl check`).",
           "type": "string",
           "const": "check"
+        },
+        {
+          "description": "No person is waiting: a request worked on in the background, or the nightly dream (step 7).",
+          "type": "string",
+          "const": "background"
+        }
+      ]
+    },
+    "TalkAction": {
+      "description": "Push-to-talk key action (`archyctl talk start|stop`, bound to the talk key in Hyprland).",
+      "oneOf": [
+        {
+          "description": "Key pressed: stop speaking, cancel a running voice turn, start recording.",
+          "type": "string",
+          "const": "start"
+        },
+        {
+          "description": "Key released: stop recording, transcribe, ask.",
+          "type": "string",
+          "const": "stop"
         }
       ]
     },
@@ -637,13 +1355,50 @@
       "description": "Context the core hands to the thinker with every turn.",
       "type": "object",
       "properties": {
+        "memory": {
+          "description": "What Archy knows about the person and her confirmed lessons (step 7), as Markdown, at most\n8000 characters. Always sent; the thinker puts it into a turn only when `memory_rev`\nchanged since the last turn of that session.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "memory_rev": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
+        },
         "now": {
           "description": "Local date and time at the core, RFC 3339 with offset, e.g. `2026-12-01T19:40:00+01:00`.",
           "type": "string"
         },
+        "persona": {
+          "description": "The active persona (step 7); same rule as `memory`, with `persona_rev`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonaInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "persona_rev": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
+        },
         "source": {
           "description": "How the person asked (typed, spoken, test).",
           "$ref": "#/$defs/Source"
+        },
+        "stage": {
+          "description": "What is on the stage right now, in short German words (step 6), e.g. `Auf dem Bildschirm:\nAuswahl „Züge nach München“ (c1): 1. ICE 512 … 2. … (gewählt: 2)`. Missing when the stage\nis empty. Lets the thinker understand „den zweiten“ or „das da“.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "timezone": {
           "description": "IANA time zone of the machine, e.g. `Europe/Berlin`.",
@@ -718,6 +1473,89 @@
           "minimum": 0
         }
       }
+    },
+    "VoiceInfo": {
+      "description": "Extra data of a spoken request, set by `audio` on `ask`.",
+      "type": "object",
+      "properties": {
+        "audio_ms": {
+          "description": "Length of the recording in ms.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "play": {
+          "description": "Play the answer aloud. False for automatic tests that only measure (TTS still runs).",
+          "type": "boolean",
+          "default": true
+        },
+        "released_ts_ms": {
+          "description": "Wall clock (ms since epoch) when the talk key was released, or when an injected file\n(`listen_file`) started to be processed.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stt_ms": {
+          "description": "Time the STT service took in ms.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "released_ts_ms",
+        "audio_ms",
+        "stt_ms"
+      ]
+    },
+    "VoiceTimings": {
+      "description": "Timings of a spoken turn in ms, all measured from releasing the talk key.",
+      "type": "object",
+      "properties": {
+        "stt_ms": {
+          "description": "Duration of the STT request alone (as reported by `audio`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "to_first_sound_ms": {
+          "description": "Release → first sound of the answer handed to the speaker (or, with `play: false`, the\nfirst TTS audio chunk received).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "to_first_text_ms": {
+          "description": "Release → first text delta of the answer from the thinker.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "to_text_ms": {
+          "description": "Release → the core received the recognised text (`ask`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tts_first_chunk_ms": {
+          "description": "TTS latency of the first sentence: `speak` received → first audio chunk.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "stt_ms",
+        "to_text_ms"
+      ]
     }
   }
 }

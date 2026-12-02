@@ -1,0 +1,21 @@
+# archentic audio: records while the talk key is held, sends it to stt, asks the core, and
+# speaks the answer through tts and PipeWire. Surface "audio" on the core's Unix socket.
+[Unit]
+Description=archentic audio (push-to-talk recording, spoken answers)
+Documentation=file://@REPO@/docs/MODULES.md
+PartOf=archentic.target
+After=archentic-core.service pipewire.service
+Wants=archentic-core.service
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/archentic-audio
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
+
+[Install]
+WantedBy=archentic.target

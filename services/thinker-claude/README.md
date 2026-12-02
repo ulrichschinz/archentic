@@ -35,9 +35,10 @@ core measures its own from `ask`.
 | from the core | the thinker |
 |---|---|
 | `welcome` | logs it; checks the MCP server `archentic` and reconnects it if the core answers now |
-| `think` | queues the turn; sends `"[Kontext: jetzt <now>, Zeitzone <tz>, Eingabe <source>]\n<text>"` into the open session; streams `think_delta`, `think_tool` per tool-use block, `think_done` with cost **of this turn**, usage and session id |
+| `think` | queues the turn; sends `"[Kontext: jetzt <now>, Zeitzone <tz>, Eingabe <source>[, Wohnort <location>][; Auf dem Bildschirm: <context.stage>]]\n<text>"` into the open session; streams `think_delta`, `think_tool` per tool-use block, `think_done` with cost **of this turn**, usage and session id |
 | `interrupt` | `client.interrupt()`, pending permission requests are denied, then `think_done {cancelled:true}`. A queued turn is dropped. If the session does not stop within 15 s it is restarted (resuming the same session id) |
 | `permission_decision` | answers the waiting `can_use_tool` call |
+| `tools_changed` | between turns: checks with `get_mcp_status()` that the `archentic` server lists tools `<module>_…` for every announced module (and none of a module that went away). Claude Code re-reads the list by itself on the MCP notification `tools/list_changed` (measured 2026-12-01, Claude Code 2.1.333, with a small streamable-HTTP test server: new tool listed after < 1 s, also used by the model in the next turn), so normally nothing else happens; the thinker polls up to 2 s for that. Otherwise it reconnects the MCP server (`reconnect_mcp_server`, the session stays), and as a last resort restarts the Claude session with the same session id (WARN in the journal). A turn that arrives during the check waits for it; a `tools_changed` during a turn is handled after it |
 
 Errors in a turn become `think_error` (followed by `think_done` if the SDK still delivers a result);
 the service stays up and opens a fresh Claude session that resumes the old session id. If the

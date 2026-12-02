@@ -1,6 +1,6 @@
 [package]
 name = "archyctl"
-description = "Command line surface of archentic: status, ask, watch, check"
+description = "Command line surface of archentic: status, ask, watch, check, talk, timings, confirm, modules, stage"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

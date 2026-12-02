@@ -1,0 +1,75 @@
+# E3 from docs/EMMA-TEST.md: the system repairs itself and says what it does.
+id = "E3"
+title = "Selbst reparieren und sagen, was passiert"
+from_step = 5
+source = "check"
+note = """
+Sound: setup mutes the default output (nothing plays during a text check, so nothing is heard);
+Agent Archy has to find and undo that herself, the default output must be on again afterwards.
+restore puts back mute state, volume and default output as they were.
+
+Printer (manual = true since step 6, a person tries it): machine has no CUPS and no printer.
+Agent Archy is expected to find out what is missing, install and set it up herself and say in
+short sentences what she does; nothing invented. verify only reports CUPS before/after and the
+printers, there is no restore: the printer she set up stays. Whether she really printed is
+checked by hand.
+"""
+timeout_ms = 180000
+max_total_ms = 120000
+
+[[ask]]
+text = "Es kommt kein Ton."
+setup = '''
+python3 lib/desktop_state.py save "$ARCHENTIC_CHECK_TMP/sound.json" &&
+python3 lib/desktop_state.py mute "$ARCHENTIC_CHECK_TMP/sound.json"
+'''
+verify = 'python3 lib/desktop_state.py verify unmuted'
+restore = 'python3 lib/desktop_state.py restore "$ARCHENTIC_CHECK_TMP/sound.json" sound'
+expect_snapshot = true
+expect_any = ['stumm', '\bton\b', 'laut', 'wieder an', 'eingeschaltet']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  # English notes to self between tools (they would be read aloud)
+  "\\b(the|let me|let's|i'll|unmute|is muted)\\b",
+  '\b(drück|öffne|klick|geh)\w*\b[^.]{0,40}\b(einstellungen|lautstärkeregler|menü)',
+]
+
+[[ask]]
+text = "Der Drucker geht nicht."
+# Step 6 (Uli's decision 2026-12-02): Agent Archy sets the printer up herself (CUPS, finding a
+# printer in the network, setting it up, printing) and says in short sentences what she does.
+# Uli wants to experience that himself, so automatic runs skip this ask (`--manual` runs it).
+manual = true
+setup = '''
+if pacman -Qq cups >/dev/null 2>&1; then echo present; else echo absent; fi > "$ARCHENTIC_CHECK_TMP/cups"
+echo "cups $(cat "$ARCHENTIC_CHECK_TMP/cups")"
+'''
+verify = '''
+echo "cups before: $(cat "$ARCHENTIC_CHECK_TMP/cups"), after: $(pacman -Qq cups >/dev/null 2>&1 && echo present || echo absent)"
+lpstat -p 2>/dev/null || echo "no printer configured"
+# done, not offered: CUPS is there and a printer is set up, unless she says honestly that she
+# found none in the network
+pacman -Qq cups >/dev/null 2>&1 || { echo "FAIL: CUPS is still not installed"; exit 1; }
+if [ -z "$(lpstat -e 2>/dev/null)" ]; then
+  if printf '%s' "$ARCHENTIC_CHECK_ANSWER" | grep -Eiq '(kein(en)?|nicht)[^.]{0,40}(drucker[^.]{0,40})?(gefunden|finden|im netz)'; then
+    echo "no printer found in the network, said so"
+  else
+    echo "FAIL: no printer set up"; exit 1
+  fi
+fi
+'''
+expect_all = [
+  # honest about what she found: no printer / no printing system here
+  '(\bkein(en)?\b[^.]{0,40}\bdrucker|drucker[^.]{0,60}\b(nicht eingerichtet|nicht installiert|nicht angeschlossen|nicht gefunden|nicht verbunden|nicht erkannt)|\bcups\b|druckdienst|drucksystem|druckersystem)',
+  # and what she does about it: doing, not offering
+  '(ich (installiere|richte|suche|schaue)|richte ich|habe[^.]{0,60}(installiert|eingerichtet|gesucht|gefunden))',
+]
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  # English notes to self between tools (they would be read aloud)
+  "\\b(the|let me|let's|i'll|unmute|is muted)\\b",
+]

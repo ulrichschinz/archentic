@@ -20,5 +20,5 @@ lets a person talk to **Agent Archy** instead of operating programs. Read these 
    requests in `docs/EMMA-TEST.md`; the result is written into the plan, even if it is bad.
 4. Every manual test can also run automatically: `archyctl check --all`.
 5. Every action of the agent passes the guardian in the core and is written to the action log.
-6. Build: `cargo test --workspace`; thinker: `cd services/thinker-claude && uv run --with pytest pytest -q tests`.
+6. Build: `cargo test --workspace`; thinker: `cd services/thinker-claude && uv run python -m unittest discover -s tests`.
    Install and start: `scripts/install.sh --start`.

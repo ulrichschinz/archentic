@@ -7,7 +7,10 @@ the Jabra monitor open the whole time, so the graph was already running._
 
 Binary: `trial-audio` (package `archentic-audio`, `crates/audio/src/bin/trial-audio.rs`).
 Library modules for step 4: `pw` (PipeWire session with capture and/or playback stream),
-`signal` (click, detection, WAV), `http` (TTS streaming, STT upload), `cpal_io` (comparison only).
+`signal` (click, detection, WAV), `http` (TTS streaming, STT upload). The cpal comparison
+(`cpal_io`, subcommand `trial-audio cpal`) was removed in step 4 together with the `cpal`
+dependency; its numbers stay below. The step-4 service `archentic-audio` builds on `pw` in its
+own module `engine`.
 
 ```sh
 cargo build -p archentic-audio --release
@@ -18,7 +21,6 @@ trial-audio --latency 256/48000 latency --runs 10       # same with node.latency
 trial-audio loopback --source monitor|mic|both [--target <node>] [--amp 0.1]
 trial-audio tts [--prewarm] [--save out.wav]            # streamed TTS, play on first chunk
 trial-audio stt file.wav
-trial-audio cpal --runs 3                               # same start-up numbers through cpal
 ```
 
 ## Chosen crate: `pipewire` 0.10 (feature `v1_2_0`)

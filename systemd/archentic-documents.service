@@ -1,0 +1,21 @@
+# archentic documents: capability "documents" — letters and texts as Markdown in
+# ~/.local/share/archentic/documents/, an HTML page per document for the stage, PDF (headless
+# browser with its own empty profile) and printing with lp, as MCP tools on 127.0.0.1:8895/mcp;
+# the core offers them to the thinker as documents_<tool>.
+[Unit]
+Description=archentic documents (letters, texts, PDF, printing)
+Documentation=file://@REPO@/docs/plans/step6-contract.md
+PartOf=archentic.target
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/archentic-documents
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
+
+[Install]
+WantedBy=archentic.target

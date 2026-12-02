@@ -3,4 +3,4 @@
 /**
  * How a request reached the core.
  */
-export type Source = "text" | "voice" | "check";
+export type Source = "text" | "voice" | "check" | "background";

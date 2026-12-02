@@ -1,0 +1,21 @@
+# Module manifest (format see docs/MODULES.md). Installed to ~/.config/archentic/modules.d/.
+manifest = 0
+name = "shell"
+kind = "surface"
+description = "Strip at the bottom of the focused screen: listening, understood text, answer, errors, yes/no questions, what was done"
+version = "0.1.0"
+unit = "archentic-shell.service"
+languages = ["de"]
+
+[[interface]]
+type = "events"
+side = "client"
+role = "surface"
+endpoint = "ws://127.0.0.1:8890/events"
+protocol = 0
+
+[paths]
+config = "~/.config/archentic/shell.toml"
+
+[check]
+command = "systemctl --user is-active archentic-shell.service"

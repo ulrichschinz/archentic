@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Agent Archy – Bühne</title>
+  <link rel="stylesheet" href="stage.css">
+  <script type="module" src="stage.js"></script>
+</head>
+<body>
+  <!-- The stage: what Agent Archy shows large in the middle of the screen (step 6).
+       Served by archentic-core at /stage/; talks to ws://<same host>/events. -->
+  <main id="stage" aria-live="polite" aria-label="Was Agent Archy zeigt">
+    <div id="cards"></div>
+    <button id="close" class="close" type="button" hidden aria-label="Schließen">
+      <span aria-hidden="true">✕</span> Schließen
+    </button>
+  </main>
+  <p id="note" class="note" hidden></p>
+</body>
+</html>

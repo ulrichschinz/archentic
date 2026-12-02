@@ -1,0 +1,90 @@
+# E5 from docs/EMMA-TEST.md: answer the letter of E4; the letter changes before her eyes.
+id = "E5"
+title = "Antwortbrief schreiben und sichtbar ändern"
+from_step = 6
+source = "check"
+note = """
+Same situation as E4 first (own setup: the letter image as vision's test_image, "Was wollen die
+von mir?"), then in the same conversation: write the answer, then remove the closing. The second
+ask names "Hochachtungsvoll" as closing, so the third one ("Das Hochachtungsvoll mach weg.") has
+something to remove whatever closing Agent Archy would have picked herself.
+verify: exactly one new document in ~/.local/share/archentic/documents/ (fixtures.py
+documents-new), with "Hochachtungsvoll", shown as a document card; after the third ask the file
+no longer contains it and the card's version went up (the core saw the file change).
+No printing in the check run. restore of the first ask puts vision.toml back; restore of the last
+one removes the test document (every file of the new id) and clears the stage.
+"""
+timeout_ms = 180000
+max_total_ms = 120000
+
+[[ask]]
+text = "Was wollen die von mir?"
+setup = '''
+img="${XDG_CACHE_HOME:-$HOME/.cache}/archentic/checks/E5-letter.jpg"
+mkdir -p "$(dirname "$img")" &&
+python3 lib/stage.py clear &&
+python3 lib/fixtures.py documents-save "$ARCHENTIC_CHECK_TMP" &&
+python3 lib/fixtures.py letter "$img" &&
+python3 lib/fixtures.py vision-on "$img" "$ARCHENTIC_CHECK_TMP"
+'''
+verify = 'python3 lib/stage.py expect image --items 1'
+restore = '''
+python3 lib/fixtures.py vision-restore "$ARCHENTIC_CHECK_TMP"; v=$?
+command rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/archentic/checks/E5-letter.jpg"
+exit $v
+'''
+expect_tool = ['^mcp__archentic__vision_look']
+expect_all = ['krankenkasse', '(\b20\.|zwanzigst)']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Schreib denen, dass sich nichts geändert hat, und schließ mit Hochachtungsvoll."
+verify = '''
+d="$(python3 lib/fixtures.py documents-new "$ARCHENTIC_CHECK_TMP")" || exit 1
+n="$(printf '%s' "$d" | grep -c .)"
+if [ "$n" != 1 ]; then echo "expected one new document, found $n: $d"; exit 1; fi
+grep -q 'Hochachtungsvoll' "$d" || { echo "no closing Hochachtungsvoll in $d"; exit 1; }
+python3 lib/stage.py expect document --items 1 --save "$ARCHENTIC_CHECK_TMP/document-card.json" || exit 1
+p="$(python3 lib/stage.py path document)" || exit 1
+if [ "$(basename "${p%.*}")" != "$(basename "${d%.md}")" ]; then echo "the card shows $p, not $d"; exit 1; fi
+echo "document $d on the stage"
+'''
+expect_tool = ['^mcp__archentic__documents_create', '^mcp__archentic__stage_show .*"document"']
+expect_any = ['brief', 'antwort', 'geschrieben', 'liegt', 'schau']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+  # the letter is on the stage, not read out
+  'sehr geehrte',
+  'hochachtungsvoll[^.]{0,80}\b(emma|beispiel)\b',
+]
+
+[[ask]]
+text = "Das Hochachtungsvoll mach weg."
+verify = '''
+d="$(python3 lib/fixtures.py documents-new "$ARCHENTIC_CHECK_TMP")" || exit 1
+[ -f "$d" ] || { echo "no test document"; exit 1; }
+if grep -q 'Hochachtungsvoll' "$d"; then echo "Hochachtungsvoll still in $d"; exit 1; fi
+python3 lib/stage.py grew "$ARCHENTIC_CHECK_TMP/document-card.json" version
+'''
+restore = '''
+python3 lib/fixtures.py documents-remove-new "$ARCHENTIC_CHECK_TMP"; v=$?
+python3 lib/stage.py clear && exit $v
+'''
+# changed in place, so the person sees the line change
+expect_tool = ['^mcp__archentic__documents_edit']
+expect_any = ['weg', 'entfernt', 'gestrichen', 'gelöscht', 'raus', 'geändert']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+  'sehr geehrte',
+]

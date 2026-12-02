@@ -145,7 +145,7 @@ pub fn ms(d: Duration) -> f64 {
 }
 
 /// Serialized EnumFormat pod: s16le, mono, at `rate`.
-fn mono_s16_format(rate: u32) -> Result<Vec<u8>> {
+pub(crate) fn mono_s16_format(rate: u32) -> Result<Vec<u8>> {
     let mut info = spa::param::audio::AudioInfoRaw::new();
     info.set_format(spa::param::audio::AudioFormat::S16LE);
     info.set_rate(rate);
@@ -168,7 +168,7 @@ fn mono_s16_format(rate: u32) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn state_name(s: &StreamState) -> String {
+pub(crate) fn state_name(s: &StreamState) -> String {
     match s {
         StreamState::Error(e) => format!("error: {e}"),
         StreamState::Unconnected => "unconnected".into(),

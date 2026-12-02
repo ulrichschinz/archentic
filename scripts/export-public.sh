@@ -20,7 +20,8 @@ INCLUDE=(
     web checks config systemd
     scripts/install.sh scripts/uninstall.sh scripts/export-public.sh
     docs/VISION.md docs/PLAN.md docs/PLAN.en.md docs/EMMA-TEST.md docs/MODULES.md
-    docs/plans/step3-contract.md
+    docs/plans/step3-contract.md docs/plans/step4-contract.md docs/plans/step5-contract.md
+    docs/plans/step6-contract.md docs/plans/step7-contract.md
 )
 
 # Private names and the strings that must never appear in the public repo come from a file that

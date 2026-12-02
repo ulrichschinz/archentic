@@ -58,7 +58,11 @@ impl Envelope {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        Self { v: PROTOCOL_VERSION, ts_ms, event }
+        Self {
+            v: PROTOCOL_VERSION,
+            ts_ms,
+            event,
+        }
     }
 
     pub fn to_json(&self) -> String {
@@ -89,6 +93,47 @@ pub enum Source {
     Voice,
     /// An automatic test request (`archyctl check`).
     Check,
+    /// No person is waiting: a request worked on in the background, or the nightly dream (step 7).
+    Background,
+}
+
+/// Which line of work a `think` belongs to (step 7). Each lane has its own Claude session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Lane {
+    /// The conversation with the person.
+    #[default]
+    Main,
+    /// A request Archy works on by herself (one session per request).
+    Background,
+    /// The nightly look back over the day (a fresh session every time).
+    Dream,
+}
+
+/// How soon a notice should reach the person (step 7, principle 7 "Takt").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticePriority {
+    /// As soon as no recording runs (after the current sentence if Archy speaks).
+    Urgent,
+    /// When it is quiet: no recording, no speech, no turn, 5 s of calm.
+    #[default]
+    Normal,
+    /// Collected and told along with the next notice or at the end of the next turn.
+    Low,
+}
+
+/// The active persona as the thinker needs it (step 7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS, Default)]
+pub struct PersonaInfo {
+    /// File name of the persona, e.g. `archy`.
+    pub id: String,
+    /// What she or he is called, e.g. `Agent Archy`.
+    pub name: String,
+    /// How the name is written for the voice, e.g. `Eydschent Artschi`.
+    pub spoken_name: String,
+    /// The persona part of the system prompt (tone, address, verbosity) in German.
+    pub prompt: String,
 }
 
 /// Context the core hands to the thinker with every turn.
@@ -100,6 +145,83 @@ pub struct ThinkContext {
     pub timezone: String,
     /// How the person asked (typed, spoken, test).
     pub source: Source,
+    /// What is on the stage right now, in short German words (step 6), e.g. `Auf dem Bildschirm:
+    /// Auswahl „Züge nach München“ (c1): 1. ICE 512 … 2. … (gewählt: 2)`. Missing when the stage
+    /// is empty. Lets the thinker understand „den zweiten“ or „das da“.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// What Archy knows about the person and her confirmed lessons (step 7), as Markdown, at most
+    /// 8000 characters. Always sent; the thinker puts it into a turn only when `memory_rev`
+    /// changed since the last turn of that session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub memory_rev: u64,
+    /// The active persona (step 7); same rule as `memory`, with `persona_rev`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<PersonaInfo>,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub persona_rev: u64,
+}
+
+/// What a stage card shows (step 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CardKind {
+    /// `text` (Markdown, short, large type), optional `title`.
+    Text,
+    /// One picture: `items[0].path`, optional `items[0].label`.
+    Image,
+    /// Several pictures to page through: `items[]` (`path`, `label?`), current one is `page`.
+    Gallery,
+    /// A document that changes before the person's eyes: `items[0].path` (an HTML file).
+    Document,
+    /// 2 to 6 numbered choices: `items[]` (`label`, `detail?`, `path?` for a picture), `chosen`.
+    Choice,
+}
+
+/// One thing in a card: a picture, a document or a choice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS, Default)]
+pub struct CardItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Absolute path of a file on this machine (picture or document).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Set by the core: where the surfaces fetch the file (`/stage/file/<token>`, relative to the
+    /// core's HTTP address). Pictures take `?w=<px>` for a smaller JPEG.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// One card on the stage (the things shown large in the middle of the screen).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct Card {
+    /// Assigned by the core (`stage_show`).
+    pub card_id: String,
+    pub kind: CardKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub items: Vec<CardItem>,
+    /// Gallery: index of the picture shown large (0-based).
+    #[serde(default)]
+    pub page: u32,
+    /// Choice: index of the chosen item (0-based), once chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<u32>,
+    /// Counts up whenever the card's content changes (e.g. its document file was written again).
+    #[serde(default)]
+    pub version: u32,
+    /// The turn that put the card on the stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 /// Timings of one turn in milliseconds, measured by the core from receiving `ask`.
@@ -114,6 +236,69 @@ pub struct Timings {
     /// `ask` received → `think_done`.
     #[ts(type = "number")]
     pub total_ms: u64,
+}
+
+/// Push-to-talk key action (`archyctl talk start|stop`, bound to the talk key in Hyprland).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TalkAction {
+    /// Key pressed: stop speaking, cancel a running voice turn, start recording.
+    Start,
+    /// Key released: stop recording, transcribe, ask.
+    Stop,
+}
+
+/// What the `audio` service is doing (shown by the shell).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioPhase {
+    Idle,
+    Listening,
+    Transcribing,
+    Speaking,
+}
+
+/// Extra data of a spoken request, set by `audio` on `ask`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct VoiceInfo {
+    /// Wall clock (ms since epoch) when the talk key was released, or when an injected file
+    /// (`listen_file`) started to be processed.
+    #[ts(type = "number")]
+    pub released_ts_ms: u64,
+    /// Length of the recording in ms.
+    #[ts(type = "number")]
+    pub audio_ms: u64,
+    /// Time the STT service took in ms.
+    #[ts(type = "number")]
+    pub stt_ms: u64,
+    /// Play the answer aloud. False for automatic tests that only measure (TTS still runs).
+    #[serde(default = "default_true")]
+    pub play: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Timings of a spoken turn in ms, all measured from releasing the talk key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS, Default)]
+pub struct VoiceTimings {
+    /// Duration of the STT request alone (as reported by `audio`).
+    #[ts(type = "number")]
+    pub stt_ms: u64,
+    /// Release → the core received the recognised text (`ask`).
+    #[ts(type = "number")]
+    pub to_text_ms: u64,
+    /// Release → first text delta of the answer from the thinker.
+    #[ts(type = "number | null")]
+    pub to_first_text_ms: Option<u64>,
+    /// Release → first sound of the answer handed to the speaker (or, with `play: false`, the
+    /// first TTS audio chunk received).
+    #[ts(type = "number | null")]
+    pub to_first_sound_ms: Option<u64>,
+    /// TTS latency of the first sentence: `speak` received → first audio chunk.
+    #[ts(type = "number | null")]
+    pub tts_first_chunk_ms: Option<u64>,
 }
 
 /// Token usage reported by the thinker.
@@ -146,6 +331,22 @@ pub struct ActionEntry {
     pub decision: String,
     /// Why the guardian decided this way.
     pub reason: String,
+    /// Risk class the guardian assigned (`read`, `change`, `final`, `outside`, `never`), see
+    /// `docs/MODULES.md`. Missing in entries written before step 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    /// Snapshots taken before this action, e.g. `["root#41", "home#7"]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshots: Vec<String>,
+}
+
+/// A `confirm_request` that has not been resolved yet (listed in `status`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct OpenConfirm {
+    pub confirm_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    pub question: String,
 }
 
 /// All events. Serialised with an internal tag `type` in snake_case.
@@ -170,6 +371,24 @@ pub enum Event {
         source: Source,
         /// Opaque reference chosen by the client, echoed in `understood` so the asking client
         /// can recognise its own turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_ref: Option<String>,
+        /// Set by `audio` for spoken requests (source `voice`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice: Option<VoiceInfo>,
+    },
+    /// The talk key was pressed or released. The core answers with `listen` to all surfaces;
+    /// on `start` it also cancels a running turn (barge-in).
+    Talk { action: TalkAction },
+    /// Treat this WAV file like a recording from the microphone (`archyctl check --audio`).
+    /// The core passes it on unchanged to all surfaces; `audio` handles it.
+    ListenFile {
+        /// Absolute path of a WAV file readable by the `audio` service.
+        path: String,
+        /// Play the answer aloud.
+        #[serde(default)]
+        play: bool,
+        /// Passed through by `audio` into `ask.client_ref` and `audio_state.client_ref`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_ref: Option<String>,
     },
@@ -236,16 +455,134 @@ pub enum Event {
         running_turn: Option<String>,
         #[ts(type = "number")]
         uptime_s: u64,
+        /// Confirmations waiting for an answer (step 5), so `archyctl confirm yes|no` without an
+        /// id can answer the only open one. Missing from cores before step 5.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        open_confirms: Vec<OpenConfirm>,
     },
     /// An entry was written to the action log (broadcast so `archyctl watch` sees it).
     ActionLogged { entry: ActionEntry },
+    /// Start (`active: true`) or stop recording. Sent after `talk`.
+    Listen { active: bool },
+    /// One sentence of the answer of a spoken turn, ready for TTS. `seq` counts from 0 per turn.
+    Speak {
+        turn_id: String,
+        seq: u32,
+        text: String,
+        /// Play it aloud (copied from `ask.voice.play`).
+        play: bool,
+    },
+    /// Voice timings of a spoken turn, sent once the first sound (or the end of the turn) is
+    /// known. Also written to `~/.local/share/archentic/timings.jsonl`.
+    Timed {
+        turn_id: String,
+        timings: VoiceTimings,
+    },
+
+    // ---- audio → core (broadcast on to surfaces) ----
+    /// State of the `audio` service. `detail` in plain German for the shell, e.g.
+    /// "Nichts verstanden".
+    AudioState {
+        phase: AudioPhase,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        /// The `client_ref` of the `listen_file` this belongs to, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_ref: Option<String>,
+    },
+    /// `audio` started to make sentence `seq` of a turn audible.
+    Sounding {
+        turn_id: String,
+        seq: u32,
+        /// Wall clock (ms since epoch) when the first audio of this sentence went to the speaker
+        /// (or arrived from TTS when `play` is false).
+        #[ts(type = "number")]
+        sound_ts_ms: u64,
+        /// `speak` received → first TTS audio chunk, in ms.
+        #[ts(type = "number")]
+        tts_ms: u64,
+    },
+
+    // ---- confirmation (step 5): core → surfaces, surface → core ----
+    /// The guardian needs a yes or no from the person before an action may run (it leaves the
+    /// machine, or it is in the grey zone of the never list). Surfaces show it with buttons; for
+    /// a spoken turn the core also speaks `question` (as `speak`) and takes the next spoken
+    /// request as the answer.
+    ConfirmRequest {
+        confirm_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+        /// Plain German question, e.g. „Darf ich die Mail an Lena senden?“
+        question: String,
+        /// What exactly would run (command, tool input), for "show me the details".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        /// After this many seconds without an answer the core decides no.
+        timeout_s: u32,
+    },
+    /// The person answered a `confirm_request` (click in the shell, `archyctl confirm`).
+    ConfirmAnswer { confirm_id: String, allow: bool },
+    /// A confirmation is settled (answer, spoken answer, timeout or cancelled turn).
+    ConfirmResolved {
+        confirm_id: String,
+        allow: bool,
+        /// `click`, `voice`, `cli`, `timeout`, `cancelled`.
+        via: String,
+    },
+
+    // ---- stage (step 6): core → surfaces, surface → core ----
+    /// The whole stage after every change, and right after `welcome` to every new surface. An
+    /// empty list means nothing to show (the stage surface disappears).
+    Stage {
+        cards: Vec<Card>,
+        /// Counts up with every change.
+        #[ts(type = "number")]
+        seq: u64,
+    },
+    /// The person picked a choice (click or `archyctl stage choose`). `index` is 0-based. The
+    /// core sets `chosen` and starts a turn „Ich nehme Nummer <index+1>: <label>“.
+    StageChoose { card_id: String, index: u32 },
+    /// The person paged a gallery. No turn.
+    StageNav { card_id: String, page: u32 },
+    /// The person closed the stage („Schließen“). The core empties it.
+    StageDismiss {},
+
+    // ---- notices (step 7): core → surfaces ----
+    /// Archy speaks up by herself (a reminder, a request is done, a question from the
+    /// background). Sent when the core delivers it, which follows the rules of tact; the core
+    /// also sends the text as `speak`.
+    Notice {
+        notice_id: String,
+        text: String,
+        priority: NoticePriority,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
 
     // ---- core → thinker ----
+    /// The set of tools behind the core's MCP endpoint changed (a module came or went). The
+    /// thinker should refresh its tool list (reconnect the `archentic` MCP server).
+    ToolsChanged {
+        /// Names of the modules whose tools are now offered.
+        modules: Vec<String>,
+    },
     /// Think about this request and answer.
     Think {
         turn_id: String,
         text: String,
         context: ThinkContext,
+        /// Which session works on it (step 7). Missing = `main`.
+        #[serde(default)]
+        lane: Lane,
+        /// The request a `background` turn works on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        /// Upper limit of the cost of this turn in USD (`background`, `dream`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget_usd: Option<f64>,
+        /// Claude session to resume for this turn (a `background` request continued later).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_session: Option<String>,
     },
     /// Stop working on this turn.
     Interrupt { turn_id: String },
@@ -303,6 +640,7 @@ mod tests {
             text: "Wie spät ist es in New York?".into(),
             source: Source::Text,
             client_ref: None,
+            voice: None,
         });
         let s = e.to_json();
         assert!(s.contains(r#""type":"ask""#));
@@ -313,12 +651,112 @@ mod tests {
     #[test]
     fn parse_minimal_ask() {
         let e = Envelope::from_json(r#"{"v":0,"ts_ms":1,"type":"ask","text":"hi"}"#).unwrap();
-        assert!(matches!(e.event, Event::Ask { source: Source::Text, .. }));
+        assert!(matches!(
+            e.event,
+            Event::Ask {
+                source: Source::Text,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_voice_ask_defaults_play() {
+        let e = Envelope::from_json(
+            r#"{"v":0,"ts_ms":1,"type":"ask","text":"hi","source":"voice",
+                "voice":{"released_ts_ms":5,"audio_ms":900,"stt_ms":210}}"#,
+        )
+        .unwrap();
+        match e.event {
+            Event::Ask {
+                voice: Some(v),
+                source: Source::Voice,
+                ..
+            } => assert!(v.play),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn talk_roundtrip() {
+        let e = Envelope::new(Event::Talk {
+            action: TalkAction::Start,
+        });
+        let s = e.to_json();
+        assert!(s.contains(r#""type":"talk","action":"start""#), "{s}");
+        assert_eq!(Envelope::from_json(&s).unwrap(), e);
+    }
+
+    #[test]
+    fn stage_roundtrip_and_defaults() {
+        let e = Envelope::new(Event::Stage {
+            cards: vec![Card {
+                card_id: "c1".into(),
+                kind: CardKind::Choice,
+                title: Some("Züge".into()),
+                text: None,
+                items: vec![CardItem {
+                    label: Some("ICE 512".into()),
+                    ..Default::default()
+                }],
+                page: 0,
+                chosen: Some(0),
+                version: 0,
+                turn_id: None,
+            }],
+            seq: 3,
+        });
+        let s = e.to_json();
+        assert!(s.contains(r#""type":"stage""#), "{s}");
+        assert!(s.contains(r#""kind":"choice""#), "{s}");
+        assert_eq!(Envelope::from_json(&s).unwrap(), e);
+        let minimal = Envelope::from_json(
+            r#"{"v":0,"ts_ms":1,"type":"stage","seq":1,
+                "cards":[{"card_id":"c","kind":"text","text":"Hallo"}]}"#,
+        )
+        .unwrap();
+        match minimal.event {
+            Event::Stage { cards, .. } => {
+                assert_eq!(cards[0].page, 0);
+                assert_eq!(cards[0].version, 0);
+                assert!(cards[0].items.is_empty());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let d = Envelope::from_json(r#"{"v":0,"ts_ms":1,"type":"stage_dismiss"}"#).unwrap();
+        assert_eq!(d.event, Event::StageDismiss {});
+        let c = Envelope::from_json(
+            r#"{"v":0,"ts_ms":1,"type":"stage_choose","card_id":"c1","index":1}"#,
+        )
+        .unwrap();
+        assert!(matches!(c.event, Event::StageChoose { index: 1, .. }));
+    }
+
+    #[test]
+    fn think_context_without_stage_parses() {
+        let c: ThinkContext =
+            serde_json::from_str(r#"{"now":"x","timezone":"Europe/Berlin","source":"text"}"#)
+                .unwrap();
+        assert!(c.stage.is_none());
+        assert!(!serde_json::to_string(&c).unwrap().contains("stage"));
     }
 
     #[test]
     fn parse_status_request() {
         let e = Envelope::from_json(r#"{"v":0,"ts_ms":1,"type":"status_request"}"#).unwrap();
         assert_eq!(e.event, Event::StatusRequest {});
+    }
+
+    #[test]
+    fn status_without_open_confirms_parses() {
+        let e = Envelope::from_json(
+            r#"{"v":0,"ts_ms":1,"type":"status","core_version":"0","conversation_id":"c",
+                "thinker_connected":false,"clients":[],"turns":0,"uptime_s":1}"#,
+        )
+        .unwrap();
+        match e.event {
+            Event::Status { open_confirms, .. } => assert!(open_confirms.is_empty()),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

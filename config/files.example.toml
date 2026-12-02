@@ -1,0 +1,10 @@
+# Settings of archentic-files. Copy to ~/.config/archentic/files.toml and change what you need;
+# every field is optional (the values below are the defaults). The file is read again on every
+# search. Hidden folders (.name), folders named "secrets" and the secret_dirs of guardian.toml
+# are never searched, whatever is listed here; symbolic links are not followed.
+
+# Folders to search (those that exist). Replaces the defaults; ~ is the home folder.
+roots = ["~/Bilder", "~/Dokumente", "~/Downloads", "~/Schreibtisch", "~/Pictures", "~/Documents"]
+
+# Folders inside those never to search.
+exclude = []

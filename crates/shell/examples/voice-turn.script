@@ -1,0 +1,27 @@
+# A spoken turn as the shell sees it (wait in ms before each event, then the event).
+1500 {"type":"listen","active":true}
+100  {"type":"audio_state","phase":"listening"}
+2500 {"type":"listen","active":false}
+20   {"type":"audio_state","phase":"transcribing"}
+400  {"type":"understood","turn_id":"t1","text":"Wie wird das Wetter morgen in Berlin?","source":"voice"}
+# A typed turn from archyctl in between: must not show up.
+10   {"type":"understood","turn_id":"x1","text":"getippte Frage","source":"text"}
+10   {"type":"say","turn_id":"x1","text":"DARF NICHT ERSCHEINEN"}
+300  {"type":"working","turn_id":"t1","what":"Sucht im Netz …"}
+1200 {"type":"say","turn_id":"t1","text":"Morgen wird es in Berlin "}
+100  {"type":"audio_state","phase":"speaking"}
+300  {"type":"say","turn_id":"t1","text":"trocken und kühl, um die vier Grad. "}
+700  {"type":"say","turn_id":"t1","text":"Am Vormittag ist es noch neblig, ab Mittag kommt die Sonne durch und der Wind bleibt schwach. "}
+700  {"type":"say","turn_id":"t1","text":"Am Abend zieht von Westen her eine Wolkendecke auf, in der Nacht kann es leicht regnen, die Temperaturen bleiben aber über dem Gefrierpunkt. "}
+700  {"type":"say","turn_id":"t1","text":"Nimm am besten eine warme Jacke mit."}
+200  {"type":"done","turn_id":"t1","text":"","timings":{"to_thinker_ms":1,"first_text_ms":900,"total_ms":3000}}
+2500 {"type":"audio_state","phase":"idle"}
+# Strip hides 6 s later. Then: nothing understood.
+8000 {"type":"listen","active":true}
+800  {"type":"listen","active":false}
+20   {"type":"audio_state","phase":"transcribing"}
+300  {"type":"audio_state","phase":"idle","detail":"Nichts verstanden"}
+# Then: audio service missing.
+8000 {"type":"listen","active":true}
+5    {"type":"error","message":"Ich kann gerade nicht hören: der Ton-Dienst läuft nicht."}
+500  {"type":"listen","active":false}

@@ -1,6 +1,6 @@
 # Umsetzungsplan: archentic
 
-_Erstellt: 2026-12-01 · zweite Fassung vom selben Tag (größerer Anspruch, Module und Dienste von Anfang an, Fundament in Rust) · Status: **Schritte 1 bis 3 erledigt, weiter mit Schritt 4. Alle Grundentscheidungen sind bestätigt; offen ist nur der Rechner für das Backup (Schritt 5)**_
+_Erstellt: 2026-12-01 · zweite Fassung vom selben Tag (größerer Anspruch, Module und Dienste von Anfang an, Fundament in Rust) · Status: **Schritte 1 bis 4 erledigt (Etappe 1 fertig); Schritt 5 gebaut ohne Backup, Test durch Uli steht aus. Alle Grundentscheidungen sind bestätigt; offen ist nur der Rechner für das Backup (Schritt 5)**_
 _Fortschritt: Checkboxen abhaken, Datum und Testergebnis unter dem Schritt eintragen._
 
 ## Ziel
@@ -22,7 +22,7 @@ gemessen wird an den Anliegen in `EMMA-TEST.md`.
 
 | Baustein | Zustand |
 |---|---|
-| Ohren | Dienst `stt` (whisper.cpp, `127.0.0.1:8881`, Schritt 2); voxtype tippt Diktat ins aktive Fenster (Menü-Taste). Modell in `~/.local/share/voxtype/models/ggml-large-v3-turbo.bin`. Zeigt seinen Zustand mit einer eigenen GTK4-Einblendung (`voxtype-osd-gtk4`) |
+| Ohren | Dienst `stt` (whisper.cpp, `127.0.0.1:8881`, Schritt 2); voxtype tippt Diktat ins aktive Fenster (seit Schritt 4 Scroll Lock). Modell in `~/.local/share/voxtype/models/ggml-large-v3-turbo.bin`. Zeigt seinen Zustand mit einer eigenen GTK4-Einblendung (`voxtype-osd-gtk4`) |
 | Stimme | TTS-Server (Qwen3-TTS, Python) auf `127.0.0.1:8880`, im Tailnet unter `https://<machine>.<tailnet>.ts.net`; erster Ton nach etwa 0,4 s. Anleitung: `../services/tts/CLIENT.md` |
 | Denken | Dienst `archentic-thinker-claude`: Claude Code über das Claude Agent SDK, Sitzung bleibt offen (Schritt 3) |
 | Kern | Dienst `archentic-core` (Rust) auf `127.0.0.1:8890` und `$XDG_RUNTIME_DIR/archentic/core.sock`; `archyctl` als Kommandozeile (Schritt 3) |
@@ -314,7 +314,7 @@ Jeder Schritt endet mit etwas, das sich ausprobieren lässt. Reihenfolge einhalt
 **Fertig, wenn:** die Annahmen entschieden sind und ein Python-Skript eine Frage an Claude schickt
 und die Antwort Wort für Wort zurückbekommt.
 
-### Schritt 2 — Ohren als Dienst ✔ (2026-12-01, Diktat-Test durch Uli steht aus)
+### Schritt 2 — Ohren als Dienst ✔ (2026-12-01)
 - [x] `whisper-cpp` installieren; prüfen, ob dessen `whisper-server` die GPU nutzt (sonst
       GPU-Variante aus dem AUR), mit dem vorhandenen Modell starten
 - [x] User-Dienst `stt` auf `127.0.0.1:8881`, Schnittstelle `POST /v1/audio/transcriptions`
@@ -338,9 +338,11 @@ Spracherkennung auch von anderen Rechnern zu nutzen.
 - Grafikspeicher: Solange voxtype sein eigenes Whisper hielt, stürzte `whisper-server` beim Laden ab
   (wie befürchtet). voxtype läuft jetzt über den Dienst (`whisper.mode = "remote"`), das Modell ist
   nur einmal geladen: **6,27 GB vorher, 6,06 GB nachher** (mit Desktop, Browser, OBS und TTS)
-- `voxtype transcribe` geht über den Dienst (0,21 s). Diktat mit der Menü-Taste: von Uli zu prüfen
+- `voxtype transcribe` geht über den Dienst (0,21 s). Diktat mit der Menü-Taste:
+  klappt (Uli, nach dem Neustart). Erst ging nichts, weil das Jabra-Headset als Standard-Mikrofon
+  eingestellt war und voxtype nur Stille aufnahm; jetzt ist das Auna CM900 Standard
 
-### Schritt 3 — Gerüst und vier Proben ✔ (2026-12-01, Neustart des Rechners steht aus)
+### Schritt 3 — Gerüst und vier Proben ✔ (2026-12-01)
 - [x] Rust-Werkzeugkette (`rustup`) installieren, Cargo-Workspace nach Entscheidung 6 anlegen,
       `kern/frage.py` nach `services/thinker-claude/` umziehen
 - [x] `protocol` v0: Ereignisse als Rust-Typen mit Versionsnummer, daraus JSON-Schema und
@@ -379,7 +381,8 @@ entschieden haben, ob Entscheidung 7 so bleibt. Ergebnisse hier eintragen.
   ermittelt Agent Archy den Ort selbst und fragt nicht zurück (5 bis 8 s wegen Websuche)
 - `archentic.target` zieht `stt`, `tts`, `archentic-core`, `archentic-thinker-claude` mit und
   startet mit der Sitzung (Linger an). Kern neu gestartet oder abgeschossen: nach 2 bis 4 s läuft
-  alles wieder. Ein echter Neustart des Rechners steht noch aus
+  alles wieder. Nach einem echten Neustart des Rechners lief alles von selbst: `archyctl status`
+  zeigt den Denker verbunden, die New-York-Frage stimmt (erstes Wort nach 1,6 bis 2,1 s)
 - **Probe a** (Einblendung über allen Fenstern): klappt ohne Umwege, erster Frame nach 0,16 s,
   nimmt keinen Fokus. **Probe b** (WebKitGTK-Karte in der Einblendung): klappt auf der
   RTX 4060 ohne Umgehungen, Karte nach 0,4 s, durchsichtige Ecken, Klick kommt in Rust an. Rund
@@ -406,45 +409,84 @@ entschieden haben, ob Entscheidung 7 so bleibt. Ergebnisse hier eintragen.
   was Claude Code ohne Frage selbst meldet, kann Agent Archy noch nicht sagen; das 2-s-Ziel gilt
   ab Schritt 4 auf dem ganzen Weg von der Taste bis zum Ton
 
-### Schritt 4 — Sprechen und Antwort hören (erster Prototyp)
-- [ ] Dienst `audio`: Aufnahme, solange die Menü-Taste gehalten wird (Hyprland-Binding ruft
+### Schritt 4 — Sprechen und Antwort hören (erster Prototyp) ✔ (2026-12-01)
+- [x] Dienst `audio`: Mikrofon ist das Auna CM900 (Uli, 2026-12-01), Ausgabe wie eingestellt (Jabra-Headset). Aufnahme, solange die Menü-Taste gehalten wird (Hyprland-Binding ruft
       `archyctl talk start` und `stop`), Ton an `stt`, Text als Ereignis an den Kern. Vorher das
       voxtype-Diktat auf eine andere Taste legen
-- [ ] Der Kern schickt die Antwort Satz für Satz an `tts`; `audio` spielt ab, sobald der erste Satz da ist
-- [ ] Ins Wort fallen: Sprech-Taste drücken stoppt die Sprachausgabe sofort
-- [ ] `shell` v0: schmaler Streifen am unteren Rand, zeigt „ich höre“, den verstandenen Text, die
+- [x] Der Kern schickt die Antwort Satz für Satz an `tts`; `audio` spielt ab, sobald der erste Satz da ist
+- [x] Ins Wort fallen: Sprech-Taste drücken stoppt die Sprachausgabe sofort
+- [x] `shell` v0: schmaler Streifen am unteren Rand, zeigt „ich höre“, den verstandenen Text, die
       Antwort. Läuft die `shell` nicht, funktioniert das Gespräch trotzdem
-- [ ] Datum und Uhrzeit bekommt der Denker vom Kern; fürs Wetter darf er im Netz nachschlagen
-- [ ] Agent Archy bekommt Ton und Stimme: Systemprompt nach `VISION.md` (fremde Intelligenz, knapp,
+- [x] Datum und Uhrzeit bekommt der Denker vom Kern; fürs Wetter darf er im Netz nachschlagen
+- [x] Agent Archy bekommt Ton und Stimme: Systemprompt nach `VISION.md` (fremde Intelligenz, knapp,
       gesprochene Sprache), weibliche Stimme im TTS-Dienst auswählen; prüfen, dass die Stimme den Namen englisch ausspricht
-- [ ] Zeiten messen (`archyctl timings`): Loslassen bis verstandener Text, bis erstes Wort der
+- [x] Zeiten messen (`archyctl timings`): Loslassen bis verstandener Text, bis erstes Wort der
       Antwort, bis erster Ton
-- [ ] Automatischer Test mit Ton: `archyctl check E1 --audio` schickt eine Sprachdatei auf demselben
+- [x] Automatischer Test mit Ton: `archyctl check E1 --audio` schickt eine Sprachdatei auf demselben
       Weg wie das Mikrofon; `archyctl check --all` spielt alle bisherigen Prüf-Anliegen durch und
       meldet, was klappt
 
 **Fertig, wenn:** Anliegen E1 klappt und das erste Wort der Antwort höchstens 2 s nach dem
 Loslassen kommt. Hier entscheidet sich, ob sich das Ganze nach Gespräch anfühlt.
 
+**Ergebnis 2026-12-01:**
+- **Test durch Uli** mit echter Menü-Taste und Mikrofon: alles hat gut geklappt. Stimme bleibt serena
+- Gebaut mit einem Workflow aus zehn Agenten nach dem Vertrag `docs/plans/step4-contract.md`: fünf
+  bauten parallel in eigenen Arbeitskopien (Kern, `audio`, `shell`, `archyctl`, Stimme/Tasten/Installation),
+  einer führte zusammen und installierte, drei prüften unabhängig (Ablauf, Betrieb, Vertrag), einer
+  behob die Befunde. 148 Rust-Tests und 25 Python-Tests grün, clippy ohne Warnungen
+- Tasten: Menü-Taste halten = Agent Archy hört zu, loslassen = sie antwortet, erneut drücken
+  unterbricht sie. Das voxtype-Diktat liegt jetzt auf **Scroll Lock**
+- Neue Dienste `archentic-audio` (PipeWire, Aufnahme vom Standard-Mikrofon Auna CM900, Wiedergabe
+  über die Standard-Ausgabe) und `archentic-shell` (Streifen unten auf dem Bildschirm mit dem Fokus,
+  nimmt keinen Fokus). Der Kern schneidet die Antwort in Sätze (eigene Regeln für Zahlen, Uhrzeiten,
+  Abkürzungen) und schickt sie einzeln an die Stimme; vor einem Werkzeug spricht er den angefangenen
+  Satz sofort
+- `archyctl check E1 --audio` (Sprachdateien mit männlicher Stimme, derselbe Weg wie das Mikrofon,
+  ohne Ton im Raum): drei Läufe, **6 von 6 bestanden**. Ab dem Loslassen:
+
+  | | Median | Maximum |
+  |---|---|---|
+  | verstandener Text | 0,42 s | 0,43 s |
+  | erstes Wort der Antwort | **1,14 s** | 1,27 s |
+  | erster Ton | **1,78 s** | 1,97 s |
+  | davon STT / TTS bis erster Ton | 0,42 / 0,44 s | 0,43 / 0,45 s |
+
+- Damit das klappt: Die Uhrzeit anderer Zeitzonen rechnet der Denker selbst aus der Kontextzeile
+  (vorher Werkzeugaufruf, erstes Wort nach 2,3 bis 3,3 s); vor einer Websuche sagt Agent Archy
+  „Ich schaue kurz nach.“ (Wetter: erster Ton nach 1,75 bis 1,97 s statt bis zu 7,6 s)
+- Nach einem Neustart des Denkers ist die erste Antwort einmal langsamer (2,1 bis 2,6 s, kalter
+  Zwischenspeicher)
+- Stimme: Hörproben von serena, vivian, ono_anna und sohee in `~/services/tts/samples/archy/`
+  (je mit „Archy“ und „Artschi“ geschrieben); Vorschlag **serena**, weil nur ihr Deutsch in allen
+  Varianten fehlerfrei zurückerkannt wurde. Der Name wird für die Stimme als „Artschi“ geschrieben.
+  Die Sprechanweisung (`instructions`) zeigt beim 0.6B-Modell keine messbare Wirkung
+- Ins Wort fallen: Der Kern bricht die Runde 17 ms nach dem Tastendruck ab; die Wiedergabe verstummt
+  nach 37 ms (vom audio-Bauer gemessen, leise)
+- Unterwegs behoben: Der TTS-Server hing nach einem abgebrochenen Stream bis zu 10 Minuten (ffmpeg
+  blieb übrig); jetzt beendet er ihn sofort, neue Anfrage nach 1,1 s
+- Offen: Prüf-Runden laufen
+  im selben Gespräch wie Uli (als `check` markiert); eine eigene, frische Sitzung für Prüfungen fehlt noch
+
 ## Etappe 2 — Handeln, zeigen, abgeben
 
-### Schritt 5 — Handeln mit freier Hand
-- [ ] Der Denker darf handeln: Claude Codes Werkzeuge für Befehle, Dateien und Netz, auch mit `sudo`
-- [ ] Die eine Stelle im Kern: Jede Erlaubnisfrage geht dorthin, wird entschieden und in ein
+### Schritt 5 — Handeln mit freier Hand ✔ gebaut ohne Backup (2026-12-01, Test durch Uli steht aus)
+- [x] Der Denker darf handeln: Claude Codes Werkzeuge für Befehle, Dateien und Netz, auch mit `sudo`
+- [x] Die eine Stelle im Kern: Jede Erlaubnisfrage geht dorthin, wird entschieden und in ein
       lesbares Protokoll geschrieben; „Zeig mir, was du gemacht hast“ liest daraus
-- [ ] Sicherheitsnetz, bevor es losgeht: Snapper-Konfiguration für `/home` anlegen (bisher gibt es
+- [x] Sicherheitsnetz, bevor es losgeht: Snapper-Konfiguration für `/home` anlegen (bisher gibt es
       nur `root`); vor jeder Änderung am System oder an Dateien ein Snapshot
 - [ ] Backup, das sich von `machine` aus nicht löschen lässt (append-only) auf einem zweiten
       Rechner. Snapshots allein reichen nicht: Sie liegen auf derselben Platte, und wer Root hat,
       kann sie löschen. Werkzeug: restic. Welcher Rechner, entscheidet Uli, wenn es so weit ist
-- [ ] Module, die Claude Code nicht mitbringt: `desktop` (Fenster und Arbeitsflächen über Hyprland,
+- [x] Module, die Claude Code nicht mitbringt: `desktop` (Fenster und Arbeitsflächen über Hyprland,
       `theme`, Schriftgröße) und die eigenen Einstellungen (Stimme, Sprechtempo). Module melden sich
       über ihre Beschreibungsdatei an und werden ohne Neustart des Kerns erkannt
-- [ ] Die `shell` zeigt in einfachen Worten, was gerade geschieht („Ich schaue nach, was den Ton
+- [x] Die `shell` zeigt in einfachen Worten, was gerade geschieht („Ich schaue nach, was den Ton
       blockiert“), und auf Wunsch die Befehle dahinter
-- [ ] Sofort bestätigen, im Hintergrund arbeiten: Dauert es länger als 2 s, sagt Agent Archy einen
+- [x] Sofort bestätigen, im Hintergrund arbeiten: Dauert es länger als 2 s, sagt Agent Archy einen
       kurzen Satz und meldet sich mit dem Ergebnis
-- [ ] Automatische Tests prüfen ab hier auch das Ergebnis am System (ist die Schrift größer, läuft
+- [x] Automatische Tests prüfen ab hier auch das Ergebnis am System (ist die Schrift größer, läuft
       der Dienst wieder), nicht nur die Antwort
 
 Was die Stelle im Kern anfangs entscheidet:
@@ -454,25 +496,95 @@ Was die Stelle im Kern anfangs entscheidet:
 | Lesen | Datei ansehen, Zustand abfragen | läuft sofort |
 | Ändern, auch am System und mit `sudo` | Einstellung, Paket installieren, Dienst neu starten | erst Snapshot, dann läuft es; steht im Protokoll |
 | Verlässt den Rechner | Nachricht senden, bestellen, bezahlen | fragt nach („Darf ich …?“, Ja oder Nein per Stimme oder Klick) |
-| Nie | Windows-Partitionen und `/dev/sda`, `secrets/` | wird abgelehnt |
+| Grauzone der Nie-Liste | Pfade mit `secrets` außerhalb des echten Geheimnis-Ordners (`kubectl get secrets`), ganze Platte (`lsblk /dev/nvme0n1`) | fragt nach statt abzulehnen (Uli, 2026-12-01: erst mehr erlauben, aber mit Rückfrage). Bis die Rückfrage gebaut ist, abgelehnt |
+| Nie | Windows-Partitionen und `/dev/sda`, der Geheimnis-Ordner aus `guardian.toml` | wird abgelehnt |
 
 **Fertig, wenn:** E2, E3 und U1 bis U3 klappen und eine absichtlich zerstörte Datei aus Snapshot
 und Backup zurückgeholt wurde.
 
-### Schritt 6 — Die Sache in der Mitte
-- [ ] Karten als kleines Web-Projekt (`web/`): Text, Bild, Dokument, Auswahl aus wenigen großen
+**Ergebnis 2026-12-01 (ohne Backup, Test durch Uli steht aus):**
+- Gebaut mit einem Workflow aus zehn Agenten nach `docs/plans/step5-contract.md` (fünf parallel:
+  Wächter, Module, `desktop`, Oberflächen, Denker und Prüf-Anliegen; Zusammenführung, drei Prüfer
+  für Sicherheit, Ablauf und Vertrag, Behebung). 263 Rust- und 40 Python-Tests grün
+- **Wächter:** ordnet jede Handlung ein (lesen, ändern, verlässt den Rechner, Grauzone, nie). Ein
+  eigener Zerleger für Shell-Befehle sieht durch `sudo`, `bash -c`, Pipes, `$(…)`, Umleitungen;
+  165 echte Befehle als Test. Fremde MCP-Server (z. B. claude.ai-Konnektoren) zählen als „verlässt
+  den Rechner“. Archy kann ihre eigene Rückfrage nicht selbst bestätigen
+- **Snapshots:** vor der ersten Änderung einer Runde je ein Snapshot von `root` und `home`,
+  61 / 148 / 222 ms (min / Median / max), in der Testphase 74 Paare ohne Fehler
+- **Rückfrage:** „Darf ich Daten an example.com senden?“ im Streifen mit Knöpfen Ja/Nein, gesprochen
+  (ja/nein, bei Unklarem „Bitte sag ja oder nein.“) oder `archyctl confirm`. Mehrere Rückfragen
+  einer Runde kommen nacheinander
+- **Module im laufenden Betrieb:** Der Kern liest `modules.d/`, bindet Fähigkeiten über seinen
+  eigenen MCP-Endpunkt ein und meldet neue Werkzeuge dem Denker. Erste Fähigkeit `desktop`:
+  Fenster, Arbeitsflächen, hintereinander legen, Theme, Schrift überall (GTK, ghostty, Brave, Streifen)
+- Neue eigene Werkzeuge: `snapshots`, `restore_from_snapshot`, `settings` (Stimme, Sprechtempo)
+- Gesprochene Runden: kommt nach 2,5 s noch nichts vom Denker, sagt Agent Archy „Einen Moment.“
+- **Prüf-Anliegen** sehen jetzt am System nach (Schrift größer, Ton wieder an, Theme gewechselt,
+  Paket installiert, Datei zurück) und stellen danach alles zurück. Als Text 13 von 13 bestanden,
+  gesprochen 10 von 13 (U3: die Spracherkennung hört „Coasey“ statt „cowsay“; R1#2: Muster zu
+  eng, behoben, gesprochen nicht wiederholt). E2, U1, R1 brauchen 3 bis 5 s bis zum ersten Wort,
+  der erste Ton kommt durch „Einen Moment.“ nach etwa 3,4 s
+- Der Drucker (E3): auf `machine` gibt es kein CUPS; Agent Archy sagt das ehrlich
+- **Offen:** Backup (Rechner noch offen); Test durch Uli mit echter Stimme und Klick; drei
+  Entscheidungen (Anzahl der Snapshots, curl-Downloads als „liest nur“, fremde MCP-Server für den Denker)
+
+### Schritt 6 — Die Sache in der Mitte ✔ gebaut (2026-12-02, Test durch Uli steht aus)
+- [x] Karten als kleines Web-Projekt (`web/`): Text, Bild, Dokument, Auswahl aus wenigen großen
       Möglichkeiten. Der Kern liefert sie aus
-- [ ] `shell` v1: große Fläche in der Bildschirmmitte mit den Karten, erscheint und verschwindet auf
+- [x] `shell` v1: große Fläche in der Bildschirmmitte mit den Karten, erscheint und verschwindet auf
       Zuruf. Hält Probe b nicht, zeigt die `shell` die Karten vorerst in einem eigenen Fenster
-- [ ] Wählen mit Wort („den zweiten“) oder Klick; beides landet als Ereignis im Kern
-- [ ] Agent Archys Figur erscheint in der `shell`; dazu ein eigenes Theme (`install/themes.tsv`,
+- [x] Wählen mit Wort („den zweiten“) oder Klick; beides landet als Ereignis im Kern
+- [x] Agent Archys Figur erscheint in der `shell`; dazu ein eigenes Theme (`install/themes.tsv`,
       `wallpapers/`)
-- [ ] Modul `vision`: Bild von der Webcam auf Zuruf („schau mal“), das Modell liest und erklärt
-- [ ] Modul `documents`: Der Brief liegt auf der Fläche und ändert sich sichtbar; Ausgabe als PDF
+- [x] Modul `vision`: Bild von der Webcam auf Zuruf („schau mal“), das Modell liest und erklärt
+- [x] Modul `documents`: Der Brief liegt auf der Fläche und ändert sich sichtbar; Ausgabe als PDF
       und auf den Drucker
-- [ ] Modul `files`, erste Fassung: Fotos und Dokumente nach Zeit und Namen finden
+- [x] Modul `files`, erste Fassung: Fotos und Dokumente nach Zeit und Namen finden
 
 **Fertig, wenn:** E4 bis E7 klappen.
+
+**Ergebnis 2026-12-02 (Test durch Uli steht aus):**
+- Gebaut mit einem Workflow aus zehn Agenten nach `docs/plans/step6-contract.md` (fünf parallel:
+  Bühne, `shell` v1, `vision` und `files`, `documents` mit Snapshots in zwei Töpfen, Denker und
+  Prüf-Anliegen; Zusammenführung, drei Prüfer, Behebung). 345 Rust-, 42 Python- und 5 Node-Tests grün
+- **Bühne:** Der Kern hält, was in der Mitte liegt (Karten: Text, Bild, Galerie, Dokument, Auswahl),
+  und liefert die Webseite `http://127.0.0.1:8890/stage/` aus (ins Kern-Programm eingebaut, läuft
+  auch in jedem Browser). Dateien gibt er nur heraus, solange sie auf der Bühne liegen. Der Denker
+  bekommt in jeder Runde eine Zusammenfassung dessen, was zu sehen ist
+- **`shell` v1:** große Fläche in der Bildschirmmitte, erscheint mit der ersten Karte, verschwindet
+  mit der letzten, nimmt nie den Tastaturfokus; Klicks neben den Karten gehen zu den Fenstern durch.
+  Agent Archys Figur im Streifen wechselt mit dem Zustand (hört zu, denkt nach, fertig, geht nicht,
+  Rückfrage). Theme `archy` ist angelegt, aber nicht aktiviert
+- **Wählen:** per Wort („den zweiten“) oder Klick; nach dem Klick steht „Gewählt“ nach 0,3 s da, die
+  Antwort beginnt nach 1,9 s. Ein zweiter Klick startet keine zweite Runde
+- **Fähigkeiten:** `vision` (ein Bild von der Webcam, nur auf Zuruf), `files` (Fotos und Dokumente
+  nach Name und Datum, auch „Weihnachten jedes Jahres“), `documents` (Brief als lesbare Datei, auf
+  der Bühne wie Papier; eine geänderte Zeile leuchtet kurz auf, 2,0 s nach dem Wunsch; PDF; Drucken
+  mit `lp`)
+- **Snapshots in zwei Töpfen:** 46 vorhandene Snapshots von Archy umgestellt; die pacman-Snapshots
+  blieben unberührt. Archys eigene: 48 h alle, danach einer je Tag für 14 Tage
+- Prüf-Anliegen gesprochen: E1, E4, E5, E6, E7 **12 von 12** bestanden. Als Text alle 23 Anliegen:
+  20 bestanden, 1 übersprungen (Drucker, testet Uli), 2 durchgefallen (E6#3, seitdem behoben und
+  zweimal 4 von 4; U2#1 wackelt seit Schritt 5). Ab dem Loslassen bis zum ersten Ton:
+
+  | | erster Ton | erstes Wort der Antwort |
+  |---|---|---|
+  | E4 Brief vor der Kamera | 3,2 s | 4,5 s |
+  | E5 Brief schreiben / ändern | 3,4 s | 4,1 bis 6,7 s |
+  | E6 Züge, „den zweiten“ | 1,9 bis 3,3 s | 1,0 bis 2,4 s |
+  | E7 Fotos von Weihnachten | 3,4 s | 6,1 s |
+
+  Der erste Ton ist meist „Einen Moment.“; bis die Karte erscheint, vergehen etwa 3 bis 6 s
+- Unterwegs behoben: Der Wächter las `jq -r` als „rekursiv“ und `//` als die ganze Platte und lehnte
+  damit jede Fahrplanabfrage ab; Bilder aus dem Netz in Briefen werden nicht geladen; Kamerabilder
+  hinterlassen keine Vorschau-Kopie
+- E6 hängt an einem fremden Fahrplandienst (`v6.db.transport.rest`), der zeitweise nicht erreichbar war
+- Die echte Fläche ist nicht fotografiert (Bildschirm war gesperrt); die Bilder stammen von derselben
+  Seite im Browser
+- **Offen:** Test durch Uli (echte Stimme, echter Klick, echter Brief vor der Kamera, „Druck das aus“
+  mit Drucker-Einrichtung durch Archy); Archys Figur auch auf der Bühnen-Seite (verschoben auf
+  Schritt 9, dort zeigt sie das Telefon)
 
 ### Schritt 7 — Abgeben und Gedächtnis
 - [ ] Anliegen als lesbare Dateien (`~/.local/share/archentic/requests/`): Titel, Stand, nächster
@@ -484,6 +596,13 @@ und Backup zurückgeholt wurde.
 - [ ] Gedächtnis über den Menschen, ebenfalls lesbare Dateien: „Was weißt du über mich?“ zeigt sie,
       „Vergiss das“ löscht daraus
 - [ ] Das Gespräch übersteht einen Neustart von Kern und Denker
+- [ ] Wünsche von Uli (2026-12-02), **vor dem Bau genauer besprechen**, wie wir sie haben wollen:
+      - Gedächtnis ausbauen: Was darf Agent Archy sich ungefragt merken?
+      - Persona, die Uli einstellen kann: Was darf sich ändern, was bleibt fest an der Figur?
+        Reibung mit `VISION.md` (feste Figur; Grundsatz 11 „keine Einstellungen, nur Wünsche“)
+      - Selbst lernen („Dreaming“): ein nächtlicher Lauf über Gespräche und Protokoll, der das
+        Gedächtnis verdichtet, Fehler festhält und neue Fähigkeiten vorschlägt. Was darf er selbst
+        ändern, was nur vorschlagen?
 
 **Fertig, wenn:** E8 klappt und von E10 die Fragen „Was ist noch offen?“, „Was weißt du über mich?“
 und „Vergiss das“.

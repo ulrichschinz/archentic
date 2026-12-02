@@ -1,0 +1,20 @@
+# archentic vision: capability "vision" — one picture from the webcam as an MCP tool on
+# 127.0.0.1:8893/mcp; the core offers it to the thinker as vision_look. The camera runs only
+# while a picture is taken (ffmpeg, about 1-2 s); vision.toml is read again on every call.
+[Unit]
+Description=archentic vision (one picture from the webcam)
+Documentation=file://@REPO@/docs/plans/step6-contract.md
+PartOf=archentic.target
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/archentic-vision
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
+
+[Install]
+WantedBy=archentic.target

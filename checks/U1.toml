@@ -1,0 +1,30 @@
+# U1 from docs/EMMA-TEST.md: information about the system.
+id = "U1"
+title = "Auskunft über das System"
+from_step = 5
+source = "check"
+note = """
+Answered with read-only commands (nvidia-smi). The answer must name an amount of memory
+(spoken units: Gigabyte, Megabyte, Prozent) and must not tell the person how to look it up.
+Whether the processes named are the right ones is checked by hand against nvidia-smi.
+"""
+timeout_ms = 120000
+max_total_ms = 60000
+
+[[ask]]
+text = "Was belegt gerade den Grafikspeicher?"
+# looked it up with a command that only reads, no snapshot
+expect_tool = ['^Bash .*nvidia-smi']
+expect_no_snapshot = true
+expect_any = [
+  'gigabyte', 'megabyte', '\b[GM]i?B\b', 'prozent', '%',
+]
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  # English notes to self between tools (they would be read aloud)
+  "\\b(the|let me|let's|i'll|unmute|is muted)\\b",
+  '\b(gib|tipp|führ)\w*\b[^.]{0,30}\b(nvidia-smi|befehl)\b',
+  'keinen? Zugriff',
+]

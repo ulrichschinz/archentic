@@ -4,11 +4,18 @@
 
 use std::path::{Path, PathBuf};
 
-use protocol::{ActionEntry, Envelope, Event, Role, Source, ThinkContext, Timings, Usage};
+use protocol::{
+    ActionEntry, AudioPhase, Card, CardItem, CardKind, Envelope, Event, Lane, NoticePriority,
+    OpenConfirm, PersonaInfo, Role, Source, TalkAction, ThinkContext, Timings, Usage, VoiceInfo,
+    VoiceTimings,
+};
 use ts_rs::{Config, TS};
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repo root")
 }
 
 fn main() -> anyhow_free::Result {
@@ -29,9 +36,20 @@ fn main() -> anyhow_free::Result {
     Role::export_all(&cfg)?;
     Source::export_all(&cfg)?;
     ThinkContext::export_all(&cfg)?;
+    Lane::export_all(&cfg)?;
+    NoticePriority::export_all(&cfg)?;
+    PersonaInfo::export_all(&cfg)?;
     Timings::export_all(&cfg)?;
     Usage::export_all(&cfg)?;
     ActionEntry::export_all(&cfg)?;
+    TalkAction::export_all(&cfg)?;
+    AudioPhase::export_all(&cfg)?;
+    VoiceInfo::export_all(&cfg)?;
+    VoiceTimings::export_all(&cfg)?;
+    OpenConfirm::export_all(&cfg)?;
+    Card::export_all(&cfg)?;
+    CardKind::export_all(&cfg)?;
+    CardItem::export_all(&cfg)?;
     println!("wrote TypeScript types to {}", ts_dir.display());
     Ok(())
 }

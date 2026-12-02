@@ -1,0 +1,56 @@
+# Module manifest (format see docs/MODULES.md). Installed to ~/.config/archentic/modules.d/.
+manifest = 0
+name = "documents"
+kind = "capability"
+description = "The person's letters and texts as Markdown, with an HTML page for the stage, PDF and printing"
+version = "0.1.0"
+unit = "archentic-documents.service"
+languages = ["de"]
+
+[[interface]]
+type = "mcp"
+side = "server"
+endpoint = "http://127.0.0.1:8895/mcp"
+mcp_server = "documents"
+
+[[tool]]
+name = "list"
+description = "The person's documents with id, kind, title, recipient, last change"
+risk = "read"
+
+[[tool]]
+name = "get"
+description = "One document: header, Markdown text and the paths of its .md, .html and .pdf"
+risk = "read"
+
+[[tool]]
+name = "create"
+description = "Write a new letter (DIN 5008 layout) or text; returns id and HTML path for the stage"
+risk = "change"
+
+[[tool]]
+name = "edit"
+description = "Replace a piece of text that occurs exactly once (the change shows on the stage)"
+risk = "change"
+
+[[tool]]
+name = "replace"
+description = "Replace the whole text of a document, header stays"
+risk = "change"
+
+[[tool]]
+name = "pdf"
+description = "Make <id>.pdf (A4) with a headless browser and its own empty profile"
+risk = "change"
+
+[[tool]]
+name = "print"
+description = "Print with lp (CUPS); says exactly what is missing if there is no printing system or printer"
+risk = "change"
+
+[paths]
+config = "~/.config/archentic/documents.toml"
+data = "~/.local/share/archentic/documents/"
+
+[check]
+url = "http://127.0.0.1:8895/health"

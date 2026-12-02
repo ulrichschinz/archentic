@@ -169,6 +169,40 @@ flowchart TB
 - **Measured and tested from day one.** Every test a human performs can also run automatically:
   `archyctl check --all`.
 
+## What she can do today
+
+Built so far: steps 1 to 6 of 18 (step 7 is being built right now). Everything below runs on the
+author's machine as a set of systemd user services.
+
+- **Talk.** Hold the talk key, speak, let go: the first word of the answer comes after about
+  **1.1 s**, the first sound after about **1.8 s**. Press the key again to interrupt her.
+- **Act with a free hand.** *"Mach die Schrift größer"* — everywhere: GTK apps, the terminal, the
+  browser, her own strip. *"Es kommt kein Ton"* — she looks, finds the muted output, fixes it and
+  says what she did. Switch themes, stack windows, install a package, bring back a deleted file.
+- **A guardian in fixed code.** Every action is classified: reading runs; changing gets a btrfs
+  snapshot of `/` and `/home` first (≈ 150 ms); anything that leaves the machine asks first
+  (*"Darf ich Daten an … senden?"* — yes/no by voice, click or command line); a never-list is
+  refused. Every decision is in a readable action log: *"Zeig mir, was du gemacht hast."*
+- **The thing in the middle.** Choices, photos, letters and camera pictures appear large in the
+  middle of the screen. Pick with a word (*"den zweiten"*) or a click.
+- **See, write, find.** She looks through the webcam on request (*"Was wollen die von mir?"*),
+  writes letters that change while you watch (*"Das Hochachtungsvoll mach weg"*) and finds photos
+  by date (*"Zeig mir die Fotos von Weihnachten"*).
+- **Modules at run time.** Capabilities are separate MCP services (`desktop`, `vision`, `files`,
+  `documents`); the core picks them up without a restart.
+
+<div align="center">
+<img src="assets/screens/stage-choice.webp" width="720" alt="The stage: a numbered choice and a recipe card">
+<br><sub>The stage in the middle of the screen: three choices, number 2 picked by voice, a recipe next to it.</sub>
+</div>
+
+**Being built now (step 7):** requests she keeps working on in the background, reminders that
+arrive at the right moment (never into a recording, quiet hours), memory about her person in
+readable files (*"Was weißt du über mich?"*, *"Vergiss das"*), several personas — colleagues with
+their own name, voice and character to choose from depending on your mood (cheeky, serious,
+relaxed, highly motivated, or a calm one for people new to computers) — and a nightly *dream* run
+that tidies up her memory and proposes lessons and new capabilities for her person to confirm.
+
 ## Where we are
 
 archentic is being built **in the open, step by step**. Every step ends with something you can
@@ -177,8 +211,8 @@ actually try, and is only done once it has been checked against the test request
 
 | Stage | Steps | What you get | |
 |---|---|---|---|
-| **1 · Foundation & first conversation** | 1 – 4 | Talk to Agent Archy, hear an answer within 2 s | 🟡 in progress |
-| **2 · Act, show, hand over** | 5 – 8 | She operates the machine, shows things, follows up on requests — and nothing breaks for good | ⚪ |
+| **1 · Foundation & first conversation** | 1 – 4 | Talk to Agent Archy, hear an answer within 2 s | 🟢 done |
+| **2 · Act, show, hand over** | 5 – 8 | She operates the machine, shows things, follows up on requests — and nothing breaks for good | 🟡 5 and 6 built, 7 in progress |
 | **3 · Everywhere, and tested** | 9 – 10 | Same conversation on the phone; tested by a person without any technical background | ⚪ |
 | **4 · Taking over the system** | 11 – 18 | Notifications, launcher, bar, lock screen, login — all become Agent Archy | ⚪ |
 
@@ -188,11 +222,16 @@ actually try, and is only done once it has been checked against the test request
 |---|---|
 | Speech → text (whisper.cpp `large-v3-turbo`, Vulkan, RTX 4060) | **0.21 s** for a short sentence |
 | Text → first sound (Qwen3-TTS, streamed) | **≈ 0.4 s** |
-| Question → first word from the model (session kept open) | **0.5 – 1.1 s** |
+| Release of the talk key → first word / first sound | **1.1 s / 1.8 s** (median) |
+| Snapshot of `/` and `/home` before a change | **≈ 150 ms** (median) |
+| Click on a choice → marked as chosen | **0.3 s** |
+| Spoken test requests passed (E1, E4–E7) | **12 of 12** |
+| Automated tests | **≈ 400** (Rust, Python, JavaScript) |
 
 The full plan, with every decision and the reasons for and against it, is in
 [`docs/PLAN.en.md`](docs/PLAN.en.md). The picture we're aiming at is in
-[`docs/VISION.md`](docs/VISION.md) (German).
+[`docs/VISION.md`](docs/VISION.md) (German). The contract each step was built from is in
+[`docs/plans/`](docs/plans/) (German).
 
 ## Try it
 
@@ -210,6 +249,8 @@ scripts/install.sh --start          # builds, installs ~/.local/bin, enables arc
 archyctl status                     # is everything up?
 archyctl ask "Wie spät ist es in New York?"
 archyctl watch                      # follow every event, every tool call, every decision
+archyctl modules                    # capabilities and their tools, with risk class
+archyctl stage                      # what lies in the middle of the screen right now
 archyctl check --all                # run the test requests
 ```
 
@@ -219,17 +260,19 @@ archyctl check --all                # run the test requests
 crates/
   protocol/        the event protocol — single source of truth, generates JSON Schema + TypeScript
   core/            conversation, requests, memory, tact, guardian, action log
-  archyctl/        command line: status, ask, watch, check
+  archyctl/        command line: status, ask, watch, confirm, modules, stage, check
   audio/           microphone, talk key, playback
-  shell/           desktop surface (GTK4 layer-shell + WebKitGTK cards)
+  shell/           desktop surface: the strip with Agent Archy, the stage in the middle (GTK4 layer-shell + WebKitGTK)
+  capability-*/    desktop · vision · files · documents — MCP services the core picks up at run time
 services/
   thinker-claude/  Claude Code as the thinking backend, via the Claude Agent SDK (Python)
   stt/  tts/       hearing and speaking, OpenAI-compatible
-web/               cards and the phone surface
+web/               the stage page (plain ES modules, served by the core) and, later, the phone surface
 checks/            test requests, runnable with `archyctl check`
 systemd/           units, all hanging on archentic.target
-docs/              vision, plan, test requests, module contract
-assets/archy/      Agent Archy — the figure, in her states
+config/            module manifests (modules.d) and example settings
+docs/              vision, plan, test requests, module contract, contracts per step (plans/)
+assets/            Agent Archy — the figure, in her states; screenshots
 ```
 
 ## Why open source
@@ -252,4 +295,5 @@ speaking in front of others, a filtered world, loneliness.
 ## License
 
 Code and documentation: [AGPL-3.0-or-later](LICENSE) © Ulrich Schinz.
-Images of Agent Archy: [CC BY 4.0](assets/README.md), as far as any rights exist in them.
+Images of Agent Archy (`assets/archy/` and the small state pictures in `web/assets/archy/`):
+[CC BY 4.0](assets/README.md), as far as any rights exist in them.

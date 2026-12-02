@@ -47,6 +47,10 @@ async fn hello(addr: std::net::SocketAddr, role: Role, name: &str) -> Ws {
     )
     .await;
     assert!(matches!(recv(&mut ws).await, Event::Welcome { .. }));
+    if role == Role::Surface {
+        // the stage follows `welcome` for every surface
+        assert!(matches!(recv(&mut ws).await, Event::Stage { .. }));
+    }
     ws
 }
 
@@ -64,6 +68,8 @@ async fn one_turn_over_websocket_and_unix_status() {
     config.addr = "127.0.0.1:0".parse().unwrap();
     config.socket = dir.path().join("run/core.sock");
     config.data_dir = dir.path().join("data");
+    config.snapshots = false; // never snapper in tests
+    config.modules_dir = None;
     // a stale socket file must not stop the start
     std::fs::create_dir_all(dir.path().join("run")).unwrap();
     std::fs::write(&config.socket, b"stale").unwrap();
@@ -84,6 +90,7 @@ async fn one_turn_over_websocket_and_unix_status() {
             text: "Wie spät ist es in New York?".into(),
             source: Source::Text,
             client_ref: Some("x1".into()),
+            voice: None,
         },
     )
     .await;
@@ -94,6 +101,7 @@ async fn one_turn_over_websocket_and_unix_status() {
             turn_id,
             text,
             context,
+            ..
         } => {
             assert_eq!(text, "Wie spät ist es in New York?");
             assert!(!context.timezone.is_empty());
@@ -321,6 +329,8 @@ async fn websocket_from_a_foreign_origin_is_refused() {
     config.addr = "127.0.0.1:0".parse().unwrap();
     config.socket = dir.path().join("core.sock");
     config.data_dir = dir.path().join("data");
+    config.snapshots = false; // never snapper in tests (the start would prune for real)
+    config.modules_dir = None;
     let server = Server::bind(config).await.unwrap();
     let addr = server.local_addr();
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -342,6 +352,119 @@ async fn websocket_from_a_foreign_origin_is_refused() {
         .await
         .unwrap();
     hello(addr, Role::Surface, "no-origin").await;
+
+    stop_tx.send(()).unwrap();
+    server_task.await.unwrap().unwrap();
+}
+
+/// Step 5 end to end: a change gets the (turned off, so loudly failed) snapshot; an `outside`
+/// command waits for `confirm_answer` from a surface (as `archyctl confirm yes` sends it).
+#[tokio::test]
+async fn confirmation_over_websocket() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::defaults();
+    config.addr = "127.0.0.1:0".parse().unwrap();
+    config.socket = dir.path().join("core.sock");
+    config.data_dir = dir.path().join("data");
+    config.snapshots = false; // never snapper in tests
+    config.modules_dir = None;
+    let server = Server::bind(config.clone()).await.unwrap();
+    let addr = server.local_addr();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_task = tokio::spawn(server.serve(async move {
+        let _ = stop_rx.await;
+    }));
+    let mut thinker = hello(addr, Role::Thinker, "fake-thinker").await;
+    let mut ctl = hello(addr, Role::Surface, "archyctl").await;
+    send(
+        &mut ctl,
+        Event::Ask {
+            text: "Schieb das hoch".into(),
+            source: Source::Text,
+            client_ref: None,
+            voice: None,
+        },
+    )
+    .await;
+    let Event::Think { turn_id, .. } = recv(&mut thinker).await else {
+        panic!("think expected")
+    };
+    assert_eq!(kind(&recv(&mut ctl).await), "understood");
+
+    let request = |id: &str, cmd: &str| Event::PermissionRequest {
+        request_id: id.into(),
+        turn_id: Some(turn_id.clone()),
+        tool: "Bash".into(),
+        input: json!({ "command": cmd }),
+    };
+    send(
+        &mut thinker,
+        request("c", "touch /tmp/archentic-never-created"),
+    )
+    .await;
+    assert!(matches!(
+        recv(&mut thinker).await,
+        Event::PermissionDecision { allow: true, .. }
+    ));
+    send(&mut thinker, request("o", "git push")).await;
+    let confirm_id = loop {
+        match recv(&mut ctl).await {
+            Event::ConfirmRequest {
+                confirm_id,
+                question,
+                timeout_s,
+                ..
+            } => {
+                assert_eq!(question, "Darf ich mit git push hochladen?");
+                assert_eq!(timeout_s, 60);
+                break confirm_id;
+            }
+            Event::ActionLogged { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    send(
+        &mut ctl,
+        Event::ConfirmAnswer {
+            confirm_id,
+            allow: true,
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv(&mut thinker).await,
+        Event::PermissionDecision { request_id, allow: true, .. } if request_id == "o"
+    ));
+    loop {
+        if let Event::ConfirmResolved { allow, via, .. } = recv(&mut ctl).await {
+            assert!(allow);
+            assert_eq!(via, "cli");
+            break;
+        }
+    }
+    let log = Store::open(&config.data_dir)
+        .unwrap()
+        .read_actions(10)
+        .unwrap();
+    let push = log
+        .iter()
+        .find(|e| e.input["command"] == "git push")
+        .unwrap();
+    assert_eq!(push.risk.as_deref(), Some("outside"));
+    assert!(
+        push.reason.contains("the person said yes (cli)"),
+        "{}",
+        push.reason
+    );
+    let touch = log
+        .iter()
+        .find(|e| e.risk.as_deref() == Some("change"))
+        .unwrap();
+    assert!(
+        touch.reason.contains("WARNING: snapshot failed"),
+        "{}",
+        touch.reason
+    );
 
     stop_tx.send(()).unwrap();
     server_task.await.unwrap().unwrap();

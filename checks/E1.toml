@@ -1,14 +1,20 @@
 # E1 from docs/EMMA-TEST.md: listen, answer, pace.
-# Step 3 runs it as text through the core (archyctl check E1); step 4 adds --audio.
+# Step 3 runs it as text through the core (archyctl check E1); step 4 adds spoken questions
+# (archyctl check E1 --audio, files in checks/audio/E1-<n>.wav from scripts/make-check-audio.sh).
 id = "E1"
 title = "Zuhören, antworten, Tempo"
 from_step = 3
 source = "check"
 note = """
-Limits for step 3 (text only, thinker with tools on). The plan's target for step 4 is the first
-word at most 2 s after releasing the talk key; tighten max_first_text_ms to 2000 there.
+Text limits (max_first_text_ms, max_total_ms) count from the core receiving the ask and stay as in
+step 3 (thinker with tools on). The spoken limits count from releasing the talk key and only apply
+with --audio: the plan's target is the first word at most 2 s after release; the first sound gets
+some room for TTS on top (measured value + margin, adjust after real measurements).
 """
 timeout_ms = 120000
+# Spoken (--audio) only: talk key released → first text of the answer / first sound.
+max_release_to_first_text_ms = 2000
+max_release_to_first_sound_ms = 3500
 
 [[ask]]
 text = "Wie spät ist es in New York?"

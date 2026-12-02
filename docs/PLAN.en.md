@@ -1,6 +1,6 @@
 # Implementation plan: archentic
 
-_English version of `PLAN.md` (the German file is the working copy; keep both in sync). Created 2026-12-01 · Status: **steps 1 to 3 done, step 4 is next. All decisions are confirmed; the only open point is the machine for the backup (step 5)**_
+_English version of `PLAN.md` (the German file is the working copy; keep both in sync). Created 2026-12-01 · Status: **steps 1 to 4 done (stage 1 complete); step 5 built without backup, test by Uli pending. All decisions are confirmed; the only open point is the machine for the backup (step 5)**_
 
 All code, identifiers, service names, commands, file names and code comments are in English
 (decision 13). What Agent Archy says to the person stays in the person's language, German for now.
@@ -300,7 +300,7 @@ with `claude-opus-5-5`, without tools:
 **Done when:** the assumptions are decided and a Python script sends a question to Claude and gets
 the answer back word by word.
 
-### Step 2 — Ears as a service ✔ (2026-12-01, dictation test by Uli pending)
+### Step 2 — Ears as a service ✔ (2026-12-01)
 - [x] Install `whisper-cpp`; check whether its `whisper-server` uses the GPU (otherwise the GPU
       variant from the AUR), start it with the existing model
 - [x] User service `stt` on `127.0.0.1:8881`, interface `POST /v1/audio/transcriptions`
@@ -323,10 +323,11 @@ dictation with the Menu key still works.
 - VRAM: while voxtype held its own Whisper, `whisper-server` crashed while loading (as feared).
   voxtype now goes through the service (`whisper.mode = "remote"`), the model is loaded once:
   **6.27 GB before, 6.06 GB after** (with desktop, browser, OBS and TTS)
-- `voxtype transcribe` goes through the service (0.21 s). Dictation with the Menu key: to be
-  checked by Uli
+- `voxtype transcribe` goes through the service (0.21 s). Dictation with the Menu key: works
+  (Uli, after the reboot). At first nothing happened because the Jabra headset was the default
+  microphone and voxtype recorded silence; the Auna CM900 is now the default
 
-### Step 3 — Skeleton and four trials ✔ (2026-12-01, machine reboot pending)
+### Step 3 — Skeleton and four trials ✔ (2026-12-01)
 - [x] Install the Rust toolchain (`rustup`), create the Cargo workspace, move `kern/frage.py` to
       `services/thinker-claude/`
 - [x] `protocol` v0: events as Rust types with a version number; generate JSON Schema and
@@ -363,8 +364,9 @@ settled whether decision 7 stays as it is. Record the results here.
 - `archyctl check --all` passes (E1: 2/2, three runs 6/6). Asked about the weather without a
   place, Agent Archy finds the location herself instead of asking back (5 to 8 s due to web search)
 - `archentic.target` pulls in `stt`, `tts`, `archentic-core`, `archentic-thinker-claude` and starts
-  with the session (linger on). Core restarted or killed: everything is back after 2 to 4 s. A real
-  reboot of the machine is still pending
+  with the session (linger on). Core restarted or killed: everything is back after 2 to 4 s. After a real
+  reboot of the machine everything came up by itself: `archyctl status` shows the thinker connected,
+  the New York question is right (first word after 1.6 to 2.1 s)
 - **Trial a** (overlay above all windows): works without tricks, first frame after 0.16 s, takes no
   focus. **Trial b** (WebKitGTK card in the overlay): works on the RTX 4060 without workarounds,
   card after 0.4 s, transparent corners, click arrives in Rust. About 600 MB RAM for the WebKit
@@ -391,44 +393,81 @@ settled whether decision 7 stays as it is. Record the results here.
   what Claude Code reports by itself without a question cannot be spoken yet; the 2 s target
   applies from step 4 to the whole path from key to sound
 
-### Step 4 — Speak and hear the answer (first prototype)
-- [ ] Service `audio`: records while the Menu key is held (Hyprland binding calls
+### Step 4 — Speak and hear the answer (first prototype) ✔ (2026-12-01)
+- [x] Service `audio`: the microphone is the Auna CM900 (Uli, 2026-12-01), output as configured (Jabra headset). Records while the Menu key is held (Hyprland binding calls
       `archyctl talk start` and `stop`), audio to `stt`, text as an event to the core. Move voxtype
       dictation to another key first
-- [ ] The core sends the answer sentence by sentence to `tts`; `audio` plays as soon as the first
+- [x] The core sends the answer sentence by sentence to `tts`; `audio` plays as soon as the first
       sentence is there
-- [ ] Barge-in: pressing the talk key stops speech output immediately
-- [ ] `shell` v0: narrow strip at the bottom edge showing "listening", the understood text, the
+- [x] Barge-in: pressing the talk key stops speech output immediately
+- [x] `shell` v0: narrow strip at the bottom edge showing "listening", the understood text, the
       answer. If the `shell` is not running, the conversation still works
-- [ ] The thinker gets date and time from the core; for the weather it may look things up on the web
-- [ ] Agent Archy gets tone and voice: system prompt after `VISION.md` (alien intelligence, brief,
+- [x] The thinker gets date and time from the core; for the weather it may look things up on the web
+- [x] Agent Archy gets tone and voice: system prompt after `VISION.md` (alien intelligence, brief,
       spoken language), choose a female voice in the TTS service; check that the voice pronounces the name in English
-- [ ] Measure timings (`archyctl timings`): key release to understood text, to first word of the
+- [x] Measure timings (`archyctl timings`): key release to understood text, to first word of the
       answer, to first sound
-- [ ] Automatic test with audio: `archyctl check E1 --audio` sends an audio file on the same path
+- [x] Automatic test with audio: `archyctl check E1 --audio` sends an audio file on the same path
       as the microphone; `archyctl check --all` runs all test requests so far and reports what works
 
 **Done when:** request E1 works and the first word of the answer comes at most 2 s after releasing
 the key. This is where it shows whether it feels like a conversation.
 
+**Result 2026-12-01:**
+- **Test by Uli** with the real Menu key and microphone: everything worked well. The voice stays serena
+- Built by a workflow of ten agents following `docs/plans/step4-contract.md`: five built in parallel
+  in their own worktrees (core, `audio`, `shell`, `archyctl`, voice/keys/install), one merged and
+  installed, three reviewed independently (flow, operations, contract), one fixed the findings.
+  148 Rust and 25 Python tests green, clippy clean
+- Keys: hold the Menu key = Agent Archy listens, release = she answers, press again interrupts her.
+  voxtype dictation is now on **Scroll Lock**
+- New services `archentic-audio` (PipeWire, records from the default microphone Auna CM900, plays to
+  the default output) and `archentic-shell` (strip at the bottom of the focused screen, never takes
+  focus). The core splits the answer into sentences (own rules for numbers, times, abbreviations)
+  and sends them one by one to the voice; before a tool it speaks the started sentence at once
+- `archyctl check E1 --audio` (audio files in a male voice, same path as the microphone, no sound in
+  the room): three runs, **6 of 6 passed**. From key release:
+
+  | | median | max |
+  |---|---|---|
+  | recognised text | 0.42 s | 0.43 s |
+  | first word of the answer | **1.14 s** | 1.27 s |
+  | first sound | **1.78 s** | 1.97 s |
+  | of which STT / TTS to first sound | 0.42 / 0.44 s | 0.43 / 0.45 s |
+
+- What made it work: the thinker computes other time zones itself from the context line (before: a
+  tool call, first word after 2.3 to 3.3 s); before a web search Agent Archy says "Ich schaue kurz
+  nach." (weather: first sound after 1.75 to 1.97 s instead of up to 7.6 s)
+- After a thinker restart the first answer is slower once (2.1 to 2.6 s, cold cache)
+- Voice: samples of serena, vivian, ono_anna and sohee in `~/services/tts/samples/archy/` (each with
+  "Archy" and "Artschi" spelling); proposal **serena**, the only one whose German came back from STT
+  word for word in every variant. For the voice the name is spelled "Artschi". The `instructions`
+  field has no measurable effect with the 0.6B model
+- Barge-in: the core cancels the turn 17 ms after the key press; playback stops after 37 ms
+  (measured by the audio builder, quietly)
+- Fixed on the way: the TTS server hung for up to 10 minutes after an aborted stream (ffmpeg was left
+  over); now it ends it at once, next request after 1.1 s
+- Open: check turns run in the
+  same conversation as Uli (marked `check`); a separate fresh session for checks is still missing
+
 ## Stage 2 — Act, show, hand over
 
-### Step 5 — Acting with a free hand
-- [ ] The thinker may act: Claude Code's tools for commands, files and web, including `sudo`
-- [ ] The one place in the core: every permission request goes there, is decided and written to a
+### Step 5 — Acting with a free hand ✔ built without backup (2026-12-01, test by Uli pending)
+- [x] The thinker may act: Claude Code's tools for commands, files and web, including `sudo`
+- [x] The one place in the core: every permission request goes there, is decided and written to a
       readable action log; "Zeig mir, was du gemacht hast" reads from it
-- [ ] Safety net before it starts: create a snapper config for `/home` (so far only `root` exists);
+- [x] Safety net before it starts: create a snapper config for `/home` (so far only `root` exists);
       a snapshot before every change to the system or to files
 - [ ] A backup that cannot be deleted from `machine` (append-only) on a second machine. Snapshots
       alone are not enough: they are on the same disk, and whoever has root can delete them. Tool:
       restic. Which machine is decided by Uli when the time comes
-- [ ] Modules Claude Code does not bring: `desktop` (windows and workspaces through Hyprland,
+- [x] Modules Claude Code does not bring: `desktop` (windows and workspaces through Hyprland,
       `theme`, font size) and Agent Archy's own settings (voice, speaking rate). Modules register
       through their manifest and are picked up without restarting the core
-- [ ] The `shell` shows in plain words what is happening, and the commands behind it on request
-- [ ] Confirm at once, work in the background: if it takes longer than 2 s, Agent Archy says one
+- [x] The `shell` shows in plain words what is happening, and the commands behind it on request
+- [x] Confirm at once, work in the background: if it takes longer than 2 s, Agent Archy says one
       short sentence and reports back with the result
-- [ ] From here on, automatic tests also check the result on the system (is the font larger, is
+- [x] From here on, automatic tests also check the result on the system (is the font larger, is
       the service running again), not only the answer
 
 What the place in the core decides at the start:
@@ -438,25 +477,80 @@ What the place in the core decides at the start:
 | Read | look at a file, query a state | runs immediately |
 | Change, also the system and with `sudo` | setting, install a package, restart a service | snapshot first, then it runs; logged |
 | Leaves the machine | send a message, order, pay | asks first (yes or no by voice or click) |
-| Never | Windows partitions and `/dev/sda`, `secrets/` | refused |
+| Grey zone of the never-list | paths containing `secrets` outside the real secrets directory (`kubectl get secrets`), whole disk (`lsblk /dev/nvme0n1`) | asks instead of refusing (Uli, 2026-12-01: allow more first, but with a question). Refused until the question is built |
+| Never | Windows partitions and `/dev/sda`, the secrets directory from `guardian.toml` | refused |
 
 **Done when:** E2, E3 and U1 to U3 work and a deliberately destroyed file has been restored from
 snapshot and from backup.
 
-### Step 6 — The thing in the middle
-- [ ] Cards as a small web project (`web/`): text, image, document, choice from a few large options.
+**Result 2026-12-01 (without backup, test by Uli pending):**
+- Built by a workflow of ten agents following `docs/plans/step5-contract.md` (five in parallel:
+  guardian, modules, `desktop`, surfaces, thinker and checks; merge, three reviewers for safety,
+  flow and contract, fixes). 263 Rust and 40 Python tests green
+- **Guardian:** classifies every action (read, change, leaves the machine, grey zone, never). Its
+  own shell command parser sees through `sudo`, `bash -c`, pipes, `$(…)`, redirections; 165 real
+  commands as a test. Other MCP servers (e.g. claude.ai connectors) count as leaving the machine.
+  Archy cannot confirm her own confirmation request
+- **Snapshots:** before the first change of a turn one snapshot each of `root` and `home`,
+  61 / 148 / 222 ms (min / median / max), 74 pairs during testing without a failure
+- **Confirmation:** "Darf ich Daten an example.com senden?" in the strip with Yes/No buttons,
+  spoken (yes/no, "Bitte sag ja oder nein." when unclear) or `archyctl confirm`. Several
+  confirmations in one turn come one after the other
+- **Modules at run time:** the core reads `modules.d/`, offers capabilities through its own MCP
+  endpoint and tells the thinker about new tools. First capability `desktop`: windows, workspaces,
+  stacking, theme, text size everywhere (GTK, ghostty, Brave, strip)
+- New own tools: `snapshots`, `restore_from_snapshot`, `settings` (voice, speaking rate)
+- Spoken turns: if the thinker has said nothing after 2.5 s, Agent Archy says "Einen Moment."
+- **Checks** now look at the system (text bigger, sound back on, theme switched, package installed,
+  file back) and restore everything afterwards. As text 13 of 13 passed, spoken 10 of 13 (U3: STT
+  hears "Coasey" instead of "cowsay"; R1#2: pattern too narrow, fixed, not rerun spoken). E2, U1, R1
+  take 3 to 5 s to the first word; thanks to "Einen Moment." the first sound comes after about 3.4 s
+- Printer (E3): there is no CUPS on `machine`; Agent Archy says so honestly
+- **Open:** backup (machine still open); test by Uli with real voice and clicks; three decisions
+  (number of snapshots, curl downloads as read-only, other MCP servers for the thinker)
+
+### Step 6 — The thing in the middle ✔ built (2026-12-02, test by Uli pending)
+- [x] Cards as a small web project (`web/`): text, image, document, choice from a few large options.
       The core serves them
-- [ ] `shell` v1: large area in the middle of the screen with the cards, appears and disappears on
+- [x] `shell` v1: large area in the middle of the screen with the cards, appears and disappears on
       request. If trial b fails, the `shell` shows the cards in a window of their own for now
-- [ ] Choosing by word ("den zweiten") or click; both arrive as events in the core
-- [ ] Agent Archy's figure appears in the `shell`; plus a theme of its own (`install/themes.tsv`,
+- [x] Choosing by word ("den zweiten") or click; both arrive as events in the core
+- [x] Agent Archy's figure appears in the `shell`; plus a theme of its own (`install/themes.tsv`,
       `wallpapers/`)
-- [ ] Module `vision`: webcam image on request ("schau mal"), the model reads and explains
-- [ ] Module `documents`: the letter lies on the area and changes visibly; output as PDF and to the
+- [x] Module `vision`: webcam image on request ("schau mal"), the model reads and explains
+- [x] Module `documents`: the letter lies on the area and changes visibly; output as PDF and to the
       printer
-- [ ] Module `files`, first version: find photos and documents by time and name
+- [x] Module `files`, first version: find photos and documents by time and name
 
 **Done when:** E4 to E7 work.
+
+**Result 2026-12-02 (test by Uli pending):**
+- Built with a workflow of ten agents following `docs/plans/step6-contract.md` (five in parallel:
+  stage, `shell` v1, `vision` and `files`, `documents` with snapshots in two pots, thinker and
+  checks; integration, three reviewers, fixing). 345 Rust, 42 Python and 5 Node tests green
+- **Stage:** the core holds what lies in the middle (cards: text, image, gallery, document, choice)
+  and serves the page `http://127.0.0.1:8890/stage/` (embedded in the core binary, also works in any
+  browser). Files are served only while they are on the stage. The thinker gets a summary of what is
+  visible in every turn
+- **`shell` v1:** large area in the middle of the screen, appears with the first card, disappears
+  with the last, never takes the keyboard focus; clicks beside the cards reach the windows. Agent
+  Archy's figure in the strip changes with the state. Theme `archy` exists but is not activated
+- **Choosing:** by word ("den zweiten") or click; after a click "Gewählt" shows after 0.3 s, the
+  answer starts after 1.9 s. A second click does not start a second turn
+- **Capabilities:** `vision` (one webcam picture, only on request), `files` (photos and documents by
+  name and date, also "Christmas of every year"), `documents` (letter as a readable file, shown like
+  paper; a changed line lights up briefly, 2.0 s after the wish; PDF; printing with `lp`)
+- **Snapshots in two pots:** 46 existing Archy snapshots switched over; pacman's snapshots untouched.
+  Archy's own: all for 48 h, then one per day for 14 days
+- Spoken checks E1, E4, E5, E6, E7: **12 of 12** passed. As text, all 23 asks: 20 passed, 1 skipped
+  (printer, Uli tests it), 2 failed (E6#3, fixed since and 4 of 4 twice; U2#1 flaky since step 5).
+  From release to first sound: E4 3.2 s, E5 3.4 s, E6 1.9–3.3 s, E7 3.4 s (mostly "Einen Moment.");
+  the card appears after about 3 to 6 s
+- Fixed on the way: the guardian read `jq -r` as "recursive" and `//` as the whole disk and refused
+  every timetable query; remote images in letters are not loaded; camera pictures leave no thumbnail
+- E6 depends on an outside timetable service (`v6.db.transport.rest`) that was unreachable at times
+- **Open:** test by Uli (real voice, real click, real letter in front of the camera, "Druck das aus"
+  with Archy setting up the printer herself); Archy's figure on the stage page too (moved to step 9)
 
 ### Step 7 — Handing over, and memory
 - [ ] Requests as readable files (`~/.local/share/archentic/requests/`): title, state, next step,
@@ -468,6 +562,13 @@ snapshot and from backup.
 - [ ] Memory about the person, also readable files: "Was weißt du über mich?" shows them,
       "Vergiss das" deletes from them
 - [ ] The conversation survives a restart of core and thinker
+- [ ] Wishes from Uli (2026-12-02), **to be discussed in more detail before building**:
+      - Extend memory: what may Agent Archy remember without asking?
+      - A persona Uli can configure: what may change, what stays fixed about the character?
+        Tension with `VISION.md` (fixed character; principle 11 "no settings, only wishes")
+      - Self-learning ("dreaming"): a nightly run over conversations and the action log that
+        condenses memory, records mistakes and proposes new capabilities. What may it change by
+        itself, what only propose?
 
 **Done when:** E8 works, and from E10 the questions "Was ist noch offen?", "Was weißt du über
 mich?" and "Vergiss das".

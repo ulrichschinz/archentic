@@ -1,0 +1,26 @@
+# Module manifest (format see docs/MODULES.md). Installed to ~/.config/archentic/modules.d/.
+manifest = 0
+name = "vision"
+kind = "capability"
+description = "One picture from the webcam on request, returned to the thinker as an image plus its file path"
+version = "0.1.0"
+unit = "archentic-vision.service"
+languages = []
+
+[[interface]]
+type = "mcp"
+side = "server"
+endpoint = "http://127.0.0.1:8893/mcp"
+mcp_server = "vision"
+
+[[tool]]
+name = "look"
+description = "Take one picture with the webcam (about 1 s warm-up), keep it in ~/.cache/archentic/vision/, return it as an image and its path"
+risk = "read"
+
+[paths]
+config = "~/.config/archentic/vision.toml"
+data = "~/.cache/archentic/vision/"
+
+[check]
+url = "http://127.0.0.1:8893/health"

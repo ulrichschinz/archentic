@@ -1,0 +1,21 @@
+# archentic desktop: capability "desktop" — windows, workspaces, themes and text size as MCP
+# tools on 127.0.0.1:8892/mcp; the core offers them to the thinker as desktop_<tool>.
+# It finds the running Hyprland (instance signature, Wayland display) on every call, so it may
+# start with archentic.target before the graphical session is up.
+[Unit]
+Description=archentic desktop (windows, workspaces, themes, text size)
+Documentation=file://@REPO@/docs/plans/step5-contract.md
+PartOf=archentic.target
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/archentic-desktop
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
+
+[Install]
+WantedBy=archentic.target

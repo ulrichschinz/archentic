@@ -26,6 +26,15 @@ struct Cli {
     /// Data directory (default ~/.local/share/archentic)
     #[arg(long, env = "ARCHENTIC_DATA_DIR")]
     data_dir: Option<PathBuf>,
+    /// Folder of module manifests (default ~/.config/archentic/modules.d)
+    #[arg(long, env = "ARCHENTIC_MODULES_DIR")]
+    modules_dir: Option<PathBuf>,
+    /// Cache folder, e.g. stage thumbnails (default ~/.cache/archentic/core)
+    #[arg(long, env = "ARCHENTIC_CACHE_DIR")]
+    cache_dir: Option<PathBuf>,
+    /// Serve the stage page from <DIR>/stage/ instead of the built-in copy (development)
+    #[arg(long, env = "ARCHENTIC_WEB_DIR", value_name = "DIR")]
+    web_dir: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -45,6 +54,9 @@ async fn main() -> Result<()> {
             addr: cli.addr,
             socket: cli.socket,
             data_dir: cli.data_dir,
+            modules_dir: cli.modules_dir,
+            cache_dir: cli.cache_dir,
+            web_dir: cli.web_dir,
         },
     )?;
     let server = Server::bind(config).await?;

@@ -17,6 +17,9 @@ pub fn describe(tool: &str) -> String {
         "Skill" => "Ich schlage nach, wie das geht",
         "mcp__archentic__now" => "Ich schaue auf die Uhr",
         "mcp__archentic__action_log" => "Ich schaue in mein Protokoll",
+        "mcp__archentic__snapshots" => "Ich schaue in die Sicherungen",
+        "mcp__archentic__restore_from_snapshot" => "Ich hole etwas aus einer Sicherung zurück",
+        "mcp__archentic__settings" => "Ich schaue in meine Einstellungen",
         other => {
             // mcp__<server>__<tool> → the tool part reads better
             let short = other.rsplit("__").next().unwrap_or(other);

@@ -1,0 +1,49 @@
+# E2 from docs/EMMA-TEST.md: wishes instead of settings.
+# Changes the running desktop for a moment: setup remembers fonts and speech settings in
+# $ARCHENTIC_CHECK_TMP, restore puts them back byte for byte (lib/desktop_state.py).
+id = "E2"
+title = "Wünsche statt Einstellungen"
+from_step = 5
+source = "check"
+note = """
+"Mach die Schrift größer" means everywhere (Uli's decision 2026-12-01): GTK text scaling, the
+ghostty font (its font-size, or unchanged font-size that grows with the GTK factor, desktop's
+default) and the shell strip's text_scale must all be bigger afterwards; Brave is only
+reported (its default zoom may only change on the next start). "Sprich langsamer" must lower
+`speed` in ~/.config/archentic/audio.toml. Both are changes, so the guardian must have taken a
+snapshot first.
+"""
+timeout_ms = 180000
+max_total_ms = 120000
+
+[[ask]]
+text = "Mach die Schrift größer."
+setup = 'python3 lib/desktop_state.py save "$ARCHENTIC_CHECK_TMP/text.json"'
+verify = 'python3 lib/desktop_state.py verify text-bigger "$ARCHENTIC_CHECK_TMP/text.json"'
+restore = 'python3 lib/desktop_state.py restore "$ARCHENTIC_CHECK_TMP/text.json" text'
+expect_snapshot = true
+expect_any = ['größer', 'vergrößert', 'schrift']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  # English notes to self between tools (they would be read aloud)
+  "\\b(the|let me|let's|i'll|unmute|is muted)\\b",
+  # instructions instead of doing it
+  '\b(drück|öffne|klick|geh)\w*\b[^.]{0,40}\b(einstellungen|strg|menü)',
+]
+
+[[ask]]
+text = "Sprich langsamer."
+setup = 'python3 lib/desktop_state.py save "$ARCHENTIC_CHECK_TMP/speech.json"'
+verify = 'python3 lib/desktop_state.py verify speech-slower "$ARCHENTIC_CHECK_TMP/speech.json"'
+restore = 'python3 lib/desktop_state.py restore "$ARCHENTIC_CHECK_TMP/speech.json" speech'
+expect_snapshot = true
+expect_any = ['langsamer', 'tempo', 'ruhiger', 'gemächlicher']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  # English notes to self between tools (they would be read aloud)
+  "\\b(the|let me|let's|i'll|unmute|is muted)\\b",
+]

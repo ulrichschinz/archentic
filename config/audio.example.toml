@@ -1,0 +1,46 @@
+# Settings of archentic-audio. Copy to ~/.config/archentic/audio.toml and change what you need;
+# every field is optional (the values below are the defaults). The service only reads this file.
+
+# OpenAI-compatible speech services.
+stt_url = "http://127.0.0.1:8881"
+tts_url = "http://127.0.0.1:8880"
+
+# Voice of Agent Archy (GET http://127.0.0.1:8880/v1/audio/voices; female: serena, vivian,
+# ono_anna, sohee) and the language TTS speaks. Proposal from step 4: serena (the only voice whose
+# German came back word for word through stt); samples in ~/services/tts/samples/archy/.
+voice = "serena"
+language = "german"
+# Speaking rate, 0.5 (slow) to 2.0 (fast); 1.0 is normal. Agent Archy changes it on request
+# ("Sprich langsamer"); the service picks up changes to this file within a second.
+speed = 1.0
+# Language hint for STT (ISO 639-1).
+stt_language = "de"
+# Optional speaking instructions for TTS (the 0.6B model may ignore them).
+instructions = "Ruhig, klar und deutlich, mit leicht kühler, sachlicher Freundlichkeit. Gleichmäßiges Tempo, nicht gehetzt."
+
+# PipeWire nodes (node.name, see `wpctl status` / `wpctl inspect <id>`). Leave out for the
+# default microphone / default output.
+# input = "alsa_input.usb-Auna_Mic_CM900_Auna_Mic_CM900-00.mono-fallback"
+# output = "alsa_output.usb-0b0e_Jabra_Link_380_50C2757CFE0F-00.analog-stereo"
+
+# Longest recording in seconds.
+max_record_s = 60
+# Audio kept from just before the talk key went down (ms); the microphone stream stays open.
+preroll_ms = 300
+# Audio still recorded after the key was released (ms).
+tail_ms = 40
+# Shorter key presses count as "nothing understood" (ms).
+min_record_ms = 300
+# A recording whose loudest 20 ms stays below this level (dBFS) counts as silence, and so does
+# one whose loudest 20 ms are less than min_snr_db above the room noise (unless louder than
+# -30 dBFS). Room noise of the desk mic on machine: about -51 dBFS.
+silence_dbfs = -45.0
+min_snr_db = 12.0
+# Gain for the spoken answer (1.0 = as TTS delivers it).
+gain = 1.0
+# PipeWire node latency, e.g. "512/48000"; leave out for the graph default.
+# latency = "512/48000"
+
+# How TTS should spell words so they sound right (whole words, case-sensitive).
+[pronounce]
+Archy = "Artschi"

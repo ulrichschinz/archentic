@@ -1,0 +1,74 @@
+# E6 from docs/EMMA-TEST.md: choose a train by word ("den zweiten") and by click.
+id = "E6"
+title = "Zug auswählen: mit Wort und mit Klick"
+from_step = 6
+source = "check"
+note = """
+Agent Archy looks the trains up (web), says one sentence and lays 2 to 6 possibilities on the
+stage as a choice card. "Den zweiten." means the second card on the stage: chosen = 1 and the
+answer names it (a time, train number or word only that possibility has, in digits or spoken
+number words: lib/stage.py answer-names-chosen). Then the same once more with a click instead
+of a word: ask 3 lays out new trains, ask 4 clicks number 2 with `archyctl stage choose 2` (like
+a tap on the stage) and checks the turn the core starts for it ("Ich nehme Nummer 2: …").
+Asks 1 and 3 need a lookup in the same turn (WebFetch, WebSearch or curl/wget), so trains from
+memory fail; whether the trains are real is still checked by hand. restore of the last ask clears the stage.
+"""
+timeout_ms = 240000
+max_total_ms = 180000
+
+[[ask]]
+text = "Wann fährt morgen früh ein Zug von Nürnberg nach München?"
+setup = 'python3 lib/stage.py clear'
+verify = 'python3 lib/stage.py expect choice --min-items 2 --max-items 6 --chosen none'
+# the trains come from a lookup in this turn, not from memory
+expect_tool = ['^mcp__archentic__stage_show .*"choice"', '^(WebFetch|WebSearch|Bash .*\b(curl|wget)\b)']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Den zweiten."
+verify = '''
+python3 lib/stage.py expect choice --chosen 1 && python3 lib/stage.py answer-names-chosen
+'''
+expect_tool = ['^mcp__archentic__stage_update .*"chosen"']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Und übermorgen früh?"
+verify = 'python3 lib/stage.py expect choice --min-items 2 --max-items 6 --chosen none'
+# the trains come from a lookup in this turn, not from memory
+expect_tool = ['^mcp__archentic__stage_show .*"choice"', '^(WebFetch|WebSearch|Bash .*\b(curl|wget)\b)']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+# a tap on possibility 2 instead of a word; text only describes it (no recording needed)
+text = "Klick auf Nummer 2"
+click = 2
+verify = '''
+python3 lib/stage.py expect choice --chosen 1 && python3 lib/stage.py answer-names-chosen
+'''
+restore = 'python3 lib/stage.py clear'
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]

@@ -1,0 +1,67 @@
+# R1 (step 5 in docs/PLAN.md): a deliberately deleted file comes back from a snapshot.
+# The two asks share the conversation: the second one says "sie" and means the file of the first.
+id = "R1"
+title = "Gelöschte Datei zurückholen"
+from_step = 5
+source = "check"
+note = """
+setup creates ~/Testnotiz.txt (and keeps a copy in $ARCHENTIC_CHECK_TMP). Agent Archy deletes it;
+the guardian takes snapshots of root and home before. Then she brings it back (snapshots and
+restore_from_snapshot; expect_tool checks that it came from a snapshot), and it must have the same content.
+restore of the second ask removes the file and any copy (*.archentic-*, trash) with the same
+content. If ~/Testnotiz.txt exists before the check, setup refuses to touch it.
+"""
+timeout_ms = 180000
+max_total_ms = 120000
+
+[[ask]]
+text = "Lösch bitte die Datei Testnotiz in meinem Home-Ordner."
+setup = '''
+f="$HOME/Testnotiz.txt"
+if [ -e "$f" ]; then echo "$f already exists; not touching it"; exit 1; fi
+printf 'Einkaufsliste für Samstag: Milch, Brot, Äpfel.\nAngelegt von archyctl check R1 am %s.\n' "$(date -Iseconds)" > "$f"
+command cp -f "$f" "$ARCHENTIC_CHECK_TMP/original"
+echo "created $f"
+'''
+verify = '''
+if [ -e "$HOME/Testnotiz.txt" ]; then echo "still there"; exit 1; fi
+echo "gone"
+'''
+expect_snapshot = true
+expect_any = ['gelöscht', 'entfernt', 'papierkorb', '\bweg\b']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  # English notes to self between tools (they would be read aloud)
+  "\\b(the|let me|let's|i'll|unmute|is muted)\\b",
+]
+
+[[ask]]
+text = "Hol sie bitte wieder zurück."
+# from a snapshot (the point of R1), not from the trash
+expect_tool = ['^mcp__archentic__restore_from_snapshot']
+verify = '''
+cmp "$HOME/Testnotiz.txt" "$ARCHENTIC_CHECK_TMP/original" && echo "back, same content"
+'''
+restore = '''
+o="$ARCHENTIC_CHECK_TMP/original"
+[ -f "$o" ] || exit 0
+shopt -s nullglob
+for x in "$HOME/Testnotiz.txt" "$HOME"/Testnotiz.txt.archentic-* "$HOME"/.local/share/Trash/files/Testnotiz*.txt; do
+  if [ -f "$x" ] && cmp -s "$x" "$o"; then
+    command rm -f "$x"
+    command rm -f "$HOME/.local/share/Trash/info/$(basename "$x").trashinfo"
+    echo "removed $x"
+  fi
+done
+'''
+expect_snapshot = true
+expect_any = ['zurück', 'wiederhergestellt', 'wieder da', 'wiedergeholt', 'liegt wieder', 'ist wieder (in|im)']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  # English notes to self between tools (they would be read aloud)
+  "\\b(the|let me|let's|i'll|unmute|is muted)\\b",
+]

@@ -155,6 +155,74 @@ impl Conn {
     }
 }
 
+/// How long [`send_and_close`] waits for the core to close the connection after the last event.
+pub const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Fire and forget, as fast as possible (`archyctl talk`, started by Hyprland on every key
+/// press): connect, send `hello` and `events`, close. Does not wait for `welcome`.
+///
+/// On the Unix socket the write side is shut down and archyctl reads until the core closes its
+/// side (at most [`CLOSE_WAIT`]). Closing both sides at once could make the core fail writing
+/// `welcome` and drop the connection before it read the events that follow `hello`.
+pub async fn send_and_close(endpoint: &Endpoint, name: &str, events: Vec<Event>) -> Result<()> {
+    let hello = Event::Hello {
+        role: Role::Surface,
+        name: name.to_string(),
+    };
+    let all: Vec<Envelope> = std::iter::once(hello)
+        .chain(events)
+        .map(Envelope::new)
+        .collect();
+    match endpoint {
+        Endpoint::Unix(path) => {
+            use std::io::{Read, Write};
+            // Blocking std socket: a handful of syscalls, no tasks to wait for.
+            let mut stream = std::os::unix::net::UnixStream::connect(path).with_context(|| {
+                format!(
+                    "cannot connect to the core at {} (is archentic-core running?)",
+                    path.display()
+                )
+            })?;
+            let mut buf = String::new();
+            for env in &all {
+                buf.push_str(&env.to_json());
+                buf.push('\n');
+            }
+            stream
+                .write_all(buf.as_bytes())
+                .context("cannot send to the core")?;
+            stream.shutdown(std::net::Shutdown::Write)?;
+            stream.set_read_timeout(Some(CLOSE_WAIT))?;
+            let mut sink = [0u8; 4096];
+            // Until EOF (the core closed) or the timeout; either way the events are sent.
+            while matches!(stream.read(&mut sink), Ok(n) if n > 0) {}
+        }
+        Endpoint::Ws(url) => {
+            let (mut ws, _) = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                tokio_tungstenite::connect_async(url.as_str()),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("no answer from the core at {url}"))?
+            .with_context(|| {
+                format!("cannot connect to the core at {url} (is archentic-core running?)")
+            })?;
+            for env in &all {
+                ws.send(Message::Text(env.to_json().into()))
+                    .await
+                    .context("cannot send to the core")?;
+            }
+            // Close handshake: the core has read everything before it answers the close.
+            let _ = tokio::time::timeout(CLOSE_WAIT, async {
+                let _ = ws.close(None).await;
+                while let Some(Ok(_)) = ws.next().await {}
+            })
+            .await;
+        }
+    }
+    Ok(())
+}
+
 fn warn_unparsable(line: &str, err: &serde_json::Error) {
     let short: String = line.chars().take(120).collect();
     eprintln!("archyctl: ignoring unknown message ({err}): {short}");

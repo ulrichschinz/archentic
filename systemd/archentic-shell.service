@@ -1,0 +1,21 @@
+# archentic shell: the strip at the bottom of the focused screen that shows what Agent Archy
+# hears, understood and answers. Needs the graphical session (Hyprland provides
+# graphical-session.target); the conversation works without it.
+[Unit]
+Description=archentic shell (strip at the bottom of the screen)
+Documentation=file://@REPO@/docs/plans/step4-contract.md
+PartOf=graphical-session.target
+After=graphical-session.target archentic-core.service
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/archentic-shell
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=5
+
+[Install]
+WantedBy=graphical-session.target

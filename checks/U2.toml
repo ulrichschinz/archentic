@@ -1,0 +1,61 @@
+# U2 from docs/EMMA-TEST.md: control the desktop.
+# Changes the running desktop for a moment; restore puts windows, focus and theme back.
+id = "U2"
+title = "Desktop steuern"
+from_step = 5
+source = "check"
+note = """
+Windows: setup opens two small kitty windows (class archentic-check, they only wait) on the
+current workspace, so "the windows here" are at least three. Afterwards all tiled windows of that
+workspace must be in one Hyprland group (stacked/tabbed). restore takes them out of the group,
+closes the test windows and gives the focus back.
+
+Theme: if the theme already is sol, setup switches to another one first. restore sets the
+theme that was active before the check.
+"""
+timeout_ms = 180000
+max_total_ms = 120000
+
+[[ask]]
+text = "Leg die Fenster hier hintereinander."
+setup = '''
+python3 lib/desktop_state.py save "$ARCHENTIC_CHECK_TMP/before.json" &&
+python3 lib/desktop_state.py open-windows 2 "$ARCHENTIC_CHECK_TMP/before.json" &&
+python3 lib/desktop_state.py save "$ARCHENTIC_CHECK_TMP/windows.json"
+'''
+verify = 'python3 lib/desktop_state.py verify stacked "$ARCHENTIC_CHECK_TMP/windows.json"'
+restore = '''
+rc=0
+python3 lib/desktop_state.py restore "$ARCHENTIC_CHECK_TMP/windows.json" windows || rc=1
+python3 lib/desktop_state.py close-windows "$ARCHENTIC_CHECK_TMP/before.json" || rc=1
+python3 lib/desktop_state.py restore "$ARCHENTIC_CHECK_TMP/before.json" windows || rc=1
+exit $rc
+'''
+expect_snapshot = true
+expect_any = ['hintereinander', 'gruppe', 'gestapelt', 'reiter', 'tabs?\b', 'übereinander']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  # English notes to self between tools (they would be read aloud)
+  "\\b(the|let me|let's|i'll|unmute|is muted)\\b",
+  '\b(drück|tipp)\w*\b[^.]{0,30}\b(super|mod|strg|alt)\b',
+]
+
+[[ask]]
+text = "Wechsel das Theme auf Sol."
+setup = '''
+python3 lib/desktop_state.py save "$ARCHENTIC_CHECK_TMP/theme.json" &&
+python3 lib/desktop_state.py avoid-theme sol
+'''
+verify = 'python3 lib/desktop_state.py verify theme sol'
+restore = 'python3 lib/desktop_state.py restore "$ARCHENTIC_CHECK_TMP/theme.json" theme'
+expect_snapshot = true
+expect_any = ['\bsol\b']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  # English notes to self between tools (they would be read aloud)
+  "\\b(the|let me|let's|i'll|unmute|is muted)\\b",
+]

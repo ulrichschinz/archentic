@@ -35,9 +35,45 @@ name = "action_log"
 description = "The last N entries of the action log"
 risk = "read"
 
+[[tool]]
+name = "snapshots"
+description = "Snapshots of root and home, or in which snapshots a file exists"
+risk = "read"
+
+[[tool]]
+name = "restore_from_snapshot"
+description = "Bring a file or folder back from a snapshot (the current version is moved aside)"
+risk = "change"
+
+[[tool]]
+name = "settings"
+description = "Agent Archy's own voice and speaking speed (get reads, set changes audio.toml)"
+risk = "change"
+
+[[tool]]
+name = "stage_show"
+description = "Put cards (text, image, gallery, document, choice) on the stage in the middle of the screen"
+risk = "read"
+
+[[tool]]
+name = "stage_update"
+description = "Change one card on the stage (title, text, items, page, chosen)"
+risk = "read"
+
+[[tool]]
+name = "stage_clear"
+description = "Empty the stage"
+risk = "read"
+
+[[tool]]
+name = "stage_state"
+description = "What is on the stage, with a short German summary"
+risk = "read"
+
 [paths]
 config = "~/.config/archentic/core.toml"
 data = "~/.local/share/archentic/"
+cache = "~/.cache/archentic/core/"
 
 [check]
 command = "archyctl status"

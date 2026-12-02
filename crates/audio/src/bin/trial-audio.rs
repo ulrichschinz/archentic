@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use archentic_audio::pw::{
     self, CaptureSpec, PlaySource, PlaybackSpec, StreamOpts, ms, ticks_to_ms,
 };
-use archentic_audio::{cpal_io, http, signal};
+use archentic_audio::{http, signal};
 use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
@@ -86,11 +86,6 @@ enum Cmd {
     },
     /// Send a WAV file to the STT service.
     Stt { file: PathBuf },
-    /// Same start-up measurements through cpal (ALSA → pipewire-alsa) for comparison.
-    Cpal {
-        #[arg(long, default_value_t = 3)]
-        runs: usize,
-    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -146,7 +141,6 @@ fn main() -> Result<()> {
             save,
         } => tts(&opts, &text, &voice, gain, prewarm, save),
         Cmd::Stt { file } => stt(&file),
-        Cmd::Cpal { runs } => cpal(runs),
     }
 }
 
@@ -516,34 +510,5 @@ fn tts(
         signal::write_wav(&path, http::TTS_PCM_RATE, &received)?;
         println!("saved {}", path.display());
     }
-    Ok(())
-}
-
-fn cpal(runs: usize) -> Result<()> {
-    let (mut rec_first, mut rec_nonzero, mut play_first) = (vec![], vec![], vec![]);
-    for i in 0..runs {
-        let (r, _) = cpal_io::record(16_000, 0.5)?;
-        let p = cpal_io::play(48_000, vec![0; 9_600])?;
-        println!(
-            "run {}: record [{}] first callback {} ({} frames, non-zero {}, reported delay {}), play [{}] first callback {} ({} frames, reported delay {})",
-            i + 1,
-            r.device,
-            opt_ms(r.first_callback),
-            r.first_frames,
-            opt_ms(r.first_nonzero),
-            opt_ms(r.reported_delay),
-            p.device,
-            opt_ms(p.first_callback),
-            p.first_frames,
-            opt_ms(p.reported_delay),
-        );
-        rec_first.extend(r.first_callback.map(ms));
-        rec_nonzero.extend(r.first_nonzero.map(ms));
-        play_first.extend(p.first_callback.map(ms));
-    }
-    println!();
-    stats("cpal capture: start → first callback", &mut rec_first);
-    stats("cpal capture: start → first non-zero", &mut rec_nonzero);
-    stats("cpal playback: start → first callback", &mut play_first);
     Ok(())
 }

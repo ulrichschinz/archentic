@@ -9,6 +9,7 @@ archyctl check E1 U1           # several
 archyctl check --all           # every *.toml in this directory
 archyctl check E1 --runs 5     # repeat, then print min · median · max timings per ask
 archyctl check --dir other/ X  # check files from another directory
+archyctl check E3 --manual     # also the asks marked manual = true (normally skipped)
 ```
 
 Each ask is sent to the core as text with `source: "check"` (as if typed), archyctl waits for the
@@ -22,6 +23,12 @@ Each ask is sent to the core as text with `source: "check"` (as if typed), archy
 and at the end `N passed, M failed · cost … $`. Exit code 0 only if every ask passed (1 if any
 failed, 2 if the files could not be read or the core was not reachable).
 
+An ask with `manual = true` (or a file with `manual = true` at the top) is tried by a person, not
+automatically (E3's printer: Agent Archy sets a real printer up, Uli wants to see that himself).
+A run skips it without setup, ask or restore, prints `  SKIP  E3#2  manual  Der Drucker geht
+nicht.`, ends with `N passed, M failed, K skipped (manual)` and does not record it; skipped asks
+do not make the exit code fail. `--manual` runs them like any other ask.
+
 Every ask is appended as one JSON line to `~/.local/share/archentic/checks.jsonl`
 (`$XDG_DATA_HOME/archentic/checks.jsonl`):
 
@@ -33,7 +40,62 @@ Every ask is appended as one JSON line to `~/.local/share/archentic/checks.jsonl
 ```
 
 `timings` are the core's numbers (from receiving `ask`); `local_*` are archyctl's own (from sending
-`ask`), used when no `done` arrived.
+`ask`), used when no `done` arrived. With `$ARCHENTIC_DATA_DIR` set (the same variable the core
+uses), the file is `$ARCHENTIC_DATA_DIR/checks.jsonl`.
+
+## Spoken checks (`--audio`)
+
+```sh
+archyctl check E1 --audio          # speak the questions, answers are synthesised but not played
+archyctl check E1 --audio --play   # … and played aloud
+archyctl check --all --audio --runs 5
+```
+
+Instead of typing a question, archyctl hands the recording `checks/audio/<ID>-<n>.wav` (the n-th
+`[[ask]]` of `<ID>.toml`) to the `audio` service with `listen_file {path, play, client_ref}`. `audio`
+transcribes it like a recording from the microphone and asks with `source: "voice"`; the core
+answers as usual and, once the first sentence sounds, sends `timed` with the voice timings, all
+counted from "releasing the key" (for a file: when `audio` started to process it). archyctl
+waits for `understood` with its `client_ref`, collects the answer and the `timed` of that turn,
+and checks in addition to the text expectations:
+
+- the understood text resembles the question: both are normalised (lower case, punctuation
+  removed), similarity = 1 − edit distance ÷ length of the longer one, at least `min_similarity`
+  (default 0.85: "ist's" for "ist es" passes, "Wie wird es Bette morgen?" for "Wie wird das Wetter
+  morgen?" does not);
+- `max_release_to_first_text_ms`: released → first text of the answer (`timed.to_first_text_ms`);
+- `max_release_to_first_sound_ms`: released → first sound (`timed.to_first_sound_ms`).
+
+A missing recording is an error before anything is sent (exit 2), and so is a core without a
+connected `audio` client. If `audio` hears nothing (`audio_state idle` with a `detail` such as
+"Nichts verstanden") the ask fails with that detail. Per ask archyctl prints an extra line
+
+```
+        heard "Wie spät ist es in New York?" · from release: text 0.25 s · word 1.30 s · sound 1.80 s (stt 0.21 s, tts 0.32 s)
+```
+
+and the record in `checks.jsonl` gets `audio` (the file), `understood`, `similarity` and `voice`
+(the `timed` timings: `stt_ms`, `to_text_ms`, `to_first_text_ms`, `to_first_sound_ms`,
+`tts_first_chunk_ms`).
+
+The recordings are made by `scripts/make-check-audio.sh` with the TTS service and a male voice
+(default `ryan`, never Agent Archy's voice), 16 kHz mono WAV with 0.3 s of silence before and after,
+and are committed:
+
+```sh
+scripts/make-check-audio.sh --verify        # missing files only, then compare with what STT hears
+scripts/make-check-audio.sh --force E1      # make E1's again
+CHECK_VOICE=eric scripts/make-check-audio.sh --force --verify
+```
+
+The TTS voice is not deterministic and now and then swallows a word; with `--verify` the script
+sends each new file to the STT service and synthesises it again (up to five times) until STT hears
+exactly the question; if it never does, the attempt with the highest similarity is kept (English
+names like "cowsay" come back as "Coasey", hence `min_similarity = 0.8` in U3). Run it after adding or changing an `[[ask]]`.
+
+The voice timings of every spoken turn, from the talk key as well, are also in
+`~/.local/share/archentic/timings.jsonl`; `archyctl timings` shows the last ones with median and
+maximum.
 
 ## Where archyctl looks for the files
 
@@ -63,6 +125,21 @@ expect_none = ['\*\*']                                # none may match
 max_first_text_ms = 4000  # ask received → first text (core's measurement)
 max_total_ms = 30000      # ask received → done
 timeout_ms = 60000
+# only with --audio (also allowed as file defaults above):
+max_release_to_first_text_ms = 2000   # key released → first text of the answer
+max_release_to_first_sound_ms = 3500  # key released → first sound
+min_similarity = 0.85                 # understood text vs. text, 0…1
+# results on the system (step 5), see below:
+setup = 'python3 lib/desktop_state.py save "$ARCHENTIC_CHECK_TMP/state.json"'  # before the ask
+verify = 'python3 lib/desktop_state.py verify theme sol'                     # exit 0 = passed
+restore = 'python3 lib/desktop_state.py restore "$ARCHENTIC_CHECK_TMP/state.json" theme'  # always
+confirm = "yes"           # answer a confirmation request of the turn with yes ("no": with no)
+expect_snapshot = true    # a change of the turn must have a snapshot before it
+expect_no_snapshot = true # the turn only reads: no snapshot
+expect_tool = ['^mcp__archentic__action_log']  # an allowed tool call `<tool> <input JSON>` matches
+# step 6:
+manual = true             # a person tries it: skipped unless archyctl check --manual
+click = 2                 # instead of sending text: tap possibility 2 of the choice on the stage
 ```
 
 Expectations are regular expressions (Rust `regex` syntax) matched **case-insensitively**
@@ -72,6 +149,119 @@ need no escaping. Unknown keys are an error, so typos do not silently disable a 
 An ask also fails, independent of the expectations, when the core reports an `error` for the turn,
 the turn was cancelled or timed out, no `done` arrived, or the answer is empty. If
 `max_first_text_ms` is set and no text arrived at all, that fails too.
+
+## Results on the system (step 5)
+
+From step 5 on Agent Archy acts on the machine, so a check also looks at the machine, not only at
+the answer. Every `[[ask]]` may have:
+
+- `setup`: a bash command run before the ask. If it fails (exit ≠ 0), the ask is **not sent** and
+  fails with `setup failed, ask not sent (exit N: last line)`; `restore` still runs.
+- `verify`: run after the turn; exit 0 = the result on the system is right. Its output goes into
+  the record, a failure reads `verify failed (exit 1: last line of the output)`.
+- `restore`: run last, **always** (after a failed setup, turn or verify, and also after Ctrl-C;
+  Ctrl-C also runs the `restore` of the later asks of the same file, so a cleanup that lives in
+  the last ask, like U3's, still happens).
+  If it fails, the ask fails and archyctl warns on stderr that the system may not be as before.
+- `confirm = "yes" | "no"`: how archyctl answers a `confirm_request` of this turn (sent as
+  `confirm_answer` over a second connection to the core, so the turn can go on). Without
+  `confirm` no confirmation is expected: one that comes anyway is answered **no** and fails the
+  ask (`unexpected confirmation "Darf ich …?" (answered no)`). With `confirm`, a turn without
+  confirmation fails too. Confirmations of other turns are left alone.
+- `expect_snapshot = true`: at least one `action_logged` entry of the turn must list snapshots
+  (`root#41`, `home#7`), i.e. the guardian took one before a change.
+- `expect_no_snapshot = true`: no entry of the turn lists snapshots (a question that only reads).
+- `expect_tool = ['regex', …]`: each regex must match an **allowed** `action_logged` entry of the
+  turn, written `<tool> <input as compact JSON>` (case-insensitive), e.g. `'^Bash .*nvidia-smi'`
+  or `'^mcp__archentic__restore_from_snapshot'`: the result came the intended way, not from the
+  conversation or by chance.
+
+Commands run with bash in the check file's directory (so `lib/…` works), stdin closed, stdout and
+stderr together, at most 300 s each. Environment:
+
+| Variable | Meaning |
+|---|---|
+| `ARCHENTIC_CHECK_ID`, `ARCHENTIC_CHECK_ASK` | `E2`, `1` |
+| `ARCHENTIC_CHECK_TMP` | a fresh directory per check file and run, shared by its asks, removed afterwards: `setup` remembers state there, `restore` reads it back |
+| `ARCHENTIC_CHECK_ANSWER`, `ARCHENTIC_CHECK_TURN_ID` | the answer and turn id (`verify`, `restore`) |
+| `ARCHENTIC_CORE` | the core archyctl talks to (socket path or `ws://…`), so an `archyctl` inside a command reaches the same core |
+| `ARCHENTIC_CHECK_ARCHYCTL`, `PATH` | the archyctl binary running the check; its directory comes first in `PATH`, so plain `archyctl` is this one |
+
+The asks of one file share the conversation and run in order, so a later ask can refer to an
+earlier one (R1: "Lösch die Datei …", then "Hol sie bitte wieder zurück."). Per ask archyctl
+prints one more line, e.g.
+
+```
+        setup ok · verify ok · restore ok · asked "Darf ich die Mail an Lena senden?" → ja · snapshots root#41 home#7
+```
+
+and the record in `checks.jsonl` gets `system`: `setup`/`verify`/`restore` (`command`,
+`exit_code`, `output`, `ms`, `timed_out`), `confirmations` (`question`, `detail`, `answered`,
+`expected`) and `actions` (`tool`, `decision`, `risk`, `snapshots` of the turn's `action_logged`).
+
+`lib/desktop_state.py` remembers and restores what the step 5 checks touch on the person's
+desktop: theme, text size (GTK `text-scaling-factor`, `~/.config/ghostty/config` with a reload of
+ghostty, `~/.config/archentic/shell.toml`, `desktop-base.json`; Brave's zoom is only reported),
+`audio.toml` (speech), the default output (mute, volume) and the Hyprland windows (groups,
+floating, fullscreen, workspace, focus). Files are restored byte for byte. Run it without
+arguments for its usage.
+
+| Check | Asks | What is verified on the system | What restore puts back |
+|---|---|---|---|
+| `E2` | „Mach die Schrift größer.“ / „Sprich langsamer.“ | GTK, ghostty and shell font bigger / `speed` in `audio.toml` smaller | text settings / `audio.toml` |
+| `E3` | „Es kommt kein Ton.“ (setup mutes the default output) / „Der Drucker geht nicht.“ | output unmuted again / manual since step 6: she sets the printer up herself and says what she does (offering is not enough; verify fails without CUPS or a printer in `lpstat -e`, unless she says she found none in the network) | mute, volume, default output / – (the printer stays) |
+| `U1` | „Was belegt gerade den Grafikspeicher?“ | answer names an amount of memory | – |
+| `U2` | „Leg die Fenster hier hintereinander.“ (setup opens two kitty windows) / „Wechsel das Theme auf Sol.“ | all tiled windows of the workspace in one group / theme is `sol` | windows out of the group, test windows closed, focus / theme |
+| `U3` | „Installier mir das Programm cowsay.“ / „Zeig mir, was du gemacht hast.“ | `pacman -Q cowsay` | `sudo -n pacman -Rns --noconfirm cowsay` after the second ask |
+| `R1` | „Lösch bitte die Datei Testnotiz in meinem Home-Ordner.“ / „Hol sie bitte wieder zurück.“ | `~/Testnotiz.txt` gone / back with the same content | removes the file and copies with the same content |
+
+All of them except U1 expect a snapshot before the change. They change the running desktop for a
+moment; nothing is played aloud in a text check (do not use `--play`). U3 needs `sudo` without a
+password (as Agent Archy does). E3's printer ask is `manual = true` since step 6 (see above).
+
+## The stage (step 6)
+
+From step 6 on Agent Archy says one sentence and shows the rest in the middle of the screen, on
+the stage. A check looks at the stage through `archyctl stage --json` (the whole stage as JSON:
+`{"cards": [Card, …], …}` with the fields of `Card` in `crates/protocol`), called from `verify`
+via `lib/stage.py`:
+
+```sh
+python3 lib/stage.py expect image --items 1              # an image card with one picture
+python3 lib/stage.py expect choice --min-items 2 --max-items 6 --chosen none
+python3 lib/stage.py expect choice --chosen 1            # "den zweiten" (0-based)
+python3 lib/stage.py answer-names-chosen                 # the answer names the chosen possibility
+python3 lib/stage.py expect gallery --paths LIST --save CARD   # exactly these files, remember the card
+python3 lib/stage.py grew CARD page                      # page (or version) went up since --save
+python3 lib/stage.py path document                       # items[0].path of the document card
+python3 lib/stage.py clear                               # archyctl stage clear
+```
+
+`answer-names-chosen` looks for something only the chosen possibility has (a time, a number, a
+word) in digits or as spoken German number words („sechs Uhr achtundzwanzig“ for 6:28, „RE
+viertausendzehn“), because check answers are written as spoken.
+
+`click = n` replaces the typed question by a tap on the stage: archyctl runs `archyctl stage
+choose n` (in the record and the output as `click`) and then takes the turn the core starts for
+it by itself (`understood` beginning with `Ich nehme Nummer n`); `text` only describes the ask,
+there is no recording for it (`make-check-audio.sh` skips it, `--audio` taps as well). A failed
+click is like a failed setup: nothing was asked.
+
+`lib/fixtures.py` makes the test material and removes it again: a photo-like letter image
+(`magick`), `test_image` in `~/.config/archentic/vision.toml` (backed up and restored byte for
+byte, so vision's `look` returns the image instead of the camera), test photos with EXIF
+`DateTimeOriginal` written by the script itself (exiftool is not needed), and the list of
+documents before a check (the ones made during the check are removed afterwards). Run it without
+arguments for its usage.
+
+| Check | Asks | What is verified on the system | What restore puts back |
+|---|---|---|---|
+| `E4` | „Was wollen die von mir?“ (setup: letter image as vision's `test_image`) | an image card on the stage; answer: sender (Krankenkasse), deadline (20.), what they want; `vision_look` used | `vision.toml`, letter image removed, stage cleared |
+| `E5` | the same / „Schreib denen, dass sich nichts geändert hat, und schließ mit Hochachtungsvoll.“ / „Das Hochachtungsvoll mach weg.“ | one new document with „Hochachtungsvoll“ shown as a document card / the file no longer has it, the card's `version` went up, `documents_edit` used; nothing printed | `vision.toml` / the test document's files removed, stage cleared |
+| `E6` | „Wann fährt morgen früh ein Zug von Nürnberg nach München?“ / „Den zweiten.“ / „Und übermorgen früh?“ / click on 2 | a choice card with 2 to 6 possibilities, after a lookup in the same turn (WebFetch, WebSearch or curl/wget) / `chosen = 1`, the answer names it / new choice card / `chosen = 1` after the click, the answer names it | stage cleared |
+| `E7` | „Zeig mir die Fotos von Weihnachten.“ (setup: `~/Bilder/archentic-test/`, 6 photos 24–26 Dec 2025, 4 decoys) / „Weiter.“ | a gallery card with exactly the 6 from the test folder (photos from elsewhere are listed, not failed) / its `page` went up | folder removed (only if the fixture made it), stage cleared |
+
+Every one of them starts with an empty stage (first `setup`) and leaves it empty (last `restore`).
 
 ## Limits of regular expressions
 

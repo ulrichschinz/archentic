@@ -1,0 +1,35 @@
+# Module manifest (format see docs/MODULES.md). Installed to ~/.config/archentic/modules.d/.
+manifest = 0
+name = "audio"
+kind = "surface"
+description = "Push-to-talk recording through PipeWire, STT, and spoken answers through TTS"
+version = "0.1.0"
+unit = "archentic-audio.service"
+languages = ["de"]
+
+[[interface]]
+type = "events"
+side = "client"
+endpoint = "unix:$XDG_RUNTIME_DIR/archentic/core.sock"
+protocol = 0
+role = "surface"
+
+[[interface]]
+type = "http"
+side = "client"
+api = "openai"
+endpoint = "http://127.0.0.1:8881/v1"
+paths = ["/v1/audio/transcriptions"]
+
+[[interface]]
+type = "http"
+side = "client"
+api = "openai"
+endpoint = "http://127.0.0.1:8880/v1"
+paths = ["/v1/audio/speech"]
+
+[paths]
+config = "~/.config/archentic/audio.toml"
+
+[check]
+command = "archyctl status"

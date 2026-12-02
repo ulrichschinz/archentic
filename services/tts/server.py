@@ -38,6 +38,9 @@ DEFAULT_FORMAT = os.environ.get("TTS_DEFAULT_FORMAT", "mp3").lower()
 MAX_INPUT_CHARS = int(os.environ.get("TTS_MAX_INPUT_CHARS", "4096"))
 MAX_WAITING = int(os.environ.get("TTS_MAX_WAITING", "8"))
 REQUEST_TIMEOUT = int(os.environ.get("TTS_REQUEST_TIMEOUT", "600"))
+# Holt der Client so lange nichts mehr ab, hat er aufgegeben: ffmpeg wird beendet und die GPU
+# frei. Nur ein Netz unter ClosingStreamingResponse (das ein Auflegen sofort bemerkt).
+STALL_TIMEOUT = float(os.environ.get("TTS_STALL_TIMEOUT", "10"))
 API_KEY = os.environ.get("TTS_API_KEY", "")
 
 SAMPLE_RATE = 24000
@@ -256,16 +259,56 @@ def speech(body: SpeechRequest, request: Request):
     watchdog.start()
     threading.Thread(target=feed, daemon=True).start()
 
+    # Wie lange der Client schon nichts mehr abholt (nicht: wie lange ffmpeg nichts liefert).
+    reader = {"in_read": False, "last": time.monotonic(), "done": False}
+
+    def stall_guard():
+        while not reader["done"]:
+            time.sleep(1)
+            if not reader["in_read"] and time.monotonic() - reader["last"] > STALL_TIMEOUT:
+                log.warning("Client holt seit %.0f s nichts mehr ab, Stream abgebrochen", STALL_TIMEOUT)
+                ffmpeg.kill()
+                return
+
+    threading.Thread(target=stall_guard, daemon=True).start()
+
+    def stop():
+        reader["done"] = True
+        watchdog.cancel()
+        ffmpeg.kill()
+        ffmpeg.wait()
+
     def body_iter():
         try:
-            while data := ffmpeg.stdout.read(8192):
+            while True:
+                reader["in_read"] = True
+                data = ffmpeg.stdout.read(8192)
+                reader["in_read"] = False
+                reader["last"] = time.monotonic()
+                if not data:
+                    break
                 yield data
         finally:
-            watchdog.cancel()
-            ffmpeg.kill()
-            ffmpeg.wait()
+            stop()
 
-    return StreamingResponse(body_iter(), media_type=content_type)
+    return ClosingStreamingResponse(body_iter(), on_close=stop, media_type=content_type)
+
+
+class ClosingStreamingResponse(StreamingResponse):
+    """Ruft `on_close` auf, sobald die Antwort endet, auch wenn der Client mittendrin auflegt.
+
+    Starlette schliesst den Stream dann nicht selbst (ClientDisconnect), der Generator bliebe bis
+    zur naechsten Speicherbereinigung offen und mit ihm ffmpeg und die GPU-Sperre."""
+
+    def __init__(self, content, on_close, **kwargs):
+        super().__init__(content, **kwargs)
+        self.on_close = on_close
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.on_close()
 
 
 if __name__ == "__main__":

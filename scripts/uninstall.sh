@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Remove the archentic installation of the current user.
 #
-#   scripts/uninstall.sh   stop and disable archentic.target, core and thinker; remove their units,
-#                          the binaries in ~/.local/bin and the module manifests installed from the repo
+#   scripts/uninstall.sh   stop and disable archentic.target, core, thinker, audio, the capability
+#                          modules (desktop, vision, files, documents) and shell; remove
+#                          their units, the binaries in ~/.local/bin and the module manifests
+#                          installed from the repo
 #
 # Kept on purpose:
 #   - stt.service and tts.service (they existed before archentic and serve other clients too)
-#   - settings in ~/.config/archentic/ (except the manifests from config/modules.d/)
+#   - settings in ~/.config/archentic/ (except the manifests from config/modules.d/), audio.toml and
+#     shell.toml too
 #   - the person's data in ~/.local/share/archentic/ (requests, logs, conversation)
 #   - the repo mirror home/.config/systemd/user/ (remove the files there by hand if the removal is
 #     meant to stay, so the mirror matches ~ again)
@@ -17,12 +20,18 @@ BIN_DIR="$HOME/.local/bin"
 UNIT_DIR="$HOME/.config/systemd/user"
 MODULES_DIR="$HOME/.config/archentic/modules.d"
 
-BINARIES=(archentic-core archyctl)
-UNITS=(archentic.target archentic-core.service archentic-thinker-claude.service)
+CAPABILITIES=(desktop vision files documents)
+BINARIES=(archentic-core archyctl archentic-audio archentic-shell)
+UNITS=(archentic.target archentic-core.service archentic-thinker-claude.service archentic-audio.service
+       archentic-shell.service)
+for cap in "${CAPABILITIES[@]}"; do
+    BINARIES+=("archentic-$cap")
+    UNITS+=("archentic-$cap.service")
+done
 
 case "${1:-}" in
     "") ;;
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "uninstall.sh: unknown option: $1" >&2; exit 2 ;;
 esac
 
@@ -45,8 +54,12 @@ for b in "${BINARIES[@]}"; do
 done
 
 log "remove manifests installed from config/modules.d/"
-for m in "$REPO"/config/modules.d/*.toml; do
-    [[ -e "$m" ]] || continue
+# the capability manifests too, also when this checkout has no such module
+shopt -s nullglob
+manifests=("$REPO"/config/modules.d/*.toml)
+shopt -u nullglob
+for cap in "${CAPABILITIES[@]}"; do manifests+=("$REPO/config/modules.d/$cap.toml"); done
+for m in "${manifests[@]}"; do
     command rm -f "$MODULES_DIR/$(basename "$m")"
 done
 

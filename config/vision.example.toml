@@ -1,0 +1,20 @@
+# Settings of archentic-vision. Copy to ~/.config/archentic/vision.toml and change what you need;
+# every field is optional (the values below are the defaults). The file is read again on every
+# picture, so changes apply without a restart.
+
+# The webcam (NexiGo N930AF on machine). List cameras: v4l2-ctl --list-devices
+device = "/dev/video0"
+
+# Seconds the camera runs before the picture is taken, so exposure and focus settle.
+warmup_s = 1.0
+
+# Longest side of the stored JPEG in pixels (smaller pictures are not enlarged).
+max_side = 1600
+
+# What the camera delivers (v4l2-ctl -d /dev/video0 --list-formats-ext). If the camera refuses
+# format or size, the module tries once more with the camera's defaults. "" = camera default.
+input_format = "mjpeg"
+video_size = "1920x1080"
+
+# For checks: deliver this picture instead of one from the camera (e.g. a test letter).
+# test_image = "~/archentic-test/brief.png"

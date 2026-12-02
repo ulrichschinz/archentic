@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 pub const ACTION_LOG_FILE: &str = "action-log.jsonl";
 pub const CONVERSATION_FILE: &str = "conversation.jsonl";
 pub const STATE_FILE: &str = "state.json";
+pub const TIMINGS_FILE: &str = "timings.jsonl";
 
 /// Inputs larger than this (as JSON text) are shortened in the action log.
 const MAX_INPUT_CHARS: usize = 4000;
@@ -47,6 +48,10 @@ impl Store {
         self.dir.join(CONVERSATION_FILE)
     }
 
+    pub fn timings_path(&self) -> PathBuf {
+        self.dir.join(TIMINGS_FILE)
+    }
+
     /// The one conversation id, created on first start and kept in `state.json`.
     pub fn conversation_id(&self) -> Result<String> {
         let path = self.dir.join(STATE_FILE);
@@ -71,6 +76,11 @@ impl Store {
 
     pub fn append_conversation(&self, record: &serde_json::Value) -> Result<()> {
         append_line(&self.conversation_path(), &record.to_string())
+    }
+
+    /// One line `{ts_ms, turn_id, text, timings}` per spoken turn (read by `archyctl timings`).
+    pub fn append_timing(&self, record: &serde_json::Value) -> Result<()> {
+        append_line(&self.timings_path(), &record.to_string())
     }
 
     /// The last `limit` entries of the action log, oldest first.
@@ -129,6 +139,8 @@ mod tests {
         for i in 0..10 {
             store
                 .append_action(&ActionEntry {
+                    risk: None,
+                    snapshots: Vec::new(),
                     ts_ms: i,
                     turn_id: None,
                     kind: "tool".into(),

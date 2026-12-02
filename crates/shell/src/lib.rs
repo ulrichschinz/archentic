@@ -1,6 +1,17 @@
-//! archentic shell. In step 3 this crate only holds the trial programs
-//! `trial-overlay` (trial a) and `trial-webview` (trial b); the real shell follows in step 4.
-//! See `TRIALS.md` for the results.
+//! archentic shell: the strip at the bottom of the screen (`archentic-shell`, step 4) plus the
+//! step 3 trial programs `trial-overlay` (trial a) and `trial-webview` (trial b), see `TRIALS.md`.
+//!
+//! - [`display`]: what the strip shows, a pure state machine (unit-tested)
+//! - [`config`]: `shell.toml` (`text_scale`) and the style sheet
+//! - [`net`]: the connection to the core in its own thread
+//! - [`stage`]: the big surface in the middle (step 6): when it shows, where it takes clicks
+//! - [`figure`]: Agent Archy's pictures at the left of the strip (step 6)
+
+pub mod config;
+pub mod display;
+pub mod figure;
+pub mod net;
+pub mod stage;
 
 use std::ffi::CStr;
 use std::time::Duration;

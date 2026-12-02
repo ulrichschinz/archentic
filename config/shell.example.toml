@@ -1,0 +1,8 @@
+# Settings of archentic-shell (the strip at the bottom of the screen). Installed to
+# ~/.config/archentic/shell.toml when missing (scripts/install.sh); every field is optional (the
+# values below are the defaults). The shell only reads this file and picks up changes within a
+# second.
+
+# Size of the text in the strip: 1.0 = normal, 0.5 to 3.0. Agent Archy changes it together with
+# the rest of the desktop ("Mach die Schrift größer", desktop module, text_scale_set).
+text_scale = 1.0

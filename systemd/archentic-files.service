@@ -1,0 +1,20 @@
+# archentic files: capability "files" — finds photos and documents by name and date as an MCP
+# tool on 127.0.0.1:8894/mcp; the core offers it to the thinker as files_find. Read-only;
+# hidden folders and secrets directories (guardian.toml) are never searched.
+[Unit]
+Description=archentic files (find photos and documents)
+Documentation=file://@REPO@/docs/plans/step6-contract.md
+PartOf=archentic.target
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/archentic-files
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
+
+[Install]
+WantedBy=archentic.target

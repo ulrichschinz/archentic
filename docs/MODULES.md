@@ -62,9 +62,13 @@ Jedes Modul bringt genau fünf Dinge mit:
 
 Eine TOML-Datei je Modul in `~/.config/archentic/modules.d/<name>.toml`. Die Vorlagen der
 vorhandenen Module liegen im Repo unter `config/modules.d/` und werden von `scripts/install.sh`
-installiert. In Schritt 3 ist das Manifest Beschreibung und Grundlage für Prüfungen; der Kern liest
-den Ordner noch nicht. Ab Schritt 5 nimmt er neue Manifeste auf, auch im laufenden Betrieb (ohne
-Neustart).
+installiert. Der Kern liest den Ordner beim Start und danach alle 2 s wieder (Schlüssel
+`modules_dir` in `core.toml`): Neue Manifeste mit `kind = "capability"` und einer MCP-Schnittstelle
+verbindet er im laufenden Betrieb, ohne Neustart, und bietet ihre Werkzeuge dem Denker als
+`<modul>_<werkzeug>` an; entfernte verschwinden wieder. Ungültige Manifeste: WARN im Journal,
+übersprungen. `archyctl modules` zeigt alle Module mit Zustand und Werkzeugen. Die Unit eines
+Moduls gehört zu `archentic.target` (`WantedBy=`), wird aber von `install.sh` einzeln eingeschaltet
+(nicht über `Also=`).
 
 ### Felder
 
@@ -98,9 +102,10 @@ Neustart).
 
 **`[[tool]]` und Risikoklassen**
 
-Jedes Werkzeug einer Fähigkeit nennt seine Risikoklasse. Der Wächter v0 benutzt sie noch nicht (er
-erlaubt fast alles, Entscheidung 9), protokolliert sie aber mit. Spätere Regeln nach den
-Sicherheitsprüfungen setzen hier an, ohne dass ein Modul neu gebaut werden muss.
+Jedes Werkzeug einer Fähigkeit nennt seine Risikoklasse; ohne Angabe gilt `change`. Seit Schritt 5
+benutzt der Wächter sie: `read` geschieht einfach, `change` und `final` bekommen vor der ersten
+Änderung einer Runde je einen Snapshot von `root` und `home`, `outside` fragt vorher
+(`docs/plans/step5-contract.md`). Die Spalte rechts ist die weitere Richtung.
 
 | `risk` | Bedeutung | spätere Regel (Richtung, nicht beschlossen) |
 |---|---|---|
@@ -188,7 +193,7 @@ remote = "https://<machine>.<tailnet>.ts.net:8444/v1"
 url = "http://127.0.0.1:8881/health"
 ```
 
-Eine künftige Fähigkeit (Schritt 5) sähe so aus:
+Eine Fähigkeit, gekürzt (vollständig: `config/modules.d/desktop.toml`):
 
 ```toml
 manifest = 0
@@ -196,27 +201,27 @@ name = "desktop"
 kind = "capability"
 description = "Windows, workspaces, theme and font size through Hyprland"
 version = "0.1.0"
-unit = "archentic-capability-desktop.service"
+unit = "archentic-desktop.service"
 languages = []
 
 [[interface]]
 type = "mcp"
 side = "server"
-endpoint = "http://127.0.0.1:8891/mcp"
+endpoint = "http://127.0.0.1:8892/mcp"
 mcp_server = "desktop"
 
 [[tool]]
-name = "list_windows"
+name = "windows"
 description = "Open windows with title, program and workspace"
 risk = "read"
 
 [[tool]]
-name = "set_theme"
+name = "theme_set"
 description = "Switch wallpaper and colours"
 risk = "change"
 
 [check]
-url = "http://127.0.0.1:8891/health"
+url = "http://127.0.0.1:8892/health"
 ```
 
 ## 3. Die Schnittstellen
@@ -247,7 +252,18 @@ Belegte Ports (neue Module nehmen den nächsten freien ab 8891 und tragen ihn hi
 | 8765 | Präsentation (kein Modul) |
 | 8880 | `tts` |
 | 8881 | `stt` |
-| 8890 | `core` (Ereignisse, MCP) |
+| 8890 | `core` (Ereignisse, MCP, Bühne: `/stage/` und `/stage/file/<token>`) |
+| 8892 | `desktop` (MCP) |
+| 8893 | `vision` (MCP) |
+| 8894 | `files` (MCP) |
+| 8895 | `documents` (MCP) |
+
+Der Kern liefert unter `http://127.0.0.1:8890/stage/` die Bühne als Webseite aus (eingebettet, ohne
+Bau-Schritt) und unter `/stage/file/<token>` nur die Dateien, die gerade auf der Bühne liegen
+(verkleinerte Bilder im Zwischenspeicher `~/.cache/archentic/core/thumbs/`; Kamerabilder von
+`vision` aus `~/.cache/archentic/vision/` werden nur im Speicher verkleinert, nie dort abgelegt).
+HTML-Dokumente bekommen eine CSP ohne Skripte und ohne Bilder von außen. Ein Modul, das etwas
+zeigen will, gibt dem Denker absolute Pfade zurück; auf die Bühne legt es der Denker mit `stage_show`.
 
 Alle Dienste hören nur auf `127.0.0.1`. Was im Tailnet erreichbar sein soll, gibt `tailscale serve`
 frei (siehe `docs/SYSTEM.md`), nicht das Modul selbst.
