@@ -20,17 +20,19 @@ You don't deal with programs, windows and settings anymore. You deal with **Agen
 
 ---
 
-> **Emma**, 80, holds a letter up to the screen: *„Was wollen die denn schon wieder von mir?“*
->
-> **Agent Archy:** *„Der ist von deiner Krankenkasse. Sie fragen, ob sich an deiner Rente etwas
-> geändert hat. Bis zum zwanzigsten möchten sie eine Antwort.“*
->
-> *„Da hat sich nix geändert.“* — *„Dann schreibe ich ihnen das. Hier ist der Brief.“*
->
-> *„Das ‚Hochachtungsvoll' mach weg, so red ich nicht.“* — The line changes while she watches.
-> *„Gut. Er geht morgen früh raus. Bis dahin kannst du es dir noch anders überlegen.“*
+**You say what you want. She does it, and shows you what there is to see.**
+
+| You | Agent Archy |
+|---|---|
+| *"Make the text bigger."* | It's bigger: in every app, the terminal and the browser. No settings dialog. |
+| *"There's no sound."* | She looks, finds the muted output, turns it back on and tells you what she did. |
+| You hold a letter up to the camera: *"What do they want from me?"* | *"It's from your health insurance. They want to know by the 20th whether your pension has changed."* |
+| *"Tell them nothing has changed."* | The reply appears in the middle of the screen. *"Drop the formal ending"*, and the line changes while you watch. |
+| *"Remind me at three to take my pills."* | At three she speaks up, but not while you are in the middle of a sentence. |
 
 No program names. No menus. No fear of breaking something. That is the bar.
+
+<sub>Agent Archy speaks German today, so these are translations. All of it works now except the last row, which is being built.</sub>
 
 ## The idea
 
@@ -176,18 +178,18 @@ author's machine as a set of systemd user services.
 
 - **Talk.** Hold the talk key, speak, let go: the first word of the answer comes after about
   **1.1 s**, the first sound after about **1.8 s**. Press the key again to interrupt her.
-- **Act with a free hand.** *"Mach die Schrift größer"* — everywhere: GTK apps, the terminal, the
-  browser, her own strip. *"Es kommt kein Ton"* — she looks, finds the muted output, fixes it and
+- **Act with a free hand.** *"Make the text bigger"* — everywhere: GTK apps, the terminal, the
+  browser, her own strip. *"There's no sound"* — she looks, finds the muted output, fixes it and
   says what she did. Switch themes, stack windows, install a package, bring back a deleted file.
 - **A guardian in fixed code.** Every action is classified: reading runs; changing gets a btrfs
   snapshot of `/` and `/home` first (≈ 150 ms); anything that leaves the machine asks first
-  (*"Darf ich Daten an … senden?"* — yes/no by voice, click or command line); a never-list is
-  refused. Every decision is in a readable action log: *"Zeig mir, was du gemacht hast."*
+  (*"May I send data to …?"* — yes/no by voice, click or command line); a never-list is
+  refused. Every decision is in a readable action log: *"Show me what you did."*
 - **The thing in the middle.** Choices, photos, letters and camera pictures appear large in the
-  middle of the screen. Pick with a word (*"den zweiten"*) or a click.
-- **See, write, find.** She looks through the webcam on request (*"Was wollen die von mir?"*),
-  writes letters that change while you watch (*"Das Hochachtungsvoll mach weg"*) and finds photos
-  by date (*"Zeig mir die Fotos von Weihnachten"*).
+  middle of the screen. Pick with a word (*"the second one"*) or a click.
+- **See, write, find.** She looks through the webcam on request (*"What do they want from me?"*),
+  writes letters that change while you watch (*"Drop the formal ending"*) and finds photos
+  by date (*"Show me the photos from Christmas"*).
 - **Modules at run time.** Capabilities are separate MCP services (`desktop`, `vision`, `files`,
   `documents`); the core picks them up without a restart.
 
@@ -198,7 +200,7 @@ author's machine as a set of systemd user services.
 
 **Being built now (step 7):** requests she keeps working on in the background, reminders that
 arrive at the right moment (never into a recording, quiet hours), memory about her person in
-readable files (*"Was weißt du über mich?"*, *"Vergiss das"*), several personas — colleagues with
+readable files (*"What do you know about me?"*, *"Forget that"*), several personas — colleagues with
 their own name, voice and character to choose from depending on your mood (cheeky, serious,
 relaxed, highly motivated, or a calm one for people new to computers) — and a nightly *dream* run
 that tidies up her memory and proposes lessons and new capabilities for her person to confirm.
@@ -247,7 +249,7 @@ cd archentic
 scripts/install.sh --start          # builds, installs ~/.local/bin, enables archentic.target
 
 archyctl status                     # is everything up?
-archyctl ask "Wie spät ist es in New York?"
+archyctl ask "Wie spät ist es in New York?"   # she understands and answers in German for now
 archyctl watch                      # follow every event, every tool call, every decision
 archyctl modules                    # capabilities and their tools, with risk class
 archyctl stage                      # what lies in the middle of the screen right now
