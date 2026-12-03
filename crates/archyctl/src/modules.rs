@@ -268,7 +268,12 @@ mod tests {
             tools_line(core),
             "now (read), action_log (read), snapshots (read), restore_from_snapshot (change), \
              settings (change), stage_show (read), stage_update (read), stage_clear (read), \
-             stage_state (read)"
+             stage_state (read), requests_list (read), request_get (read), request_open (read), \
+             request_update (read), request_close (read), notices_pending (read), \
+             notice_add (read), memory_list (read), memory_add (read), memory_forget (read), \
+             memory_update (read), personas_list (read), persona_switch (read), \
+             persona_create (read), persona_update (read), dream_report (read), \
+             dream_proposals (read), dream_accept (read), dream_reject (read)"
         );
     }
 

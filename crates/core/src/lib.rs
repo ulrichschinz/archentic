@@ -6,10 +6,16 @@
 
 pub mod clock;
 pub mod config;
+pub mod dream;
 pub mod guardian;
 pub mod hub;
 pub mod mcp;
+pub mod memory;
 pub mod modules;
+pub mod notices;
+pub mod ownfiles;
+pub mod persona;
+pub mod requests;
 pub mod risk;
 pub mod settings;
 pub mod snapshot;
@@ -70,6 +76,7 @@ impl Server {
             handle.clone(),
         )?
         .with_speak_text_turns(config.speak_text_turns)
+        .with_agenda_config(config.agenda.clone())
         .with_snapshotter(if config.snapshots {
             let snapper = snapshot::Snapper::with_retention(config.snapshot_retention);
             // two pots: take older snapshots out of snapper's cleanup, prune Archy's own
@@ -91,6 +98,10 @@ impl Server {
             version = hub::CORE_VERSION,
             "core starting"
         );
+        // step 7: memory and personas, shared by the hub (context, status) and the MCP tools
+        let memory = std::sync::Arc::new(memory::Memory::new(&config.data_dir, &config.timezone));
+        let personas = std::sync::Arc::new(persona::Personas::new(&config.config_dir));
+        let hub = hub.with_personal(memory.clone(), personas.clone());
         let stage_files = hub.stage_files();
         let hub_task = tokio::spawn(hub.run(rx));
 
@@ -114,6 +125,9 @@ impl Server {
             store,
             config.timezone.clone(),
             modules,
+            config.config_dir.clone(),
+            memory,
+            personas,
             token.child_token(),
         );
         // the stage (step 6): its page, its files, and a look at its documents every 500 ms
@@ -146,6 +160,21 @@ impl Server {
                 loop {
                     tokio::select! {
                         _ = tick.tick() => handle.send(hub::HubMsg::StageTick),
+                        _ = token.cancelled() => break,
+                    }
+                }
+            });
+        }
+        // step 7: due requests and notices, every second
+        {
+            let handle = handle.clone();
+            let token = token.child_token();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(1));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        _ = tick.tick() => handle.send(hub::HubMsg::AgendaTick),
                         _ = token.cancelled() => break,
                     }
                 }

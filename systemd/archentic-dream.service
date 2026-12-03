@@ -1,0 +1,19 @@
+# archentic dreaming (step 7): once a night Agent Archy looks back over the day, tidies her
+# memory and proposes lessons and capabilities (dreams/<date>.md in ~/.local/share/archentic).
+# Started by archentic-dream.timer; `archyctl dream` asks the core, which runs it only when
+# something happened since the last dream. Manually: systemctl --user start archentic-dream
+# or `archyctl dream --now`.
+[Unit]
+Description=archentic nightly dream (archyctl dream)
+Documentation=file://@REPO@/docs/plans/step7-contract.md
+After=archentic-core.service
+# after a boot (Persistent=true) the core may still be starting: try again a few times
+StartLimitIntervalSec=900
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/archyctl dream
+Restart=on-failure
+RestartSec=60
+TimeoutStartSec=120

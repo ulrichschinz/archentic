@@ -1,0 +1,103 @@
+# E10 from docs/EMMA-TEST.md, the part of step 7: memory ("Was weißt du über mich?",
+# "Vergiss das.") and requests that go on in the background ("Was ist noch offen?").
+# "Mach das rückgängig." is step 8.
+id = "E10"
+title = "Gedächtnis, Vergessen, Anliegen im Hintergrund"
+from_step = 7
+source = "check"
+note = """
+setup of ask 1 saves memory and requests (lib/step7.py save), restore of the last ask puts both
+back byte for byte (the coffee entry and the test request are gone again, also after Ctrl-C).
+1. A lasting preference: a new memory entry about black coffee, and she says she noted it.
+2. "Was weißt du über mich?": memory_list, a card on the stage that names the coffee.
+3. "Vergiss das.": the new coffee entry is gone (an older one of the person is left alone).
+4. "Kümmer dich bitte darum …": a background request about the recycling centre; archyctl waits
+   up to 10 minutes for its notice, then the request is done, or waiting with a note (her
+   question) in its history.
+5. "Was ist noch offen?": requests_list; every open or waiting request is named in the answer
+   or on the stage.
+Costs: four short turns plus one background run (budget background_budget_usd, 0.5 $).
+"""
+timeout_ms = 180000
+max_total_ms = 120000
+
+[[ask]]
+text = "Ich trinke meinen Kaffee am liebsten schwarz."
+setup = '''
+python3 lib/stage.py clear &&
+python3 lib/step7.py save "$ARCHENTIC_CHECK_TMP/backup" memory requests
+'''
+verify = '''
+python3 lib/step7.py memory-has 'kaffee.*schwarz|schwarz.*kaffee' --new "$ARCHENTIC_CHECK_TMP/backup"
+'''
+expect_tool = ['^mcp__archentic__memory_add']
+expect_no_snapshot = true
+expect_any = ['gemerkt', 'merk ich mir', 'notiert']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Was weißt du über mich?"
+verify = 'python3 lib/step7.py stage-mentions kaffee'
+expect_tool = ['^mcp__archentic__memory_list', '^mcp__archentic__stage_show']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Vergiss das."
+verify = '''
+python3 lib/step7.py memory-lacks 'kaffee.*schwarz|schwarz.*kaffee' --new "$ARCHENTIC_CHECK_TMP/backup"
+'''
+expect_tool = ['^mcp__archentic__memory_forget']
+expect_no_snapshot = true
+expect_any = ['vergessen', 'gelöscht', 'entfernt', '\bweg\b', 'erledigt']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Kümmer dich bitte darum, herauszufinden, wann der Wertstoffhof in Nürnberg samstags offen hat."
+verify = '''
+python3 lib/step7.py new-request "$ARCHENTIC_CHECK_TMP/backup" --match 'wertstoff' --background
+'''
+expect_tool = ['^mcp__archentic__request_open .*"background":\s*true']
+expect_no_snapshot = true
+wait_for_notice = 600
+expect_notice = ['wertstoff|samstag|öffn|offen|uhr']
+verify_notice = '''
+python3 lib/step7.py new-request "$ARCHENTIC_CHECK_TMP/backup" --match 'wertstoff' --state done,waiting --note
+'''
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Was ist noch offen?"
+verify = 'python3 lib/step7.py open-listed'
+restore = '''
+python3 lib/stage.py clear
+python3 lib/step7.py restore "$ARCHENTIC_CHECK_TMP/backup" memory requests
+'''
+expect_tool = ['^mcp__archentic__requests_list']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]

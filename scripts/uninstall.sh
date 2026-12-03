@@ -2,15 +2,16 @@
 # Remove the archentic installation of the current user.
 #
 #   scripts/uninstall.sh   stop and disable archentic.target, core, thinker, audio, the capability
-#                          modules (desktop, vision, files, documents) and shell; remove
-#                          their units, the binaries in ~/.local/bin and the module manifests
-#                          installed from the repo
+#                          modules (desktop, vision, files, documents), shell and the nightly
+#                          dream (archentic-dream.timer and .service); remove their units, the
+#                          binaries in ~/.local/bin and the module manifests installed from the repo
 #
 # Kept on purpose:
 #   - stt.service and tts.service (they existed before archentic and serve other clients too)
-#   - settings in ~/.config/archentic/ (except the manifests from config/modules.d/), audio.toml and
-#     shell.toml too
-#   - the person's data in ~/.local/share/archentic/ (requests, logs, conversation)
+#   - settings in ~/.config/archentic/ (except the manifests from config/modules.d/), audio.toml,
+#     shell.toml, persona.toml and the personas in personas/ too
+#   - the person's data in ~/.local/share/archentic/ (requests, memory, lessons, dreams, notices,
+#     logs, conversation)
 #   - the repo mirror home/.config/systemd/user/ (remove the files there by hand if the removal is
 #     meant to stay, so the mirror matches ~ again)
 set -euo pipefail
@@ -23,7 +24,7 @@ MODULES_DIR="$HOME/.config/archentic/modules.d"
 CAPABILITIES=(desktop vision files documents)
 BINARIES=(archentic-core archyctl archentic-audio archentic-shell)
 UNITS=(archentic.target archentic-core.service archentic-thinker-claude.service archentic-audio.service
-       archentic-shell.service)
+       archentic-shell.service archentic-dream.timer archentic-dream.service)
 for cap in "${CAPABILITIES[@]}"; do
     BINARIES+=("archentic-$cap")
     UNITS+=("archentic-$cap.service")
@@ -31,7 +32,7 @@ done
 
 case "${1:-}" in
     "") ;;
-    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "uninstall.sh: unknown option: $1" >&2; exit 2 ;;
 esac
 

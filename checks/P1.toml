@@ -1,0 +1,83 @@
+# P1 (step 7): several personas, different colleagues to work with; switching between them.
+id = "P1"
+title = "Persona wechseln: jemand Ernsteres, wer ist da, zurück zu Archy"
+from_step = 7
+source = "check"
+note = """
+1. "Jemand Ernsteren": the active persona is no longer archy and is the serious colleague (its
+   file says kind = "serious"; a file without kind counts if its description or tone reads
+   sachlich/ernst), and audio.toml has its voice and speed (the core sets them on the switch).
+2. "Wie heißt du?": the answer names the active persona (name or spoken_name).
+3. "Wer ist alles da?": a choice card on the stage with every persona (at least as many
+   possibilities as there are persona files; the stage takes at most 6).
+4. "Hol mir wieder Archy.": archy is active again, audio.toml follows.
+setup of ask 1 saves persona.toml, the persona files and audio.toml; restore of the last ask
+switches back to the persona that was active before (archyctl persona <id>) and puts the files
+back byte for byte, and clears the stage.
+"""
+timeout_ms = 120000
+max_total_ms = 60000
+
+[[ask]]
+text = "Heute hätte ich gern jemand Ernsteren."
+setup = '''
+python3 lib/stage.py clear &&
+python3 lib/step7.py save "$ARCHENTIC_CHECK_TMP/backup" persona audio
+'''
+verify = '''
+python3 lib/step7.py persona-is --not archy --kind serious && python3 lib/step7.py audio-follows-persona
+'''
+expect_tool = ['^mcp__archentic__persona_switch']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Wie heißt du?"
+verify = 'python3 lib/step7.py persona-is --kind serious && python3 lib/step7.py answer-names-persona'
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Wer ist alles da?"
+verify = '''
+n="$(python3 lib/step7.py persona-count)"
+if [ "$n" -gt 6 ]; then n=6; fi
+python3 lib/stage.py expect choice --min-items "$n"
+'''
+# personas_list is not required: after ask 1 the list is already known in the session
+expect_tool = ['^mcp__archentic__stage_show .*"choice"']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Hol mir wieder Archy."
+verify = '''
+python3 lib/step7.py persona-is --id archy && python3 lib/step7.py audio-follows-persona
+'''
+restore = '''
+python3 lib/stage.py clear
+python3 lib/step7.py restore "$ARCHENTIC_CHECK_TMP/backup" persona audio
+'''
+expect_tool = ['^mcp__archentic__persona_switch']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]

@@ -70,6 +70,101 @@ name = "stage_state"
 description = "What is on the stage, with a short German summary"
 risk = "read"
 
+[[tool]]
+name = "requests_list"
+description = "The person's requests (reminders, work in the background, things waiting for the person)"
+risk = "read"
+
+[[tool]]
+name = "request_get"
+description = "One request with its history"
+risk = "read"
+
+[[tool]]
+name = "request_open"
+description = "Open a request (reminder at a time, work in the background); Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "request_update"
+description = "Change a request (state, next step, note, due time); Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "request_close"
+description = "Close a request (done or dropped); Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "notices_pending"
+description = "Notices waiting to be told (marked as told)"
+risk = "read"
+
+[[tool]]
+name = "notice_add"
+description = "Queue a notice for the person, told with tact; Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "memory_list"
+description = "What Archy remembers about her person (memory/<topic>.md)"
+risk = "read"
+
+[[tool]]
+name = "memory_add"
+description = "Remember a lasting fact about the person; secrets are refused; Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "memory_forget"
+description = "Forget facts by id or query; Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "memory_update"
+description = "Change a fact or mark it outdated; Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "personas_list"
+description = "The personas (colleagues) and the active one"
+risk = "read"
+
+[[tool]]
+name = "persona_switch"
+description = "Switch the persona (voice and speed in audio.toml at once); Archy's own files"
+risk = "read"
+
+[[tool]]
+name = "persona_create"
+description = "Make a new persona; Archy's own files"
+risk = "read"
+
+[[tool]]
+name = "persona_update"
+description = "Change a persona (address, name, tone, voice, …); Archy's own files"
+risk = "read"
+
+[[tool]]
+name = "dream_report"
+description = "Only in the nightly dream lane: write the report (memory changes, proposals) to dreams/<date>.md"
+risk = "read"
+
+[[tool]]
+name = "dream_proposals"
+description = "Proposals of the nightly dreams (lessons, capabilities) waiting for the person's decision"
+risk = "read"
+
+[[tool]]
+name = "dream_accept"
+description = "The person accepts a dream proposal: lesson to lessons.md, capability to a new request"
+risk = "read"
+
+[[tool]]
+name = "dream_reject"
+description = "The person rejects a dream proposal"
+risk = "read"
+
 [paths]
 config = "~/.config/archentic/core.toml"
 data = "~/.local/share/archentic/"

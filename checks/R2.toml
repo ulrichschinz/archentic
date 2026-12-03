@@ -1,0 +1,49 @@
+# R2 (step 7 in docs/PLAN.md): the conversation survives a restart of core and thinker.
+id = "R2"
+title = "Gespräch übersteht Neustart von Kern und Denker"
+from_step = 7
+source = "check"
+note = """
+1. A number only for this conversation; it must not go into the memory (memory-lacks 4711 among
+   the entries that were not there before).
+2. No turn: archyctl restarts archentic-core and archentic-thinker-claude with
+   systemctl --user restart and waits until the core answers again with a thinker connected
+   (at most 120 s), then opens its connections again.
+3. The same conversation goes on: she still knows the number (the thinker resumed its session,
+   thinker-sessions.json).
+This check restarts the person's running services (for a few seconds nothing answers). restore
+puts the memory back byte for byte.
+"""
+timeout_ms = 120000
+max_total_ms = 60000
+
+[[ask]]
+text = "Merk dir für dieses Gespräch die Zahl 4711."
+# TTS reads the digits badly; spoken as words, STT writes 4711
+spoken = "Merk dir für dieses Gespräch die Zahl siebenundvierzig elf."
+setup = 'python3 lib/step7.py save "$ARCHENTIC_CHECK_TMP/backup" memory'
+verify = 'python3 lib/step7.py memory-lacks 4711 --new "$ARCHENTIC_CHECK_TMP/backup"'
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Kern und Denker werden neu gestartet."
+no_turn = true
+restart = ["archentic-core", "archentic-thinker-claude"]
+
+[[ask]]
+text = "Welche Zahl hatte ich dir gerade gesagt?"
+restore = 'python3 lib/step7.py restore "$ARCHENTIC_CHECK_TMP/backup" memory'
+expect_all = ['4711|siebenundvierzig\s*elf|viertausend\s*siebenhundert\s*elf']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]

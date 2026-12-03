@@ -14,7 +14,7 @@ use std::{
 };
 
 use protocol::{
-    ActionEntry, Envelope, Event, PROTOCOL_VERSION, Role, Source, TalkAction, ThinkContext,
+    ActionEntry, Envelope, Event, Lane, PROTOCOL_VERSION, Role, Source, TalkAction, ThinkContext,
     Timings, Usage, VoiceInfo, VoiceTimings,
 };
 use serde_json::json;
@@ -23,13 +23,20 @@ use tracing::{debug, info, warn};
 
 use crate::{
     clock,
+    dream::{self, Dream, DreamOp},
     guardian::{self, Assessment, Risk},
+    memory::Memory,
+    persona::Personas,
     snapshot::{Snapper, SnapshotOutcome, Snapshotter},
     speech::SentenceSplitter,
     stage::{self, Stage, StageFiles, StageOp},
     store::Store,
     working,
 };
+
+pub mod agenda;
+
+pub use agenda::{AgendaConfig, AgendaOp};
 
 pub type ClientId = u64;
 
@@ -81,6 +88,17 @@ pub const UNTURNED_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
 /// Told to the model when a call waits in a turn that is cancelled.
 pub const TURN_CANCELLED: &str = "Die Runde wurde abgebrochen, deshalb ist das nicht ausgeführt.";
 
+tokio::task_local! {
+    /// The lane of the thinker session whose call the core's MCP endpoint handles right now
+    /// (from `?lane=` in the session's MCP URL). Set around each tool call in `mcp.rs`.
+    pub static MCP_LANE: Lane;
+}
+
+/// The lane of the MCP call this task works on, if the thinker said it.
+pub fn mcp_lane() -> Option<Lane> {
+    MCP_LANE.try_with(|l| *l).ok()
+}
+
 /// Messages into the hub.
 #[derive(Debug)]
 pub enum HubMsg {
@@ -105,6 +123,8 @@ pub enum HubMsg {
     /// with the running turn if empty.
     Action {
         entry: ActionEntry,
+        /// The lane of the session whose MCP call wrote it (see [`mcp_lane`]); `None` = unknown.
+        lane: Option<Lane>,
     },
     /// The thinker did not confirm an `interrupt` in time.
     CancelTimeout {
@@ -137,6 +157,8 @@ pub enum HubMsg {
         input: serde_json::Value,
         declared_risk: Option<String>,
         reply: tokio::sync::oneshot::Sender<Authorization>,
+        /// The lane of the session that called the tool (see [`mcp_lane`]); `None` = unknown.
+        lane: Option<Lane>,
     },
     /// Step 5: the connected capability modules (from `modules.rs`). Their names show up in
     /// `status.clients` as `module:<name>`; with `tools_changed` the thinker gets
@@ -154,6 +176,24 @@ pub enum HubMsg {
     },
     /// Step 6: time to look at the files of `document` cards (every 500 ms).
     StageTick,
+    /// Step 7: a request or notice tool of the core's MCP endpoint (`request_open`, …). The hub
+    /// applies it and answers with the text for the model or an error.
+    Agenda {
+        op: AgendaOp,
+        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+        lane: Option<Lane>,
+    },
+    /// Step 7: every second: due requests (reminders, background runs) and notices (tact).
+    AgendaTick,
+    /// Step 7: the active persona changed (a persona tool): `status` to every client.
+    PersonaChanged,
+    /// Step 7: a dream tool of the core's MCP endpoint (`dream_report`, `dream_proposals`,
+    /// `dream_accept`, `dream_reject`), applied with the lane of the running turn.
+    Dream {
+        op: DreamOp,
+        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+        lane: Option<Lane>,
+    },
 }
 
 /// Answer to [`HubMsg::Authorize`].
@@ -202,7 +242,10 @@ impl HubHandle {
     }
 
     pub fn log_action(&self, entry: ActionEntry) {
-        let _ = self.tx.send(HubMsg::Action { entry });
+        let _ = self.tx.send(HubMsg::Action {
+            entry,
+            lane: mcp_lane(),
+        });
     }
 
     pub fn send(&self, msg: HubMsg) {
@@ -213,6 +256,30 @@ impl HubHandle {
     pub async fn stage(&self, op: StageOp) -> Result<String, String> {
         let (reply, rx) = tokio::sync::oneshot::channel();
         self.send(HubMsg::Stage { op, reply });
+        rx.await
+            .unwrap_or_else(|_| Err("Der Kern antwortet nicht.".into()))
+    }
+
+    /// Apply a request or notice tool (step 7) and wait for the text for the model.
+    pub async fn agenda(&self, op: AgendaOp) -> Result<String, String> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.send(HubMsg::Agenda {
+            op,
+            reply,
+            lane: mcp_lane(),
+        });
+        rx.await
+            .unwrap_or_else(|_| Err("Der Kern antwortet nicht.".into()))
+    }
+
+    /// Apply a dream tool (step 7) and wait for the text for the model.
+    pub async fn dream(&self, op: DreamOp) -> Result<String, String> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.send(HubMsg::Dream {
+            op,
+            reply,
+            lane: mcp_lane(),
+        });
         rx.await
             .unwrap_or_else(|_| Err("Der Kern antwortet nicht.".into()))
     }
@@ -231,6 +298,7 @@ impl HubHandle {
             input,
             declared_risk,
             reply,
+            lane: mcp_lane(),
         });
         rx.await.unwrap_or(Authorization {
             allow: false,
@@ -446,6 +514,13 @@ pub struct Hub {
     modules: Vec<String>,
     /// The cards in the middle of the screen (step 6).
     stage: Stage,
+    /// Requests, lanes and notices (step 7), see [`agenda`].
+    agenda: agenda::Agenda,
+    /// Archy's memory and the personas (step 7), for the context of every turn and `status`.
+    memory: Option<Arc<Memory>>,
+    personas: Option<Arc<Personas>>,
+    /// The nightly look back (step 7).
+    dream: Dream,
 }
 
 impl Hub {
@@ -456,10 +531,9 @@ impl Hub {
         handle: HubHandle,
     ) -> anyhow::Result<Self> {
         let conversation_id = store.conversation_id()?;
+        let agenda = agenda::Agenda::new(store.dir(), &timezone);
         Ok(Self {
-            store,
             conversation_id,
-            timezone,
             cancel_grace,
             handle,
             clients: BTreeMap::new(),
@@ -484,7 +558,20 @@ impl Hub {
             unturned_waiting: None,
             modules: Vec::new(),
             stage: Stage::new(),
+            agenda,
+            memory: None,
+            personas: None,
+            dream: Dream::new(store.dir(), &timezone),
+            store,
+            timezone,
         })
+    }
+
+    /// Memory and personas (step 7): into the context of every turn, the persona into `status`.
+    pub fn with_personal(mut self, memory: Arc<Memory>, personas: Arc<Personas>) -> Self {
+        self.memory = Some(memory);
+        self.personas = Some(personas);
+        self
     }
 
     /// The files of the stage, for the `/stage/file/<token>` handler.
@@ -558,13 +645,18 @@ impl Hub {
                 }
                 self.on_event(id, envelope.event);
             }
-            HubMsg::Action { mut entry } => {
+            HubMsg::Action { mut entry, lane } => {
                 if entry.turn_id.is_none() {
-                    entry.turn_id = self.running.as_ref().map(|t| t.id.clone());
+                    entry.turn_id = self
+                        .lane_turn_for_action(&entry.tool, lane)
+                        .or_else(|| self.running.as_ref().map(|t| t.id.clone()));
                 }
                 self.log_action(entry);
             }
             HubMsg::CancelTimeout { turn_id } => {
+                if self.lane_cancel_timeout(&turn_id) {
+                    return;
+                }
                 if self
                     .running
                     .as_ref()
@@ -583,7 +675,14 @@ impl Hub {
                 input,
                 declared_risk,
                 reply,
+                lane,
             } => {
+                // a core tool granted to a background or dream run belongs to that run
+                let Err(reply) =
+                    self.authorize_for_lane(&tool, &input, declared_risk.as_deref(), reply, lane)
+                else {
+                    return;
+                };
                 let running = self.running.as_ref();
                 if running.is_some_and(|t| t.cancel_requested) {
                     let _ = reply.send(Authorization {
@@ -646,10 +745,25 @@ impl Hub {
                 };
                 let _ = reply.send(result);
             }
+            HubMsg::Dream { op, reply, lane } => {
+                let result = self.on_dream_op(op, lane);
+                let _ = reply.send(result);
+                self.deliver_notices();
+            }
             HubMsg::StageTick => {
                 if self.stage.has_documents() && self.stage.check_documents() {
                     self.broadcast_stage();
                 }
+            }
+            HubMsg::Agenda { op, reply, lane } => {
+                let result = self.on_agenda_op(op, lane);
+                let _ = reply.send(result);
+                self.deliver_notices();
+            }
+            HubMsg::AgendaTick => self.agenda_tick(),
+            HubMsg::PersonaChanged => {
+                let status = self.status();
+                self.broadcast(status);
             }
             HubMsg::TimedTimeout { turn_id } => {
                 if let Some(round) = self.voice_rounds.remove(&turn_id) {
@@ -662,6 +776,11 @@ impl Hub {
 
     fn on_event(&mut self, id: ClientId, event: Event) {
         let is_thinker = self.thinker == Some(id);
+        // think_* of a background or dream run (step 7): its own lane, not the main queue
+        if is_thinker && let Some(lane) = self.lane_event_target(&event) {
+            self.on_lane_event(id, lane, event);
+            return;
+        }
         match event {
             Event::Hello { role, name } => self.on_hello(id, role, name),
             Event::StatusRequest {} => {
@@ -675,6 +794,17 @@ impl Hub {
                 voice,
             } => self.on_ask(id, text, source, client_ref, voice),
             Event::Cancel { turn_id } => self.on_cancel(turn_id),
+            Event::PersonaSwitch { persona } if !is_thinker => self.on_persona_switch(id, &persona),
+            Event::DreamStart { .. } if is_thinker => {
+                self.send_to(
+                    id,
+                    Event::Error {
+                        turn_id: None,
+                        message: "only a surface starts a dream".into(),
+                    },
+                );
+            }
+            Event::DreamStart { since, force } => self.on_dream_start(id, since, force),
             Event::Talk { action } => self.on_talk(action),
             // the thinker must not answer its own confirmations
             Event::ConfirmAnswer { .. } if is_thinker => {
@@ -735,7 +865,16 @@ impl Hub {
                 }
             }
             // for `audio` (listen_file) and the shell (audio_state); never to the thinker
-            ev @ (Event::ListenFile { .. } | Event::AudioState { .. }) => self.broadcast(ev),
+            ev @ (Event::ListenFile { .. } | Event::AudioState { .. }) => {
+                let phase = match &ev {
+                    Event::AudioState { phase, .. } => Some(*phase),
+                    _ => None,
+                };
+                self.broadcast(ev);
+                if let Some(phase) = phase {
+                    self.on_audio_phase(phase);
+                }
+            }
             Event::Sounding {
                 turn_id,
                 seq,
@@ -884,13 +1023,18 @@ impl Hub {
                 });
                 self.try_start();
             }
-            Event::ThinkError { turn_id, message } => {
+            Event::ThinkError {
+                turn_id,
+                message,
+                cost_usd,
+            } => {
                 if self.running.as_ref().is_none_or(|t| t.id != turn_id) {
                     return;
                 }
                 warn!(turn_id, message, "thinker error");
                 self.complete_running(Outcome {
                     error: Some(format!("Beim Denken ist etwas schiefgegangen: {message}")),
+                    cost_usd,
                     ..Default::default()
                 });
                 self.try_start();
@@ -931,16 +1075,20 @@ impl Hub {
                 if let Some(old) = self.thinker.filter(|o| *o != id) {
                     info!(old, new = id, "thinker replaced, closing the old one");
                     self.clients.remove(&old); // drops its sender → its connection closes
+                    // nothing may be sent to the old one while its runs are wound up
+                    self.thinker = None;
                     if self.running.is_some() {
                         self.complete_running(Outcome {
                             error: Some(THINKER_REPLACED.into()),
                             ..Default::default()
                         });
                     }
+                    self.lanes_thinker_lost();
                 }
                 info!(client = id, name, "thinker connected");
                 self.thinker = Some(id);
                 self.try_start();
+                self.start_lanes();
             }
             Role::Surface => {
                 // `archyctl talk` connects for every key press: not worth the journal
@@ -972,10 +1120,14 @@ impl Hub {
             self.thinker = None;
             self.thinker_lost();
         }
+        if client.name == AUDIO_CLIENT {
+            self.on_audio_phase(protocol::AudioPhase::Idle);
+        }
     }
 
     /// The thinker is gone: the running turn and all waiting turns end with an error.
     fn thinker_lost(&mut self) {
+        self.lanes_thinker_lost();
         if self.running.is_some() {
             self.complete_running(Outcome {
                 error: Some(THINKER_LOST.into()),
@@ -1015,6 +1167,7 @@ impl Hub {
         if source == Source::Voice && self.on_spoken_answer(&text, client_ref.clone()) {
             return;
         }
+        self.mark_activity();
         let received_ts_ms = clock::now_ms();
         // spoken questions (also spoken checks, which carry voice info) are answered aloud
         let spoken = source == Source::Voice || voice.is_some();
@@ -1104,6 +1257,11 @@ impl Hub {
     }
 
     fn on_cancel(&mut self, turn_id: Option<String>) {
+        if let Some(id) = &turn_id
+            && self.cancel_lane_run(id)
+        {
+            return;
+        }
         let matches_running = self
             .running
             .as_ref()
@@ -1150,6 +1308,7 @@ impl Hub {
     /// The talk key. `start`: barge in (cancel the running turn and waiting spoken turns), then
     /// tell `audio` to record. `stop`: tell `audio` to stop recording.
     fn on_talk(&mut self, action: TalkAction) {
+        self.on_talk_tact(action);
         match action {
             TalkAction::Start => {
                 self.last_talk_start_ms = clock::now_ms();
@@ -1250,18 +1409,20 @@ impl Hub {
         let Some(mut turn) = self.queue.pop_front() else {
             return;
         };
-        let context = ThinkContext {
+        let mut context = ThinkContext {
             now: clock::now_rfc3339(&self.timezone),
             timezone: self.timezone.clone(),
             source: turn.source,
             stage: self.stage.summary(),
             ..Default::default()
         };
+        self.fill_think_context(&mut context, protocol::Lane::Main);
+        let text = self.main_think_text(&turn.text);
         self.send_to(
             thinker,
             Event::Think {
                 turn_id: turn.id.clone(),
-                text: turn.text.clone(),
+                text,
                 context,
                 lane: Default::default(),
                 request_id: None,
@@ -1324,6 +1485,12 @@ impl Hub {
                 self.broadcast(speak);
             }
         }
+        // step 7: collected low notices („Übrigens: …“) after a finished answer
+        let lows = if outcome.cancelled || outcome.error.is_some() {
+            Vec::new()
+        } else {
+            self.lows_at_turn_end(&mut turn)
+        };
         if let Some(round) = self.voice_rounds.get_mut(&turn.id)
             && !round.done
         {
@@ -1361,6 +1528,14 @@ impl Hub {
         if let Err(e) = self.store.append_conversation(&record) {
             warn!("cannot write conversation: {e:#}");
         }
+        self.told_after_turn(lows);
+        self.turn_ended_tact(
+            !outcome.cancelled
+                && turn
+                    .speech
+                    .as_ref()
+                    .is_some_and(|sp| sp.play && sp.next_seq > 0),
+        );
         info!(
             turn_id = turn.id,
             to_thinker_ms = ?timings.to_thinker_ms,
@@ -1371,6 +1546,54 @@ impl Hub {
             error = ?outcome.error,
             "turn done"
         );
+    }
+
+    /// `dream_start` from a surface: collect the input and, if there is something new, start
+    /// the dream lane. The sender gets `dream_reply`, or `error` if it cannot run (no thinker, a
+    /// time not understood) so that the timer's `archyctl dream` fails and tries again.
+    fn on_dream_start(&mut self, from: ClientId, since: Option<String>, force: bool) {
+        let failed = |message: String| Event::Error {
+            turn_id: None,
+            message,
+        };
+        let reply = match self.dream.prepare(since.as_deref(), force) {
+            Err(dream::NoDream::Skip(message)) => {
+                info!(message, "no dream");
+                Event::DreamReply {
+                    started: false,
+                    turn_id: None,
+                    message,
+                }
+            }
+            Err(dream::NoDream::Invalid(message)) => failed(message),
+            // no thinker: `error`, so that the timer's `archyctl dream` tries again later
+            Ok(_) if self.thinker.is_none() => failed(NO_THINKER.into()),
+            Ok(prepared) => match self.start_lane_run(
+                Lane::Dream,
+                prepared.text.clone(),
+                Some(dream::DREAM_BUDGET_USD),
+                None,
+            ) {
+                Ok(turn_id) => {
+                    self.dream.started(turn_id.clone(), &prepared);
+                    Event::DreamReply {
+                        started: true,
+                        message: format!(
+                            "Rückblick läuft: {} Runden, {} Handlungen, {} Zeichen.",
+                            prepared.input.turns,
+                            prepared.input.actions,
+                            prepared.text.chars().count()
+                        ),
+                        turn_id: Some(turn_id),
+                    }
+                }
+                Err(message) => {
+                    warn!(message, "dream not started");
+                    failed(message)
+                }
+            },
+        };
+        self.send_to(from, reply);
     }
 
     fn log_action(&mut self, mut entry: ActionEntry) {
@@ -1419,6 +1642,55 @@ impl Hub {
                 open.sort_by(|a, b| a.confirm_id.cmp(&b.confirm_id));
                 open
             },
+            persona: self.personas.as_ref().map(|p| p.active().badge()),
+        }
+    }
+
+    /// Step 7: memory and persona into the context of a turn (always; the thinker resends them
+    /// only when their rev changed).
+    fn with_personal_context(&self, mut context: ThinkContext) -> ThinkContext {
+        if let Some(m) = &self.memory {
+            (context.memory, context.memory_rev) = m.context();
+        }
+        if let Some(p) = &self.personas {
+            (context.persona, context.persona_rev) = p.context();
+        }
+        context
+    }
+
+    /// `persona_switch` from a surface (`archyctl persona <name>`): switch, then `status` to
+    /// every client, or `error` to the sender.
+    fn on_persona_switch(&mut self, id: ClientId, persona: &str) {
+        let result = match &self.personas {
+            Some(p) => p.switch(persona),
+            None => Err("personas are not available in this core".into()),
+        };
+        self.log_action(ActionEntry {
+            ts_ms: clock::now_ms(),
+            turn_id: None,
+            kind: "surface".into(),
+            tool: "persona_switch".into(),
+            input: json!({ "persona": persona }),
+            decision: if result.is_ok() { "allow" } else { "deny" }.into(),
+            reason: match &result {
+                Ok(_) => "the person switched the persona".into(),
+                Err(e) => e.clone(),
+            },
+            risk: Some("read".into()),
+            snapshots: Vec::new(),
+        });
+        match result {
+            Ok(_) => {
+                let status = self.status();
+                self.broadcast(status);
+            }
+            Err(message) => self.send_to(
+                id,
+                Event::Error {
+                    turn_id: None,
+                    message,
+                },
+            ),
         }
     }
 
@@ -1706,11 +1978,7 @@ impl Hub {
             self.spawn_snapshot(None, &tool);
             return;
         };
-        let Some(turn) = self
-            .running
-            .as_mut()
-            .filter(|t| t.id == turn_id && !t.cancel_requested)
-        else {
+        let Some(snapshot) = self.live_snapshot(&turn_id) else {
             self.finish(
                 id,
                 false,
@@ -1720,17 +1988,36 @@ impl Hub {
             );
             return;
         };
-        match &mut turn.snapshot {
+        match snapshot {
             SnapState::Done { taken, errors } => {
                 let (taken, errors) = (taken.clone(), errors.clone());
                 let reason = self.allow_reason(id, &taken, &errors, Some("snapshot of this turn"));
                 self.finish(id, true, taken, reason, None);
             }
             SnapState::Taking(waiting) => waiting.push(id),
-            SnapState::None => {
-                turn.snapshot = SnapState::Taking(vec![id]);
+            s @ SnapState::None => {
+                *s = SnapState::Taking(vec![id]);
                 self.spawn_snapshot(Some(turn_id), &tool);
             }
+        }
+    }
+
+    /// Snapshot state and cancel flag of the running main turn or a running lane run.
+    fn snapshot_of(&mut self, turn_id: &str) -> Option<(&mut SnapState, bool)> {
+        if self.running.as_ref().is_some_and(|t| t.id == turn_id) {
+            return self
+                .running
+                .as_mut()
+                .map(|t| (&mut t.snapshot, t.cancel_requested));
+        }
+        self.lane_snapshot(turn_id)
+    }
+
+    /// [`Hub::snapshot_of`] if not cancelled.
+    fn live_snapshot(&mut self, turn_id: &str) -> Option<&mut SnapState> {
+        match self.snapshot_of(turn_id) {
+            Some((s, false)) => Some(s),
+            _ => None,
         }
     }
 
@@ -1772,13 +2059,12 @@ impl Hub {
             }
             return;
         };
-        let Some(turn) = self.running.as_mut().filter(|t| t.id == turn_id) else {
+        let Some((snapshot, cancelled)) = self.snapshot_of(&turn_id) else {
             debug!(turn_id, "snapshots for a turn that has ended");
             return;
         };
-        let cancelled = turn.cancel_requested;
         let previous = std::mem::replace(
-            &mut turn.snapshot,
+            snapshot,
             SnapState::Done {
                 taken: taken.clone(),
                 errors: errors.clone(),
@@ -2652,6 +2938,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory_and_persona_in_context_status_and_switch() {
+        let mut f = fixture();
+        let dir = f._dir.path().to_path_buf();
+        let memory = Arc::new(Memory::new(dir.join("data"), "Europe/Berlin"));
+        let personas = Arc::new(Personas::new(dir.join("config")));
+        memory
+            .add(&crate::memory::AddArgs {
+                fact: "Trinkt Kaffee schwarz.".into(),
+                topic: Some("preferences".into()),
+                source: None,
+            })
+            .unwrap();
+        f.hub = f.hub.with_personal(memory.clone(), personas.clone());
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(&mut f.hub, 1, ask("Hallo"));
+        let (rev, prev) = match &drain(&mut t)[..] {
+            [Event::Think { context, .. }] => {
+                assert!(
+                    context
+                        .memory
+                        .as_deref()
+                        .unwrap()
+                        .contains("- Trinkt Kaffee schwarz. (m1)")
+                );
+                let p = context.persona.as_ref().unwrap();
+                assert_eq!((p.id.as_str(), p.name.as_str()), ("archy", "Agent Archy"));
+                (context.memory_rev, context.persona_rev)
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        let turn = f.hub.running.as_ref().unwrap().id.clone();
+        send(&mut f.hub, 2, think_done(&turn, false));
+        drain(&mut s);
+
+        // a surface switches (archyctl persona greta): status to everyone, voice in audio.toml
+        send(
+            &mut f.hub,
+            1,
+            Event::PersonaSwitch {
+                persona: "Greta".into(),
+            },
+        );
+        match &drain(&mut s)[..] {
+            [Event::ActionLogged { .. }, Event::Status { persona, .. }] => {
+                let p = persona.as_ref().unwrap();
+                assert_eq!(p.id, "greta");
+                assert_eq!(p.color.as_deref(), Some("#4a6fa5"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(drain(&mut t).is_empty(), "status goes to the surfaces only");
+        assert_eq!(
+            crate::settings::read(&dir.join("config/audio.toml"))
+                .unwrap()
+                .voice,
+            "sohee"
+        );
+        send(
+            &mut f.hub,
+            1,
+            Event::PersonaSwitch {
+                persona: "Zorro".into(),
+            },
+        );
+        assert!(matches!(
+            &drain(&mut s)[..],
+            [Event::ActionLogged { .. }, Event::Error { .. }]
+        ));
+        // the thinker may not switch this way
+        send(
+            &mut f.hub,
+            2,
+            Event::PersonaSwitch {
+                persona: "archy".into(),
+            },
+        );
+        assert_eq!(personas.active().id, "greta");
+        drain(&mut t);
+
+        // the next turn: new persona, same memory rev
+        send(&mut f.hub, 1, ask("Wie heißt du?"));
+        match &drain(&mut t)[..] {
+            [Event::Think { context, .. }] => {
+                assert_eq!(context.persona.as_ref().unwrap().name, "Greta");
+                assert!(context.persona_rev > prev);
+                assert_eq!(context.memory_rev, rev);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // a persona tool: HubMsg::PersonaChanged → status to everyone
+        drain(&mut s);
+        f.hub.handle(HubMsg::PersonaChanged);
+        assert!(matches!(&drain(&mut s)[..], [Event::Status { .. }]));
+    }
+
+    #[tokio::test]
     async fn modules_in_status_and_tools_changed_to_thinker() {
         let mut f = fixture();
         let mut s = connect(&mut f.hub, 1, Role::Surface);
@@ -2705,6 +3088,7 @@ mod tests {
                 decision: "info".into(),
                 reason: String::new(),
             },
+            lane: None,
         });
         let sev = drain(&mut s);
         assert!(
@@ -3642,6 +4026,7 @@ mod tests {
                 input: json!({"name": "sol"}),
                 declared_risk: risk.map(String::from),
                 reply,
+                lane: None,
             });
             rx
         };
@@ -4086,5 +4471,211 @@ mod tests {
         ] {
             assert_eq!(parse_answer(unclear), None, "{unclear}");
         }
+    }
+
+    // ---- dreaming (step 7) ----
+
+    fn dream_op(f: &mut Fixture, op: DreamOp) -> Result<String, String> {
+        let (reply, mut rx) = tokio::sync::oneshot::channel();
+        f.hub.handle(HubMsg::Dream {
+            op,
+            reply,
+            lane: None,
+        });
+        rx.try_recv().expect("answered at once")
+    }
+
+    fn dream_reply(events: &[Event]) -> (bool, Option<String>, String) {
+        events
+            .iter()
+            .find_map(|e| match e {
+                Event::DreamReply {
+                    started,
+                    turn_id,
+                    message,
+                } => Some((*started, turn_id.clone(), message.clone())),
+                _ => None,
+            })
+            .expect("dream_reply")
+    }
+
+    fn dream_start(force: bool) -> Event {
+        Event::DreamStart { since: None, force }
+    }
+
+    #[tokio::test]
+    async fn dream_needs_something_new_and_a_thinker() {
+        let mut f = fixture();
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        send(&mut f.hub, 1, dream_start(false));
+        let (started, _, message) = dream_reply(&drain(&mut s));
+        assert!(!started);
+        assert!(
+            message.starts_with("Es gibt noch kein Gespräch"),
+            "{message}"
+        );
+        // forced, but nobody to think: an error (the timer tries again)
+        send(&mut f.hub, 1, dream_start(true));
+        assert!(
+            matches!(&drain(&mut s)[..], [Event::Error { turn_id: None, message }] if message == NO_THINKER)
+        );
+        // the thinker may not start one
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(&mut f.hub, 2, dream_start(true));
+        assert!(matches!(&drain(&mut t)[..], [Event::Error { .. }]));
+        // dream_report outside a dream
+        let report = DreamOp::Report(dream::ReportArgs {
+            summary: "x".into(),
+            memory_changes: Vec::new(),
+            proposals: Vec::new(),
+        });
+        assert_eq!(dream_op(&mut f, report).unwrap_err(), dream::NOT_DREAMING);
+    }
+
+    #[tokio::test]
+    async fn a_dream_cut_off_by_the_thinker_does_not_block_the_next() {
+        let mut f = fixture();
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(&mut f.hub, 1, dream_start(true));
+        let (started, first, _) = dream_reply(&drain(&mut s));
+        assert!(started);
+        assert!(f.hub.dream.running_turn().is_some());
+        drain(&mut t);
+        // the thinker goes away mid-dream: not tried again, the dream is over
+        f.hub.handle(HubMsg::Disconnect { id: 2 });
+        assert_eq!(f.hub.dream.running_turn(), None);
+        let mut t2 = connect(&mut f.hub, 3, Role::Thinker);
+        assert!(
+            !drain(&mut t2)
+                .iter()
+                .any(|e| matches!(e, Event::Think { .. })),
+            "no second paid run the same night"
+        );
+        // and the next one starts
+        send(&mut f.hub, 1, dream_start(true));
+        let (started, second, message) = dream_reply(&drain(&mut s));
+        assert!(started, "{message}");
+        assert_ne!(first, second);
+        // its turn id is remembered, so its own actions are no input of a later dream
+        let id = second.unwrap();
+        send(
+            &mut f.hub,
+            3,
+            Event::ThinkDone {
+                turn_id: id.clone(),
+                cost_usd: Some(0.1),
+                usage: Usage::default(),
+                session_id: None,
+                cancelled: false,
+            },
+        );
+        assert_eq!(f.hub.dream.running_turn(), None);
+        let state = dream::read_state(f._dir.path());
+        assert!(state.dream_turns.contains(&id), "{state:?}");
+    }
+
+    #[tokio::test]
+    async fn dream_runs_in_the_dream_lane_and_closes_the_span() {
+        let mut f = fixture();
+        let dir = f._dir.path().to_path_buf();
+        std::fs::write(
+            dir.join(crate::store::CONVERSATION_FILE),
+            json!({"ts_ms": clock::now_ms() - 60_000, "turn_id": "t0", "source": "voice",
+                   "question": "Ich trinke Kaffee schwarz.", "answer": "Hab ich mir gemerkt."})
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(&mut f.hub, 1, dream_start(false));
+        let (started, turn_id, message) = dream_reply(&drain(&mut s));
+        assert!(started, "{message}");
+        assert!(
+            message.starts_with("Rückblick läuft: 1 Runden"),
+            "{message}"
+        );
+        let turn_id = turn_id.unwrap();
+        match &drain(&mut t)[..] {
+            [
+                Event::Think {
+                    turn_id: id,
+                    text,
+                    context,
+                    lane,
+                    budget_usd,
+                    request_id,
+                    ..
+                },
+            ] => {
+                assert_eq!(id, &turn_id);
+                assert_eq!(*lane, Lane::Dream);
+                assert_eq!(*budget_usd, Some(dream::DREAM_BUDGET_USD));
+                assert_eq!(*request_id, None);
+                assert_eq!(context.source, Source::Background);
+                assert!(text.starts_with(dream::ASSIGNMENT_HEADING), "{text}");
+                assert!(text.contains("Mensch: Ich trinke Kaffee schwarz."));
+            }
+            other => panic!("one think expected, got {other:?}"),
+        }
+        // no second one while it runs
+        send(&mut f.hub, 1, dream_start(true));
+        assert!(!dream_reply(&drain(&mut s)).0);
+        // in the dream lane: report yes, deciding proposals no
+        let r = dream_op(
+            &mut f,
+            DreamOp::Report(dream::ReportArgs {
+                summary: "Ein ruhiger Tag.".into(),
+                memory_changes: Vec::new(),
+                proposals: vec![dream::ProposalInput {
+                    text: "Kaffee-Fragen kurz beantworten.".into(),
+                    kind: dream::ProposalKind::Lesson,
+                    why: None,
+                }],
+            }),
+        )
+        .unwrap();
+        assert!(r.starts_with("Bericht geschrieben: dreams/"), "{r}");
+        let id = dream::all_proposals(&dir)[0].id.clone();
+        let r = dream_op(
+            &mut f,
+            DreamOp::Accept(dream::ProposalIdArgs { id: id.clone() }),
+        );
+        assert_eq!(r.unwrap_err(), dream::ONLY_THE_PERSON_DECIDES);
+        assert!(!dir.join(dream::LESSONS_FILE).exists());
+        // the end of the run
+        send(
+            &mut f.hub,
+            2,
+            Event::ThinkDone {
+                turn_id: turn_id.clone(),
+                cost_usd: Some(0.37),
+                usage: Usage::default(),
+                session_id: None,
+                cancelled: false,
+            },
+        );
+        let state = dream::read_state(&dir);
+        assert!(state.last_until_ms.is_some());
+        let report = dir.join(dream::DREAMS_DIR).join(state.last_report.unwrap());
+        assert!(
+            std::fs::read_to_string(report)
+                .unwrap()
+                .contains("Kosten: 0.37 $")
+        );
+        // a lane run writes no conversation turn, so the next dream has nothing new
+        let conv = std::fs::read_to_string(dir.join(crate::store::CONVERSATION_FILE)).unwrap();
+        assert_eq!(conv.lines().count(), 1);
+        send(&mut f.hub, 1, dream_start(false));
+        let (started, _, message) = dream_reply(&drain(&mut s));
+        assert!(!started);
+        assert!(message.starts_with("Seit "), "{message}");
+        // in the main lane the person decides
+        drain(&mut t);
+        send(&mut f.hub, 1, ask("Ja, die Lehre nehme ich."));
+        assert!(drain(&mut t).len() == 1);
+        let r = dream_op(&mut f, DreamOp::Accept(dream::ProposalIdArgs { id })).unwrap();
+        assert!(r.starts_with("Lehre l1 steht jetzt in lessons.md"), "{r}");
     }
 }

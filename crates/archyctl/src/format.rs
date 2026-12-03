@@ -64,6 +64,7 @@ pub fn describe(event: &Event) -> String {
             )
         }
         Event::StatusRequest {} => String::new(),
+        Event::PersonaSwitch { persona } => persona.clone(),
         Event::Ask {
             text, source: s, ..
         } => format!("[{}] {}", source(*s), short(text, 100)),
@@ -161,7 +162,9 @@ pub fn describe(event: &Event) -> String {
             crate::turn::fmt_cost(*cost_usd),
             if *cancelled { " CANCELLED" } else { "" }
         ),
-        Event::ThinkError { turn_id, message } => {
+        Event::ThinkError {
+            turn_id, message, ..
+        } => {
             format!("{} {}", short_id(turn_id), short(message, 120))
         }
         Event::Talk { action } => match action {
@@ -259,9 +262,42 @@ pub fn describe(event: &Event) -> String {
         Event::StageChoose { card_id, index } => format!("{card_id} number {}", index + 1),
         Event::StageNav { card_id, page } => format!("{card_id} page {}", page + 1),
         Event::StageDismiss {} => "close".into(),
-        Event::Notice { text, priority, .. } => {
-            format!("({}) {text}", format!("{priority:?}").to_lowercase())
+        Event::Notice {
+            notice_id,
+            text,
+            priority,
+            request_id,
+        } => format!(
+            "{notice_id} ({}) {}{}",
+            format!("{priority:?}").to_lowercase(),
+            short(text, 200),
+            request_id
+                .as_deref()
+                .map(|r| format!(" [{r}]"))
+                .unwrap_or_default()
+        ),
+        Event::DreamStart { since, force } => {
+            let mut s = since
+                .as_deref()
+                .map(|t| format!("since {t}"))
+                .unwrap_or_else(|| "since the last dream".into());
+            if *force {
+                s.push_str(" (now)");
+            }
+            s
         }
+        Event::DreamReply {
+            started,
+            turn_id,
+            message,
+        } => format!(
+            "{}{} {message}",
+            if *started { "started" } else { "not started" },
+            turn_id
+                .as_deref()
+                .map(|t| format!(" {}", short_id(t)))
+                .unwrap_or_default()
+        ),
     }
 }
 
@@ -346,6 +382,7 @@ pub fn status_text(event: &Event, endpoint: &str) -> Option<String> {
         running_turn,
         uptime_s,
         open_confirms,
+        persona,
     } = event
     else {
         return None;
@@ -380,6 +417,9 @@ pub fn status_text(event: &Event, endpoint: &str) -> Option<String> {
             clients.join(", ")
         }
     );
+    if let Some(p) = persona {
+        text.push_str(&format!("\npersona       {} ({})", p.name, p.id));
+    }
     for c in open_confirms {
         text.push_str(&format!(
             "\nconfirm open  {} {}",
@@ -399,6 +439,17 @@ mod tests {
         assert_eq!(short("abc", 5), "abc");
         assert_eq!(short("äöüßxyz", 4), "äöü…");
         assert_eq!(short("a\nb", 10), "a ⏎ b");
+    }
+
+    #[test]
+    fn notice_is_readable() {
+        let e = Event::Notice {
+            notice_id: "n3".into(),
+            text: "Denk an deine Tabletten.".into(),
+            priority: protocol::NoticePriority::Urgent,
+            request_id: Some("r1".into()),
+        };
+        assert_eq!(describe(&e), "n3 (urgent) Denk an deine Tabletten. [r1]");
     }
 
     #[test]
@@ -610,12 +661,18 @@ mod tests {
                 turn_id: None,
                 question: "Darf ich die Mail senden?".into(),
             }],
+            persona: Some(protocol::ActivePersona {
+                id: "greta".into(),
+                name: "Greta".into(),
+                ..Default::default()
+            }),
         };
         let t = status_text(&ev, "unix:/x").unwrap();
         assert!(
             t.ends_with("confirm open  c1234567 Darf ich die Mail senden?"),
             "{t}"
         );
+        assert!(t.contains("\npersona       Greta (greta)\n"), "{t}");
     }
 
     #[test]

@@ -39,6 +39,15 @@ pub struct FileConfig {
     pub snapshot_keep_all_hours: Option<u32>,
     /// After that, the newest one per calendar day stays for this many days (default 14).
     pub snapshot_keep_daily_days: Option<u32>,
+    /// Upper limit of one background run (a request Archy works on by herself) in USD
+    /// (default 0.5).
+    pub background_budget_usd: Option<f64>,
+    /// Upper limit of all background runs of one day together in USD (default 2.0). When it is
+    /// used up, no new background run starts that day; the person gets a notice.
+    pub background_daily_usd: Option<f64>,
+    /// When Archy does not speak up by herself except for urgent things (reminders with a time),
+    /// `HH:MM-HH:MM` (default `22:00-07:00`; empty = none).
+    pub quiet_hours: Option<String>,
 }
 
 /// Effective settings of the core.
@@ -66,6 +75,11 @@ pub struct Config {
     pub cache_dir: PathBuf,
     /// Serve the stage page from `<web_dir>/stage/` instead of the built-in copy (development).
     pub web_dir: Option<PathBuf>,
+    /// Requests, background runs and notices (step 7).
+    pub agenda: crate::hub::AgendaConfig,
+    /// Settings folder of all archentic services (`~/.config/archentic`): `audio.toml`, the
+    /// personas (step 7). Another one for test instances.
+    pub config_dir: PathBuf,
 }
 
 /// Values given on the command line (they win over the file).
@@ -77,6 +91,7 @@ pub struct Overrides {
     pub modules_dir: Option<PathBuf>,
     pub cache_dir: Option<PathBuf>,
     pub web_dir: Option<PathBuf>,
+    pub config_dir: Option<PathBuf>,
 }
 
 fn home() -> PathBuf {
@@ -152,6 +167,8 @@ impl Config {
             modules_poll: Duration::from_secs(2),
             cache_dir: default_cache_dir(),
             web_dir: None,
+            agenda: crate::hub::AgendaConfig::default(),
+            config_dir: config_dir(),
         }
     }
 
@@ -205,6 +222,9 @@ impl Config {
             c.cache_dir = d;
         }
         c.web_dir = o.web_dir;
+        if let Some(d) = o.config_dir {
+            c.config_dir = d;
+        }
         if let Some(on) = fc.speak_text_turns {
             c.speak_text_turns = on;
         }
@@ -217,6 +237,27 @@ impl Config {
         }
         if let Some(d) = fc.snapshot_keep_daily_days {
             c.snapshot_retention.keep_daily_days = d;
+        }
+        if let Some(b) = fc.background_budget_usd {
+            anyhow::ensure!(
+                b > 0.0 && b <= 20.0,
+                "background_budget_usd must be above 0 and at most 20"
+            );
+            c.agenda.background_budget_usd = b;
+        }
+        if let Some(b) = fc.background_daily_usd {
+            anyhow::ensure!(
+                b > 0.0 && b <= 100.0,
+                "background_daily_usd must be above 0 and at most 100"
+            );
+            c.agenda.background_daily_usd = b;
+        }
+        if let Some(q) = fc.quiet_hours {
+            c.agenda.quiet_hours = if q.trim().is_empty() {
+                None
+            } else {
+                Some(q.parse().map_err(anyhow::Error::msg)?)
+            };
         }
         Ok(c)
     }
@@ -260,6 +301,31 @@ mod tests {
         assert_eq!(c.snapshot_retention.keep_all_hours, 24);
         assert_eq!(c.snapshot_retention.keep_daily_days, 7);
         let fc: FileConfig = toml::from_str("snapshot_keep_all_hours = 0").unwrap();
+        assert!(Config::from_parts(fc, Overrides::default()).is_err());
+    }
+
+    #[test]
+    fn step7_settings() {
+        let c = Config::from_parts(FileConfig::default(), Overrides::default()).unwrap();
+        assert_eq!(c.agenda.background_budget_usd, 0.5);
+        assert_eq!(c.agenda.background_daily_usd, 2.0);
+        assert_eq!(c.agenda.quiet_hours, "22:00-07:00".parse().ok());
+        let fc: FileConfig =
+            toml::from_str("background_budget_usd = 0.2\nquiet_hours = \"23:00-06:30\"").unwrap();
+        let c = Config::from_parts(fc, Overrides::default()).unwrap();
+        assert_eq!(c.agenda.background_budget_usd, 0.2);
+        assert_eq!(c.agenda.quiet_hours, "23:00-06:30".parse().ok());
+        let fc: FileConfig = toml::from_str("quiet_hours = \"\"").unwrap();
+        assert!(
+            Config::from_parts(fc, Overrides::default())
+                .unwrap()
+                .agenda
+                .quiet_hours
+                .is_none()
+        );
+        let fc: FileConfig = toml::from_str("quiet_hours = \"nachts\"").unwrap();
+        assert!(Config::from_parts(fc, Overrides::default()).is_err());
+        let fc: FileConfig = toml::from_str("background_budget_usd = 0.0").unwrap();
         assert!(Config::from_parts(fc, Overrides::default()).is_err());
     }
 

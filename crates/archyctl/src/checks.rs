@@ -130,6 +130,41 @@ pub struct AskSpec {
     /// starts for it (`Ich nehme Nummer <click>: …`). `text` then only describes the ask.
     #[serde(default)]
     pub click: Option<u32>,
+    /// What the TTS voice says for the recording of this ask (`scripts/make-check-audio.sh`),
+    /// when `text` does not sound right read aloud (digits: "4711" → "siebenundvierzig elf").
+    /// STT must still hear `text`. archyctl itself does not use it.
+    #[serde(default)]
+    pub spoken: Option<String>,
+    /// Step 7: send nothing. Only the commands (`setup`, `verify`, `restore`), a `restart` and
+    /// the wait for a notice run; `text` describes the step (e.g. "Nachts: Dream-Lauf").
+    #[serde(default)]
+    pub no_turn: bool,
+    /// Step 7: restart these systemd user units after `setup` and before the ask (e.g.
+    /// `["archentic-core", "archentic-thinker-claude"]`), then wait until the core answers again
+    /// and, if a thinker unit is among them, a thinker is connected.
+    #[serde(default)]
+    pub restart: Vec<String>,
+    /// Step 7: after the turn and `verify`, wait for a `notice` until at most this many seconds
+    /// after the ask was sent (the first one that matches `expect_notice` ends the wait).
+    #[serde(default)]
+    pub wait_for_notice: Option<f64>,
+    /// Every regex must match the notice's text (case-insensitive); notices that do not match
+    /// are recorded and the wait goes on.
+    #[serde(default)]
+    pub expect_notice: Vec<String>,
+    /// The notice must come at least this many seconds after the ask was sent.
+    #[serde(default)]
+    pub notice_after_s: Option<f64>,
+    /// The notice must come at most this many seconds after the ask was sent.
+    #[serde(default)]
+    pub notice_before_s: Option<f64>,
+    /// The notice must come after the `done` of this ask's turn (tact: not into a running turn).
+    #[serde(default)]
+    pub notice_after_done: bool,
+    /// Shell command run after the wait for the notice (exit 0 = right), e.g. the state of the
+    /// request after its background run. `$ARCHENTIC_CHECK_NOTICE` is the notice's text.
+    #[serde(default)]
+    pub verify_notice: Option<String>,
 }
 
 /// `confirm = "yes"` or `"no"` in a check file.
@@ -164,6 +199,24 @@ pub struct PreparedAsk {
     pub manual: bool,
     /// Click this possibility (1-based) on the stage instead of sending `text`.
     pub click: Option<u32>,
+    /// Send nothing, only run the commands, the restart and the wait (step 7).
+    pub no_turn: bool,
+    /// Units to restart before the ask (step 7).
+    pub restart: Vec<String>,
+    /// Wait for a notice after the turn (step 7).
+    pub notice: Option<NoticeSpec>,
+}
+
+/// What an ask expects of a `notice` (step 7).
+#[derive(Debug, Clone)]
+pub struct NoticeSpec {
+    /// Wait until at most this long after the ask was sent.
+    pub wait: Duration,
+    pub expect: Vec<Regex>,
+    pub after_s: Option<f64>,
+    pub before_s: Option<f64>,
+    pub after_done: bool,
+    pub verify: Option<String>,
 }
 
 /// Most possibilities a `choice` card has (step 6 contract), so the most a `click` can choose.
@@ -195,6 +248,94 @@ fn compile(patterns: &[String], what: &str, n: usize) -> Result<Vec<Regex>> {
                 .with_context(|| format!("ask #{n}: invalid regex in {what}: {p:?}"))
         })
         .collect()
+}
+
+/// The notice part of an ask, checked for sense.
+fn notice_spec(a: &AskSpec, n: usize) -> Result<Option<NoticeSpec>> {
+    let Some(wait) = a.wait_for_notice else {
+        if !a.expect_notice.is_empty()
+            || a.notice_after_s.is_some()
+            || a.notice_before_s.is_some()
+            || a.notice_after_done
+            || a.verify_notice.is_some()
+        {
+            bail!(
+                "ask #{n}: expect_notice, notice_after_s, notice_before_s, notice_after_done and \
+                 verify_notice need wait_for_notice"
+            );
+        }
+        return Ok(None);
+    };
+    if !(wait.is_finite() && wait > 0.0 && wait <= 24.0 * 3600.0) {
+        bail!("ask #{n}: wait_for_notice {wait} is not between 0 and 86400 seconds");
+    }
+    for (key, v) in [
+        ("notice_after_s", a.notice_after_s),
+        ("notice_before_s", a.notice_before_s),
+    ] {
+        if let Some(v) = v
+            && !(v.is_finite() && (0.0..=wait).contains(&v))
+        {
+            bail!("ask #{n}: {key} {v} is not between 0 and wait_for_notice {wait}");
+        }
+    }
+    if let (Some(lo), Some(hi)) = (a.notice_after_s, a.notice_before_s)
+        && lo > hi
+    {
+        bail!("ask #{n}: notice_after_s {lo} is later than notice_before_s {hi}");
+    }
+    Ok(Some(NoticeSpec {
+        wait: Duration::from_secs_f64(wait),
+        expect: compile(&a.expect_notice, "expect_notice", n)?,
+        after_s: a.notice_after_s,
+        before_s: a.notice_before_s,
+        after_done: a.notice_after_done,
+        verify: non_empty(&a.verify_notice),
+    }))
+}
+
+/// A unit name for `restart`: plain characters only (it goes into a shell command).
+fn valid_unit(u: &str) -> bool {
+    !u.is_empty()
+        && !u.starts_with('-')
+        && u.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@._-".contains(c))
+}
+
+/// `no_turn` and `restart` combinations that cannot mean anything.
+fn validate_step7(a: &AskSpec, n: usize) -> Result<()> {
+    if let Some(u) = a.restart.iter().find(|u| !valid_unit(u)) {
+        bail!("ask #{n}: restart: {u:?} is not a unit name");
+    }
+    if !a.no_turn {
+        return Ok(());
+    }
+    let answer_keys = [
+        ("expect_any", !a.expect_any.is_empty()),
+        ("expect_all", !a.expect_all.is_empty()),
+        ("expect_none", !a.expect_none.is_empty()),
+        ("expect_tool", !a.expect_tool.is_empty()),
+        ("expect_snapshot", a.expect_snapshot),
+        ("expect_no_snapshot", a.expect_no_snapshot),
+        ("confirm", a.confirm.is_some()),
+        ("click", a.click.is_some()),
+        ("notice_after_done", a.notice_after_done),
+        ("max_first_text_ms", a.max_first_text_ms.is_some()),
+        ("max_total_ms", a.max_total_ms.is_some()),
+        (
+            "max_release_to_first_text_ms",
+            a.max_release_to_first_text_ms.is_some(),
+        ),
+        (
+            "max_release_to_first_sound_ms",
+            a.max_release_to_first_sound_ms.is_some(),
+        ),
+        ("min_similarity", a.min_similarity.is_some()),
+    ];
+    if let Some((key, _)) = answer_keys.iter().find(|(_, set)| *set) {
+        bail!("ask #{n}: {key} needs a turn, but no_turn is set");
+    }
+    Ok(())
 }
 
 impl Check {
@@ -245,7 +386,11 @@ impl Check {
                 expect_tool: compile(&a.expect_tool, "expect_tool", n)?,
                 manual: a.manual || file.manual,
                 click: a.click,
+                no_turn: a.no_turn,
+                restart: a.restart.clone(),
+                notice: notice_spec(a, n)?,
             });
+            validate_step7(a, n)?;
             if let Some(k) = a.click
                 && !(1..=MAX_CHOICES).contains(&k)
             {
@@ -297,7 +442,7 @@ impl PreparedAsk {
 
     /// Whether the ask is spoken in a `--audio` run (a click is a click, also there).
     pub fn has_audio(&self) -> bool {
-        self.click.is_none()
+        self.click.is_none() && !self.no_turn
     }
 
     /// The command that clicks: `archyctl stage choose <n>`. `ARCHYCTL_CLICK_COMMAND` replaces it
@@ -510,6 +655,141 @@ pub struct SystemReport {
     pub confirmations: Vec<ConfirmSeen>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ActionSeen>,
+    /// `restart` of the ask (step 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart: Option<RestartReport>,
+    /// The notices seen while waiting (`wait_for_notice`, step 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<NoticeReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_notice: Option<CommandResult>,
+}
+
+/// A `restart` before the ask and whether the core (and thinker) came back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RestartReport {
+    pub units: Vec<String>,
+    /// `systemctl --user restart …` (or `$ARCHYCTL_RESTART_COMMAND`).
+    pub command: CommandResult,
+    /// From the end of the command until the core answered with everything connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_ms: Option<u64>,
+    /// Why it did not come back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl RestartReport {
+    pub fn ok(&self) -> bool {
+        self.command.ok() && self.error.is_none()
+    }
+
+    fn describe(&self) -> String {
+        match &self.error {
+            Some(e) if self.command.ok() => e.clone(),
+            _ => self.command.describe(),
+        }
+    }
+}
+
+/// One `notice` that arrived during an ask.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NoticeSeen {
+    pub notice_id: String,
+    pub text: String,
+    /// `urgent`, `normal`, `low`.
+    pub priority: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// When the core sent it, in ms after the ask was sent.
+    pub at_ms: i64,
+}
+
+/// The wait for a notice of an ask.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NoticeReport {
+    /// Every notice from sending the ask until the end of the wait.
+    pub seen: Vec<NoticeSeen>,
+    /// Index into `seen` of the first one that matched `expect_notice`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched: Option<usize>,
+    /// When the core sent the turn's `done`, in ms after the ask was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_at_ms: Option<i64>,
+    /// How long archyctl waited at most, in seconds.
+    pub wait_s: f64,
+    /// Why the wait ended early (connection lost, Ctrl-C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+fn secs(ms: i64) -> String {
+    format!("{:.1} s", ms as f64 / 1000.0)
+}
+
+impl NoticeReport {
+    /// The notice that ended the wait.
+    pub fn matched(&self) -> Option<&NoticeSeen> {
+        self.matched.and_then(|i| self.seen.get(i))
+    }
+
+    /// Reasons why the notice part of the ask failed.
+    pub fn evaluate(&self, spec: &NoticeSpec) -> Vec<String> {
+        let mut failures = Vec::new();
+        if let Some(e) = &self.error {
+            failures.push(format!("waiting for the notice: {e}"));
+        }
+        let Some(n) = self.matched() else {
+            let what = if spec.expect.is_empty() {
+                "no notice".to_string()
+            } else {
+                let list: Vec<&str> = spec.expect.iter().map(|r| r.as_str()).collect();
+                format!("no notice matching {list:?}")
+            };
+            let seen: Vec<String> = self
+                .seen
+                .iter()
+                .map(|n| format!("{:?} after {}", n.text, secs(n.at_ms)))
+                .collect();
+            failures.push(format!(
+                "{what} within {:.0} s{}",
+                self.wait_s,
+                if seen.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (other notices: {})", seen.join(", "))
+                }
+            ));
+            return failures;
+        };
+        if let Some(lo) = spec.after_s
+            && (n.at_ms as f64) < lo * 1000.0
+        {
+            failures.push(format!(
+                "notice came after {}, too early (notice_after_s {lo})",
+                secs(n.at_ms)
+            ));
+        }
+        if let Some(hi) = spec.before_s
+            && (n.at_ms as f64) > hi * 1000.0
+        {
+            failures.push(format!(
+                "notice came after {}, too late (notice_before_s {hi})",
+                secs(n.at_ms)
+            ));
+        }
+        if spec.after_done
+            && let Some(done) = self.done_at_ms
+            && n.at_ms < done
+        {
+            failures.push(format!(
+                "notice came after {}, during the turn (done after {}; notice_after_done)",
+                secs(n.at_ms),
+                secs(done)
+            ));
+        }
+        failures
+    }
 }
 
 impl SystemReport {
@@ -517,9 +797,11 @@ impl SystemReport {
         *self == Self::default()
     }
 
-    /// The setup command (or the click) failed, so the ask was not sent.
+    /// The setup command, the restart or the click failed, so the ask was not sent.
     pub fn setup_failed(&self) -> bool {
-        self.setup.as_ref().is_some_and(|s| !s.ok()) || self.click.as_ref().is_some_and(|s| !s.ok())
+        self.setup.as_ref().is_some_and(|s| !s.ok())
+            || self.restart.as_ref().is_some_and(|r| !r.ok())
+            || self.click.as_ref().is_some_and(|s| !s.ok())
     }
 
     /// Snapshots taken before actions of the turn, e.g. `["root#41", "home#7"]`.
@@ -533,20 +815,37 @@ impl SystemReport {
     /// One line for the check output (`None` if there is nothing to say).
     pub fn summary_line(&self) -> Option<String> {
         let mut parts = Vec::new();
-        for (name, r) in [
-            ("setup", &self.setup),
-            ("click", &self.click),
-            ("verify", &self.verify),
-            ("restore", &self.restore),
-        ] {
-            if let Some(r) = r {
-                parts.push(if r.ok() {
+        let command = |name: &str, r: &Option<CommandResult>| {
+            r.as_ref().map(|r| {
+                if r.ok() {
                     format!("{name} ok")
                 } else {
                     format!("{name} FAILED ({})", r.describe())
-                });
-            }
+                }
+            })
+        };
+        parts.extend(command("setup", &self.setup));
+        if let Some(r) = &self.restart {
+            parts.push(match (r.ok(), r.back_ms) {
+                (true, Some(ms)) => format!(
+                    "restart {} ok (back after {})",
+                    r.units.join(" "),
+                    secs(ms as i64)
+                ),
+                (true, None) => format!("restart {} ok", r.units.join(" ")),
+                (false, _) => format!("restart {} FAILED ({})", r.units.join(" "), r.describe()),
+            });
         }
+        parts.extend(command("click", &self.click));
+        parts.extend(command("verify", &self.verify));
+        if let Some(n) = &self.notice {
+            parts.push(match n.matched() {
+                Some(m) => format!("notice after {} {:?}", secs(m.at_ms), m.text),
+                None => format!("no matching notice within {:.0} s", n.wait_s),
+            });
+        }
+        parts.extend(command("verify_notice", &self.verify_notice));
+        parts.extend(command("restore", &self.restore));
         for c in &self.confirmations {
             let answer = match c.answered {
                 Some(true) => "ja",
@@ -587,6 +886,9 @@ pub struct AskEnv {
     /// The archyctl binary that runs the check. Its directory goes first in `$PATH` of the
     /// commands, so `archyctl` there is this one (`$ARCHENTIC_CHECK_ARCHYCTL` names it).
     pub archyctl: Option<PathBuf>,
+    /// The text of the notice the ask waited for (`$ARCHENTIC_CHECK_NOTICE` of `verify_notice`
+    /// and `restore`), step 7.
+    pub notice: Option<String>,
 }
 
 impl AskEnv {
@@ -606,6 +908,7 @@ impl AskEnv {
             tmp,
             core,
             archyctl: std::env::current_exe().ok(),
+            notice: None,
         }
     }
 }
@@ -685,6 +988,9 @@ pub async fn run_command(
             }
         }
     }
+    if let Some(n) = &env.notice {
+        cmd.env("ARCHENTIC_CHECK_NOTICE", n);
+    }
     if let Some(o) = outcome {
         cmd.env("ARCHENTIC_CHECK_ANSWER", &o.answer).env(
             "ARCHENTIC_CHECK_TURN_ID",
@@ -726,10 +1032,12 @@ fn tail_chars(s: &str, max: usize) -> String {
 
 /// Run one ask with everything around it: `setup` (if it fails, the ask is not sent), the turn
 /// (answering its `confirm_request`s through `answers`, a second connection to the core, and
-/// collecting its `action_logged` entries), `verify`, and always `restore`.
+/// collecting its `action_logged` entries), `verify`, and always `restore`. Step 7: a `restart`
+/// after `setup` (both connections are opened again afterwards), no turn for `no_turn`, and
+/// after `verify` the wait for a `notice` and `verify_notice`.
 pub async fn run_ask(
     conn: &mut Conn,
-    answers: Option<&Conn>,
+    answers: &mut Option<Conn>,
     ask: &PreparedAsk,
     env: &AskEnv,
     opts: &TurnOptions,
@@ -738,6 +1046,16 @@ pub async fn run_ask(
     if let Some(cmd) = &ask.setup {
         system.setup = Some(run_command(cmd, env, None, COMMAND_TIMEOUT).await);
     }
+    if !system.setup_failed() && !ask.restart.is_empty() {
+        system.restart = Some(restart_units(&ask.restart, env, conn, answers).await);
+    }
+    // the clock of the notice window starts when the ask is sent (or clicked)
+    let started_wall_ms = wall_ms();
+    let started = tokio::time::Instant::now();
+    let mut notices = NoticeReport {
+        wait_s: ask.notice.as_ref().map_or(0.0, |n| n.wait.as_secs_f64()),
+        ..Default::default()
+    };
     let mut outcome = TurnOutcome::default();
     let adopt_opts;
     let mut opts = opts;
@@ -758,15 +1076,21 @@ pub async fn run_ask(
         };
         opts = &adopt_opts;
     }
-    if !system.setup_failed() {
+    if !system.setup_failed() && !ask.no_turn {
         let mut turn_id: Option<String> = None;
         let confirmations = &mut system.confirmations;
         let actions = &mut system.actions;
+        let answers = answers.as_ref();
+        let notices = &mut notices;
         outcome = turn::run_turn(conn, &ask.text, opts, |p| {
             let Progress::Raw { env: e, ours } = p else {
                 return;
             };
             match &e.event {
+                Event::Notice { .. } => notices.push(e, started_wall_ms),
+                Event::Done { .. } if ours => {
+                    notices.done_at_ms = Some(e.ts_ms as i64 - started_wall_ms as i64);
+                }
                 Event::Understood { turn_id: t, .. } if ours => turn_id = Some(t.clone()),
                 Event::ConfirmRequest {
                     confirm_id,
@@ -805,10 +1129,33 @@ pub async fn run_ask(
             }
         })
         .await;
+    }
+    let mut env = env.clone();
+    if !system.setup_failed() {
         if let Some(cmd) = &ask.verify {
-            system.verify = Some(run_command(cmd, env, Some(&outcome), COMMAND_TIMEOUT).await);
+            system.verify = Some(run_command(cmd, &env, Some(&outcome), COMMAND_TIMEOUT).await);
+        }
+        if let Some(spec) = &ask.notice {
+            let interrupted = wait_for_notice(
+                conn,
+                spec,
+                started + spec.wait,
+                started_wall_ms,
+                &mut notices,
+            )
+            .await;
+            if interrupted {
+                outcome.interrupted = true;
+            }
+            env.notice = notices.matched().map(|n| n.text.clone());
+            if let Some(cmd) = spec.verify.as_ref().filter(|_| !interrupted) {
+                system.verify_notice =
+                    Some(run_command(cmd, &env, Some(&outcome), COMMAND_TIMEOUT).await);
+            }
+            system.notice = Some(notices);
         }
     }
+    let env = &env;
     if let Some(cmd) = &ask.restore {
         let r = run_command(cmd, env, Some(&outcome), COMMAND_TIMEOUT).await;
         if !r.ok() {
@@ -824,12 +1171,176 @@ pub async fn run_ask(
     AskRun { outcome, system }
 }
 
+// ---- step 7: notices and restarts ---------------------------------------------------------
+
+/// Wall clock in ms since the Unix epoch (compared with the core's `ts_ms`; same machine).
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl NoticeReport {
+    /// Record a `notice` envelope; its time is the core's `ts_ms`, so a notice that waited in
+    /// the connection while a command ran still counts from when the core sent it.
+    fn push(&mut self, env: &protocol::Envelope, started_wall_ms: u64) {
+        let Event::Notice {
+            notice_id,
+            text,
+            priority,
+            request_id,
+        } = &env.event
+        else {
+            return;
+        };
+        let priority = serde_json::to_value(priority)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        self.seen.push(NoticeSeen {
+            notice_id: notice_id.clone(),
+            text: text.clone(),
+            priority,
+            request_id: request_id.clone(),
+            at_ms: env.ts_ms as i64 - started_wall_ms as i64,
+        });
+    }
+
+    /// Mark the first notice that matches `spec` (if none is marked yet); `true` once one is.
+    fn find_match(&mut self, spec: &NoticeSpec) -> bool {
+        if self.matched.is_none() {
+            self.matched = self
+                .seen
+                .iter()
+                .position(|n| spec.expect.iter().all(|r| r.is_match(&n.text)));
+        }
+        self.matched.is_some()
+    }
+}
+
+/// Read events until a notice matching `spec` came or `deadline` passed. Returns `true` if the
+/// person pressed Ctrl-C.
+async fn wait_for_notice(
+    conn: &mut Conn,
+    spec: &NoticeSpec,
+    deadline: tokio::time::Instant,
+    started_wall_ms: u64,
+    report: &mut NoticeReport,
+) -> bool {
+    while !report.find_match(spec) {
+        tokio::select! {
+            msg = conn.recv() => match msg {
+                Some(env) => report.push(&env, started_wall_ms),
+                None => {
+                    report.error = Some("connection to the core closed".into());
+                    return false;
+                }
+            },
+            _ = tokio::time::sleep_until(deadline) => return false,
+            _ = tokio::signal::ctrl_c() => {
+                report.error = Some("interrupted".into());
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// How long the core (and the thinker) may take to come back after a `restart`.
+/// `ARCHYCTL_RESTART_TIMEOUT_MS` changes it (tests).
+fn restart_timeout() -> Duration {
+    std::env::var("ARCHYCTL_RESTART_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(120))
+}
+
+/// The restart command: `systemctl --user restart <units>`, or `$ARCHYCTL_RESTART_COMMAND`
+/// with `{units}` replaced (tests).
+pub fn restart_command(units: &[String]) -> String {
+    let units = units.join(" ");
+    match std::env::var("ARCHYCTL_RESTART_COMMAND") {
+        Ok(c) if !c.trim().is_empty() => c.replace("{units}", &units),
+        _ => format!("systemctl --user restart {units}"),
+    }
+}
+
+/// Restart `units`, then open `conn` and `answers` again once the core answers `status` with a
+/// thinker connected (if a thinker unit was restarted, or the core: the thinker reconnects).
+async fn restart_units(
+    units: &[String],
+    env: &AskEnv,
+    conn: &mut Conn,
+    answers: &mut Option<Conn>,
+) -> RestartReport {
+    let command = run_command(&restart_command(units), env, None, COMMAND_TIMEOUT).await;
+    let mut report = RestartReport {
+        units: units.to_vec(),
+        command,
+        back_ms: None,
+        error: None,
+    };
+    if !report.command.ok() {
+        return report;
+    }
+    let endpoint = crate::conn::choose_endpoint(None, None, env.core.clone());
+    let need_thinker = units
+        .iter()
+        .any(|u| u.contains("thinker") || u.contains("core"));
+    let started = Instant::now();
+    let deadline = started + restart_timeout();
+    let mut why = String::from("the core did not answer");
+    loop {
+        if let Ok(mut c) = Conn::connect(&endpoint, "archyctl").await {
+            match status_of(&mut c).await {
+                Some(Event::Status {
+                    thinker_connected, ..
+                }) if thinker_connected || !need_thinker => {
+                    *conn = c;
+                    *answers = Conn::connect(&endpoint, "archyctl").await.ok();
+                    report.back_ms = Some(started.elapsed().as_millis() as u64);
+                    return report;
+                }
+                Some(_) => why = "the core answers, but no thinker is connected".into(),
+                None => why = "the core did not answer status".into(),
+            }
+        }
+        if Instant::now() >= deadline {
+            report.error = Some(format!(
+                "{why} within {:.0} s after the restart",
+                restart_timeout().as_secs_f64()
+            ));
+            return report;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// Ask a fresh connection for `status` (2 s).
+async fn status_of(conn: &mut Conn) -> Option<Event> {
+    conn.send(Event::StatusRequest {}).ok()?;
+    let wait = async {
+        while let Some(env) = conn.recv().await {
+            if matches!(env.event, Event::Status { .. }) {
+                return Some(env.event);
+            }
+        }
+        None
+    };
+    tokio::time::timeout(Duration::from_secs(2), wait)
+        .await
+        .ok()
+        .flatten()
+}
+
 impl PreparedAsk {
     /// All reasons why this ask failed: the answer (unless the setup failed and the ask was not
     /// sent), the voice part for spoken checks, and the result on the system.
     pub fn evaluate_run(&self, run: &AskRun, spoken: bool) -> Vec<String> {
         let mut failures = Vec::new();
-        if !run.system.setup_failed() {
+        if !run.system.setup_failed() && !self.no_turn {
             failures.extend(self.evaluate(&run.outcome));
             if spoken {
                 failures.extend(self.evaluate_voice(&run.outcome));
@@ -845,8 +1356,19 @@ impl PreparedAsk {
         if let Some(s) = r.setup.as_ref().filter(|s| !s.ok()) {
             failures.push(format!("setup failed, ask not sent ({})", s.describe()));
         }
+        if let Some(x) = r.restart.as_ref().filter(|x| !x.ok()) {
+            failures.push(format!("restart failed, ask not sent ({})", x.describe()));
+        }
         if let Some(c) = r.click.as_ref().filter(|c| !c.ok()) {
             failures.push(format!("click failed ({})", c.describe()));
+        }
+        if let (Some(spec), Some(n)) = (&self.notice, &r.notice)
+            && !r.setup_failed()
+        {
+            failures.extend(n.evaluate(spec));
+        }
+        if let Some(v) = r.verify_notice.as_ref().filter(|v| !v.ok()) {
+            failures.push(format!("verify_notice failed ({})", v.describe()));
         }
         if let Some(v) = r.verify.as_ref().filter(|v| !v.ok()) {
             failures.push(format!("verify failed ({})", v.describe()));
@@ -1500,6 +2022,7 @@ text = "b"
             tmp: tmp.path().join("state"),
             core: None,
             archyctl: None,
+            notice: None,
         };
         let r = run_command(
             "echo $ARCHENTIC_CHECK_ID $ARCHENTIC_CHECK_ASK $ARCHENTIC_CHECK_TMP; pwd; echo err >&2; exit 4",
@@ -1781,6 +2304,7 @@ text = "b"
             tmp: tmp.path().to_path_buf(),
             core: Some("ws://127.0.0.1:8999/events".into()),
             archyctl: Some(bin.clone()),
+            notice: None,
         };
         let run = |cmd: &'static str, answer: &'static str| {
             let env = env.clone();
@@ -1922,5 +2446,167 @@ text = "b"
             .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["E1", "E2", "E10", "U1"]);
+    }
+
+    // ---- step 7 ----
+
+    const STEP7: &str = r#"
+id = "S7"
+title = "t"
+
+[[ask]]
+text = "Erinner mich in zwei Minuten an die Tabletten."
+wait_for_notice = 150
+expect_notice = ['tablette']
+notice_after_s = 110
+notice_before_s = 150
+notice_after_done = true
+verify_notice = 'true'
+
+[[ask]]
+text = "Neustart"
+no_turn = true
+restart = ["archentic-core", "archentic-thinker-claude.service"]
+"#;
+
+    fn parse_one(ask: &str) -> Result<Check> {
+        Check::parse(&format!("id='X'\ntitle='t'\n[[ask]]\n{ask}"), None)
+    }
+
+    #[test]
+    fn parses_step7_fields() {
+        let c = Check::parse(STEP7, None).unwrap();
+        let n = c.asks[0].notice.as_ref().unwrap();
+        assert_eq!(n.wait, Duration::from_secs(150));
+        assert_eq!(
+            (n.after_s, n.before_s, n.after_done),
+            (Some(110.0), Some(150.0), true)
+        );
+        assert_eq!(n.verify.as_deref(), Some("true"));
+        assert!(n.expect[0].is_match("Denk an deine TABLETTEN."));
+        assert!(!c.asks[0].no_turn && c.asks[0].has_audio());
+        let r = &c.asks[1];
+        assert!(r.no_turn && !r.has_audio() && r.notice.is_none());
+        assert_eq!(r.restart.len(), 2);
+        assert_eq!(
+            restart_command(&r.restart),
+            "systemctl --user restart archentic-core archentic-thinker-claude.service"
+        );
+    }
+
+    #[test]
+    fn rejects_senseless_step7_fields() {
+        for (ask, why) in [
+            ("text='a'\nexpect_notice=['x']", "need wait_for_notice"),
+            ("text='a'\nnotice_after_done=true", "need wait_for_notice"),
+            ("text='a'\nverify_notice='true'", "need wait_for_notice"),
+            ("text='a'\nwait_for_notice=0", "not between 0"),
+            (
+                "text='a'\nwait_for_notice=10\nnotice_before_s=11",
+                "not between 0 and",
+            ),
+            (
+                "text='a'\nwait_for_notice=10\nnotice_after_s=5\nnotice_before_s=4",
+                "later than",
+            ),
+            (
+                "text='a'\nwait_for_notice=10\nexpect_notice=['(']",
+                "invalid regex",
+            ),
+            (
+                "text='a'\nno_turn=true\nexpect_all=['x']",
+                "expect_all needs a turn",
+            ),
+            ("text='a'\nno_turn=true\nclick=1", "click needs a turn"),
+            (
+                "text='a'\nno_turn=true\nconfirm='yes'",
+                "confirm needs a turn",
+            ),
+            (
+                "text='a'\nno_turn=true\nwait_for_notice=5\nnotice_after_done=true",
+                "notice_after_done needs a turn",
+            ),
+            ("text='a'\nrestart=['core; rm -rf ~']", "is not a unit name"),
+            ("text='a'\nrestart=['--all']", "is not a unit name"),
+        ] {
+            let err = format!("{:#}", parse_one(ask).unwrap_err());
+            assert!(err.contains(why), "{ask:?}: {err}");
+        }
+        // a step without a turn may wait for a notice and run commands
+        let ok = parse_one("text='a'\nno_turn=true\nwait_for_notice=5\nverify='true'").unwrap();
+        assert!(ok.asks[0].no_turn);
+    }
+
+    fn seen(at_ms: i64, text: &str) -> NoticeSeen {
+        NoticeSeen {
+            notice_id: "n".into(),
+            text: text.into(),
+            priority: "normal".into(),
+            request_id: None,
+            at_ms,
+        }
+    }
+
+    #[test]
+    fn notice_evaluation() {
+        let c = Check::parse(STEP7, None).unwrap();
+        let spec = c.asks[0].notice.as_ref().unwrap();
+        let mut r = NoticeReport {
+            seen: vec![
+                seen(30_000, "Übrigens: Regen."),
+                seen(120_000, "Tabletten!"),
+            ],
+            done_at_ms: Some(4_000),
+            wait_s: 150.0,
+            ..Default::default()
+        };
+        assert!(r.find_match(spec));
+        assert_eq!(r.matched, Some(1));
+        assert!(r.evaluate(spec).is_empty());
+        let line = SystemReport {
+            notice: Some(r.clone()),
+            ..Default::default()
+        }
+        .summary_line()
+        .unwrap();
+        assert_eq!(line, r#"notice after 120.0 s "Tabletten!""#);
+
+        r.seen[1].at_ms = 100_000;
+        assert!(r.evaluate(spec)[0].contains("too early"));
+        r.seen[1].at_ms = 151_000;
+        assert!(r.evaluate(spec)[0].contains("too late"));
+        r.seen[1].at_ms = 120_000;
+        r.done_at_ms = Some(125_000);
+        assert!(r.evaluate(spec)[0].contains("during the turn"));
+
+        let none = NoticeReport {
+            seen: vec![seen(30_000, "Übrigens: Regen.")],
+            wait_s: 150.0,
+            ..Default::default()
+        };
+        let f = none.evaluate(spec);
+        assert_eq!(f.len(), 1);
+        assert!(f[0].starts_with(r#"no notice matching ["tablette"] within 150 s (other notices: "Übrigens: Regen." after 30.0 s)"#), "{f:?}");
+    }
+
+    #[test]
+    fn the_real_step7_files_parse() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../checks");
+        for id in ["E8", "E10", "R2", "P1", "D1"] {
+            let c = Check::load(&dir.join(format!("{id}.toml"))).unwrap();
+            assert_eq!(c.from_step, Some(7), "{id}");
+        }
+        let e8 = Check::load(&dir.join("E8.toml")).unwrap();
+        let n = e8.asks[0].notice.as_ref().unwrap();
+        assert_eq!((n.after_s, n.before_s), (Some(110.0), Some(150.0)));
+        assert!(e8.asks[2].notice.as_ref().unwrap().after_done);
+        let r2 = Check::load(&dir.join("R2.toml")).unwrap();
+        assert!(r2.asks[1].no_turn);
+        assert_eq!(
+            r2.asks[1].restart,
+            ["archentic-core", "archentic-thinker-claude"]
+        );
+        let d1 = Check::load(&dir.join("D1.toml")).unwrap();
+        assert!(d1.asks[2].no_turn && !d1.asks[2].has_audio());
     }
 }

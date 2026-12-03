@@ -22,15 +22,22 @@
 //!
 //! Step 6 ("shell v1"): Agent Archy's figure at the left of the strip changes with the state
 //! ([`View::figure`], see [`Figure`]): listening, thinking/working, done, error, asking.
+//!
+//! Step 7: the face belongs to the active persona ([`View::face`], from `status.persona`):
+//! Archy's pictures for Agent Archy, otherwise the persona's pictures or a circle with its
+//! initial. A `notice` (Archy speaks up by herself) is shown like an answer, with the figure
+//! `05-fertig`, for [`NOTICE_MS`] (longer if it is still being spoken).
 
 use std::collections::VecDeque;
 
 use protocol::{ActionEntry, AudioPhase, Event, Source};
 
-pub use crate::figure::Figure;
+pub use crate::figure::{Face, Figure};
 
 /// How long the strip stays after the end of a turn (or after a message like "Nichts verstanden").
 pub const HIDE_AFTER_MS: u64 = 6_000;
+/// How long a `notice` stays at least (step 7).
+pub const NOTICE_MS: u64 = 12_000;
 /// Safety net: hide when nothing has happened for this long while visible (lost `talk stop`,
 /// crashed audio service, …), so the strip never sticks on screen.
 pub const STALE_AFTER_MS: u64 = 120_000;
@@ -120,6 +127,8 @@ pub struct View {
     pub action_count: usize,
     /// Which picture of Agent Archy the strip shows.
     pub figure: Figure,
+    /// Whose face: Archy's pictures, another persona's pictures or a circle (step 7).
+    pub face: Face,
 }
 
 /// The state machine behind the strip.
@@ -140,6 +149,10 @@ pub struct Display {
     confirm_until: Option<u64>,
     /// `action_logged` lines of the last turns (any source), oldest first.
     actions: VecDeque<(String, Vec<String>)>,
+    /// The active persona, from the last `status` (step 7).
+    persona: Option<protocol::ActivePersona>,
+    /// A `notice` is shown: do not hide before this (ms).
+    notice_until: Option<u64>,
 }
 
 impl Display {
@@ -208,6 +221,7 @@ impl Display {
             }
         }
         self.update_figure();
+        self.view.face = Face::of(self.persona.as_ref());
         self.view != before
     }
 
@@ -238,6 +252,9 @@ impl Display {
     }
 
     fn on_event(&mut self, ev: &Event, now: u64) {
+        if let Event::Status { persona, .. } = ev {
+            self.persona = persona.clone();
+        }
         match ev {
             Event::Listen { active: true } => self.start_listening(now),
             // Recording stops; `audio_state transcribing` follows. Keep what is shown (and an
@@ -252,6 +269,7 @@ impl Display {
             } => {
                 self.turn_id = Some(turn_id.clone());
                 self.turn_done = false;
+                self.notice_until = None;
                 self.view = View {
                     visible: true,
                     question: text.trim().to_string(),
@@ -351,6 +369,20 @@ impl Display {
                     self.on_event(&request, now);
                 }
             }
+            Event::Notice { text, .. } if !text.trim().is_empty() => {
+                // like a finished answer of its own: figure `05-fertig`, 12 s
+                self.turn_id = None;
+                self.turn_done = true;
+                self.view = View {
+                    visible: true,
+                    answer: tail_chars(text.trim(), MAX_ANSWER_CHARS),
+                    confirm: self.view.confirm.take(),
+                    ..View::default()
+                };
+                self.refresh_details();
+                self.notice_until = Some(now + NOTICE_MS);
+                self.hide_in(now, NOTICE_MS);
+            }
             Event::ActionLogged { entry } => {
                 if let Some(turn) = entry.turn_id.as_deref() {
                     self.remember_action(turn, action_line(entry));
@@ -386,6 +418,7 @@ impl Display {
             AudioPhase::Transcribing => {
                 self.turn_id = None;
                 self.turn_done = false;
+                self.notice_until = None;
                 self.view = View {
                     visible: true,
                     status: detail.unwrap_or(TEXT_TRANSCRIBING).to_string(),
@@ -424,6 +457,7 @@ impl Display {
     fn start_listening(&mut self, now: u64) {
         self.turn_id = None;
         self.turn_done = false;
+        self.notice_until = None;
         self.view = View {
             visible: true,
             status: TEXT_LISTENING.into(),
@@ -523,15 +557,18 @@ impl Display {
     }
 
     fn hide_in(&mut self, now: u64, ms: u64) {
-        self.deadline = Some(now + ms);
+        // a notice stays its 12 s even when its speech ends earlier
+        self.deadline = Some((now + ms).max(self.notice_until.unwrap_or(0)));
     }
 
     fn reset(&mut self) {
         *self = Self {
             audio: self.audio,
             actions: std::mem::take(&mut self.actions),
+            persona: self.persona.take(),
             ..Self::default()
         };
+        self.view.face = Face::of(self.persona.as_ref());
     }
 }
 
@@ -980,6 +1017,103 @@ mod tests {
         })
     }
 
+    fn status_with(persona: Option<protocol::ActivePersona>) -> Input {
+        ev(Event::Status {
+            core_version: "0".into(),
+            conversation_id: "c".into(),
+            thinker_connected: true,
+            thinker_name: None,
+            clients: Vec::new(),
+            turns: 0,
+            running_turn: None,
+            uptime_s: 0,
+            open_confirms: Vec::new(),
+            persona,
+        })
+    }
+
+    fn notice(text: &str) -> Input {
+        ev(Event::Notice {
+            notice_id: "n1".into(),
+            text: text.into(),
+            priority: protocol::NoticePriority::Normal,
+            request_id: None,
+        })
+    }
+
+    #[test]
+    fn face_follows_the_active_persona() {
+        let mut d = Display::new();
+        assert_eq!(d.view().face, Face::Archy);
+        let greta = protocol::ActivePersona {
+            id: "greta".into(),
+            name: "Greta".into(),
+            color: Some("#4a6fa5".into()),
+            figure: None,
+        };
+        // changes the view even while hidden, so the next showing has the right face
+        assert!(d.handle(&status_with(Some(greta)), 0));
+        let face = Face::Initial {
+            letter: 'G',
+            color: "#4a6fa5".into(),
+        };
+        assert_eq!(d.view().face, face);
+        voice_turn(&mut d);
+        assert_eq!(d.view().face, face);
+        d.handle(&done("t1", "Es ist kurz nach acht."), 3_200);
+        d.handle(&audio(AudioPhase::Idle, None), 4_000);
+        assert!(d.tick(4_000 + HIDE_AFTER_MS));
+        assert!(!d.view().visible);
+        assert_eq!(d.view().face, face, "kept after hiding");
+        let archy = protocol::ActivePersona {
+            id: "archy".into(),
+            name: "Agent Archy".into(),
+            color: Some("#7c5cff".into()),
+            figure: None,
+        };
+        d.handle(&status_with(Some(archy)), 20_000);
+        assert_eq!(d.view().face, Face::Archy);
+        // an old core without personas: Archy
+        d.handle(&status_with(None), 21_000);
+        assert_eq!(d.view().face, Face::Archy);
+    }
+
+    #[test]
+    fn notice_is_shown_for_12_seconds() {
+        let mut d = Display::new();
+        assert!(d.handle(&notice("Denk an deine Tabletten."), 1_000));
+        let v = d.view();
+        assert!(v.visible);
+        assert_eq!(v.answer, "Denk an deine Tabletten.");
+        assert!(v.question.is_empty() && v.status.is_empty());
+        assert_eq!(v.figure, Figure::Done);
+        assert_eq!(d.deadline(), Some(1_000 + NOTICE_MS));
+        // spoken: stays while speaking, then still its 12 s
+        d.handle(&audio(AudioPhase::Speaking, None), 1_200);
+        assert!(d.view().visible);
+        d.handle(&audio(AudioPhase::Idle, None), 3_000);
+        assert_eq!(d.deadline(), Some(1_000 + NOTICE_MS));
+        assert!(!d.tick(1_000 + NOTICE_MS - 1));
+        assert!(d.tick(1_000 + NOTICE_MS));
+        assert!(!d.view().visible);
+        // a long speech: 6 s after its end
+        d.handle(
+            &notice("Übrigens: heute Nacht habe ich aufgeräumt."),
+            50_000,
+        );
+        d.handle(&audio(AudioPhase::Speaking, None), 50_100);
+        d.handle(&audio(AudioPhase::Idle, None), 60_000);
+        assert_eq!(d.deadline(), Some(60_000 + HIDE_AFTER_MS));
+        // the talk key takes over
+        d.handle(&notice("Noch was."), 70_000);
+        d.handle(&listen(true), 70_500);
+        assert_eq!(d.view().status, TEXT_LISTENING);
+        assert!(d.view().answer.is_empty());
+        // an empty notice shows nothing
+        let mut e = Display::new();
+        assert!(!e.handle(&notice("  "), 0));
+    }
+
     #[test]
     fn open_confirm_from_status_after_connecting() {
         let status = |confirms: Vec<protocol::OpenConfirm>| {
@@ -993,6 +1127,7 @@ mod tests {
                 running_turn: None,
                 uptime_s: 0,
                 open_confirms: confirms,
+                persona: None,
             })
         };
         let mut d = Display::new();

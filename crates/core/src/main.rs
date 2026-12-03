@@ -35,6 +35,9 @@ struct Cli {
     /// Serve the stage page from <DIR>/stage/ instead of the built-in copy (development)
     #[arg(long, env = "ARCHENTIC_WEB_DIR", value_name = "DIR")]
     web_dir: Option<PathBuf>,
+    /// Settings folder: audio.toml, personas/, persona.toml (default ~/.config/archentic)
+    #[arg(long, env = "ARCHENTIC_CONFIG_DIR", value_name = "DIR")]
+    config_dir: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -57,6 +60,7 @@ async fn main() -> Result<()> {
             modules_dir: cli.modules_dir,
             cache_dir: cli.cache_dir,
             web_dir: cli.web_dir,
+            config_dir: cli.config_dir,
         },
     )?;
     let server = Server::bind(config).await?;

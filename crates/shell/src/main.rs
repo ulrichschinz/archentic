@@ -33,7 +33,7 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use archentic_shell::config::{ConfigWatcher, ShellConfig, config_path, css};
-use archentic_shell::display::{Display, Figure, Input, StatusKind, TEXT_DETAILS, View};
+use archentic_shell::display::{Display, Face, Figure, Input, StatusKind, TEXT_DETAILS, View};
 use archentic_shell::stage;
 
 mod stage_surface;
@@ -50,6 +50,40 @@ const FIGURE_PX: i32 = 76;
 /// How often `shell.toml` is checked for a new `text_scale`.
 const CONFIG_POLL: Duration = Duration::from_secs(1);
 
+/// Pictures of personas by face and state (`None`: none could be made).
+type FaceTextures = HashMap<(Face, Figure), Option<gdk::Texture>>;
+
+/// Size of the circle texture (px; drawn larger than shown, like Archy's pictures).
+const CIRCLE_PX: i32 = 160;
+
+/// A circle with the persona's initial (step 7), as a texture.
+fn circle_texture(letter: char, color: &str) -> Option<gdk::Texture> {
+    match archentic_shell::figure::circle_pixels(letter, color, CIRCLE_PX) {
+        Ok((pixels, stride)) => {
+            // cairo ARGB32 is native-endian: BGRA in memory on little-endian machines
+            let format = if cfg!(target_endian = "little") {
+                gdk::MemoryFormat::B8g8r8a8Premultiplied
+            } else {
+                gdk::MemoryFormat::A8r8g8b8Premultiplied
+            };
+            Some(
+                gdk::MemoryTexture::new(
+                    CIRCLE_PX,
+                    CIRCLE_PX,
+                    format,
+                    &glib::Bytes::from_owned(pixels),
+                    stride,
+                )
+                .upcast(),
+            )
+        }
+        Err(e) => {
+            eprintln!("archentic-shell: circle for {letter}: {e}");
+            None
+        }
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -64,7 +98,9 @@ struct Strip {
     content: gtk4::Box,
     figure: gtk4::Image,
     figures: Rc<HashMap<Figure, gdk::Texture>>,
-    shown_figure: Rc<Cell<Option<Figure>>>,
+    /// Pictures of other personas (step 7): their own files or the circle, made once.
+    face_textures: Rc<RefCell<FaceTextures>>,
+    shown_figure: Rc<RefCell<Option<(Face, Figure)>>>,
     status: gtk4::Label,
     question: gtk4::Label,
     answer: gtk4::Label,
@@ -207,6 +243,7 @@ impl Strip {
             content,
             figure,
             figures: Rc::new(figures),
+            face_textures: Rc::default(),
             shown_figure: Rc::default(),
             status,
             question,
@@ -261,11 +298,15 @@ impl Strip {
         set(&self.details_head, &head);
         set(&self.details, &view.details.join("\n"));
 
-        if self.shown_figure.get() != Some(view.figure) {
-            self.shown_figure.set(Some(view.figure));
-            self.figure.set_paintable(self.figures.get(&view.figure));
+        let shown = (view.face.clone(), view.figure);
+        if self.shown_figure.borrow().as_ref() != Some(&shown) {
+            let texture = self.face_texture(&view.face, view.figure);
+            self.figure.set_paintable(texture.as_ref());
             self.figure
-                .update_property(&[gtk4::accessible::Property::Label(view.figure.alt_text())]);
+                .update_property(&[gtk4::accessible::Property::Label(
+                    &view.face.alt_text(view.figure),
+                )]);
+            *self.shown_figure.borrow_mut() = Some(shown);
         }
 
         if view.visible != self.window.is_visible() {
@@ -275,6 +316,29 @@ impl Strip {
                 self.window.set_visible(false);
             }
         }
+    }
+
+    /// The picture of a persona in a state: Archy's own, the persona's file, or a circle with its
+    /// initial (made once per persona).
+    fn face_texture(&self, face: &Face, figure: Figure) -> Option<gdk::Texture> {
+        let (letter, color, dir) = match face {
+            Face::Archy => return self.figures.get(&figure).cloned(),
+            Face::Pictures { dir, letter, color } => (*letter, color, Some(dir)),
+            Face::Initial { letter, color } => (*letter, color, None),
+        };
+        let key = (face.clone(), figure);
+        if let Some(t) = self.face_textures.borrow().get(&key) {
+            return t.clone();
+        }
+        let from_file = dir.and_then(|dir| {
+            figure
+                .picture_candidates(dir)
+                .iter()
+                .find_map(|p| gdk::Texture::from_filename(p).ok())
+        });
+        let texture = from_file.or_else(|| circle_texture(letter, color));
+        self.face_textures.borrow_mut().insert(key, texture.clone());
+        texture
     }
 
     /// Pointer input only over the text column in the middle (where the buttons are); the rest

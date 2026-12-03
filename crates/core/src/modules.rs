@@ -434,6 +434,7 @@ impl Modules {
             input: input.clone(),
             declared_risk: Some(r.risk.clone()),
             reply: tx,
+            lane: crate::hub::mcp_lane(),
         });
         let auth = match rx.await {
             Ok(a) => a,

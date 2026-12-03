@@ -32,7 +32,7 @@ You don't deal with programs, windows and settings anymore. You deal with **Agen
 
 No program names. No menus. No fear of breaking something. That is the bar.
 
-<sub>Agent Archy speaks German today, so these are translations. All of it works now except the last row, which is being built.</sub>
+<sub>Agent Archy speaks German today, so these are translations; other languages are planned, English first. All of it is built and passes its automated checks.</sub>
 
 ## The idea
 
@@ -173,7 +173,7 @@ flowchart TB
 
 ## What she can do today
 
-Built so far: steps 1 to 6 of 18 (step 7 is being built right now). Everything below runs on the
+Built so far: steps 1 to 7 of 19. Everything below runs on the
 author's machine as a set of systemd user services.
 
 - **Talk.** Hold the talk key, speak, let go: the first word of the answer comes after about
@@ -193,17 +193,26 @@ author's machine as a set of systemd user services.
 - **Modules at run time.** Capabilities are separate MCP services (`desktop`, `vision`, `files`,
   `documents`); the core picks them up without a restart.
 
+- **Hand things over.** *"Take care of that"* opens a request she keeps working on in the
+  background, in a session of its own, and comes back with the result or a question. Nothing
+  leaves the machine from the background, and there is a budget per run and per day.
+  *"What's still open?"* shows the list. Requests are readable files.
+- **Reminders with tact.** *"Remind me at three"* arrives on time (less than a second off), but
+  never into a recording or an open question; unimportant things are collected, and at night she
+  is quiet.
+- **Memory you can read.** She remembers lasting things by herself and says so. *"What do you know
+  about me?"* shows it, *"Forget that"* deletes it. Plain Markdown files, one per topic.
+- **Colleagues to choose from.** Several personas, each with a name, a voice and a character of
+  their own: Agent Archy, a cheeky one, a serious one, a relaxed one, a highly motivated one and a
+  calm one for people new to computers. Pick whoever you feel like working with today; memory and
+  requests stay the same.
+- **Learning while asleep.** A nightly *dream* run tidies her memory and proposes lessons and new
+  capabilities. Nothing is adopted until her person confirms it in the morning.
+
 <div align="center">
 <img src="assets/screens/stage-choice.webp" width="720" alt="The stage: a numbered choice and a recipe card">
 <br><sub>The stage in the middle of the screen: three choices, number 2 picked by voice, a recipe next to it.</sub>
 </div>
-
-**Being built now (step 7):** requests she keeps working on in the background, reminders that
-arrive at the right moment (never into a recording, quiet hours), memory about her person in
-readable files (*"What do you know about me?"*, *"Forget that"*), several personas — colleagues with
-their own name, voice and character to choose from depending on your mood (cheeky, serious,
-relaxed, highly motivated, or a calm one for people new to computers) — and a nightly *dream* run
-that tidies up her memory and proposes lessons and new capabilities for her person to confirm.
 
 ## Where we are
 
@@ -214,9 +223,9 @@ actually try, and is only done once it has been checked against the test request
 | Stage | Steps | What you get | |
 |---|---|---|---|
 | **1 · Foundation & first conversation** | 1 – 4 | Talk to Agent Archy, hear an answer within 2 s | 🟢 done |
-| **2 · Act, show, hand over** | 5 – 8 | She operates the machine, shows things, follows up on requests — and nothing breaks for good | 🟡 5 and 6 built, 7 in progress |
+| **2 · Act, show, hand over** | 5 – 8 | She operates the machine, shows things, follows up on requests — and nothing breaks for good | 🟡 5, 6 and 7 built |
 | **3 · Everywhere, and tested** | 9 – 10 | Same conversation on the phone; tested by a person without any technical background | ⚪ |
-| **4 · Taking over the system** | 11 – 18 | Notifications, launcher, bar, lock screen, login — all become Agent Archy | ⚪ |
+| **4 · Taking over the system** | 11 – 19 | Notifications, launcher, bar, lock screen, login — all become Agent Archy; other languages, English first | ⚪ |
 
 **Measured so far**
 
@@ -227,8 +236,10 @@ actually try, and is only done once it has been checked against the test request
 | Release of the talk key → first word / first sound | **1.1 s / 1.8 s** (median) |
 | Snapshot of `/` and `/home` before a change | **≈ 150 ms** (median) |
 | Click on a choice → marked as chosen | **0.3 s** |
-| Spoken test requests passed (E1, E4–E7) | **12 of 12** |
-| Automated tests | **≈ 400** (Rust, Python, JavaScript) |
+| Spoken test requests passed when their step was built (E1, E4–E8, E10, personas) | **24 of 24**; the train timetable (E6) depends on an outside service and fails when that is down |
+| A reminder, off from the requested time | **< 1 s** |
+| One background run / one nightly dream run | **≈ 0.2 – 0.4 USD / ≈ 0.2 USD** |
+| Automated tests | **≈ 520** (Rust, Python, JavaScript) |
 
 The full plan, with every decision and the reasons for and against it, is in
 [`docs/PLAN.en.md`](docs/PLAN.en.md). The picture we're aiming at is in
@@ -262,7 +273,7 @@ archyctl check --all                # run the test requests
 crates/
   protocol/        the event protocol — single source of truth, generates JSON Schema + TypeScript
   core/            conversation, requests, memory, tact, guardian, action log
-  archyctl/        command line: status, ask, watch, confirm, modules, stage, check
+  archyctl/        command line: status, ask, watch, confirm, modules, stage, requests, memory, persona, dream, check
   audio/           microphone, talk key, playback
   shell/           desktop surface: the strip with Agent Archy, the stage in the middle (GTK4 layer-shell + WebKitGTK)
   capability-*/    desktop · vision · files · documents — MCP services the core picks up at run time

@@ -1,7 +1,8 @@
 # thinker-claude
 
-Agent Archy's thinking: a small Python service that keeps **one** Claude Code session open (Claude
-Agent SDK, `ClaudeSDKClient`) and talks to the archentic core over WebSocket. Decision 8 in
+Agent Archy's thinking: a small Python service that keeps **one** Claude Code session open for the
+conversation (Claude Agent SDK, `ClaudeSDKClient`; since step 7 more sessions for work in the
+background, see below) and talks to the archentic core over WebSocket. Decision 8 in
 `docs/PLAN.md`: Claude Code as backend, as in harnorb. Claude Code's own tools stay on; hooks,
 skills, CLAUDE.md and MCP servers apply as in the terminal (`setting_sources = ["user", "project"]`).
 
@@ -35,7 +36,7 @@ core measures its own from `ask`.
 | from the core | the thinker |
 |---|---|
 | `welcome` | logs it; checks the MCP server `archentic` and reconnects it if the core answers now |
-| `think` | queues the turn; sends `"[Kontext: jetzt <now>, Zeitzone <tz>, Eingabe <source>[, Wohnort <location>][; Auf dem Bildschirm: <context.stage>]]\n<text>"` into the open session; streams `think_delta`, `think_tool` per tool-use block, `think_done` with cost **of this turn**, usage and session id |
+| `think` | queues the turn; sends `"[Kontext: jetzt <now>, Zeitzone <tz>, Eingabe <source>[, Wohnort <location>][; Auf dem Bildschirm: <context.stage>]]\n[<persona>…</persona>\n][<memory>…</memory>\n]<text>"` into the session of its lane (see step 7 below); streams `think_delta`, `think_tool` per tool-use block, `think_done` with cost **of this turn**, usage and session id |
 | `interrupt` | `client.interrupt()`, pending permission requests are denied, then `think_done {cancelled:true}`. A queued turn is dropped. If the session does not stop within 15 s it is restarted (resuming the same session id) |
 | `permission_decision` | answers the waiting `can_use_tool` call |
 | `tools_changed` | between turns: checks with `get_mcp_status()` that the `archentic` server lists tools `<module>_…` for every announced module (and none of a module that went away). Claude Code re-reads the list by itself on the MCP notification `tools/list_changed` (measured 2026-12-01, Claude Code 2.1.333, with a small streamable-HTTP test server: new tool listed after < 1 s, also used by the model in the next turn), so normally nothing else happens; the thinker polls up to 2 s for that. Otherwise it reconnects the MCP server (`reconnect_mcp_server`, the session stays), and as a last resort restarts the Claude session with the same session id (WARN in the journal). A turn that arrives during the check waits for it; a `tools_changed` during a turn is handled after it |
@@ -55,6 +56,54 @@ that answers it. Output before that echo, and whole turns the CLI starts on its 
 next answer; tool calls outside a question are denied. If the Claude Code process dies while idle,
 the next question opens a new one that resumes the session (also when a `query` fails with
 `CLIConnectionError`).
+
+## Lanes, persona, memory and restart (step 7)
+
+Contract: `docs/plans/step7-contract.md`, section „Denker“.
+
+- **Lanes:** `think.lane` is `main` (default), `background` or `dream`. Each lane has its own queue
+  and runs one turn at a time; the lanes run next to each other. `main` is the long-lived session
+  described above. A `background` or `dream` turn gets a Claude Code process of its own, opened for
+  the turn and closed after `think_done`, so `main` is never disturbed: `background` resumes
+  `think.resume_session` if the core sends it (one session per request; the core keeps
+  `think_done.session_id` in the request), otherwise a new session; `dream` is always new.
+  `interrupt` finds the turn by `turn_id` in whichever lane it runs or waits (without a turn id: the
+  `main` turn). Permission requests carry the turn id of their own lane's turn.
+- **Budget:** `think.budget_usd` goes to the CLI as `--max-budget-usd` (`ClaudeAgentOptions.max_budget_usd`).
+  It counts what that CLI process spends; since background and dream processes live for one turn,
+  that is the turn's cost. The CLI stops after the API call that crosses the limit (measured: limit
+  0.001 USD, stopped at 0.023 USD after the first call), with result subtype `error_max_budget_usd`.
+  The thinker reports that as `think_done {cancelled: true}` **with** cost and session id (not as
+  `think_error`, after which the core ignores the `think_done`), and logs a WARNING. Not enforced on
+  `main` (the core sends none there).
+- **Restart:** the `main` session id is kept in `thinker-sessions.json` in the data directory
+  (`$ARCHENTIC_DATA_DIR`, else `$XDG_DATA_HOME/archentic`, else `~/.local/share/archentic`) and
+  resumed at start. If resuming fails (`No conversation found with session ID`, e.g. the session file
+  is gone), the thinker opens a new session and says so in the journal (WARNING `could not resume
+  claude session …`); the same holds for a `background` resume.
+- **Persona and memory:** the core sends `ThinkContext.persona`/`memory` with every turn. They go
+  into the turn (as `<persona>…</persona>` and `<memory>…</memory>` after the context line) only when
+  `persona_rev`/`memory_rev` or the content changed since the last turn **of that session**; a
+  session's first turn always gets them. What each session has seen is kept per session id in
+  `thinker-sessions.json` (the last 64), so a resumed session (main after a restart, a background
+  request continued later) does not get them again. After Claude Code compacts a session
+  (`compact_boundary`) they are sent again. The journal says per turn `with persona and memory` or
+  `persona and memory unchanged`.
+- **Prompt:** the system prompt is built from sections (`system_prompt(lane)`): the fixed part
+  (alien intelligence, honest, the guardian, the voice rules of steps 4–6, memory, requests,
+  personas) and the persona part. The old tone section is now the default persona
+  (`DEFAULT_PERSONA_PROMPT`, Agent Archy), which a `<persona>` block replaces. `background` adds
+  the background rules (nobody listens, nothing leaves the computer, questions go into
+  `request_update(state="waiting")`, the whole answer is one sentence for the person); `dream` gets
+  only identity, limits, the context line and its own rules. `system_prompt_file` replaces the
+  fixed and persona parts; the lane rules are added to it.
+
+Measured 2026-12-02 with `claude-haiku-4-5` and no core (scratch script, 0.16 USD in total): a main
+and a background turn sent at the same moment ran side by side in two processes (both prompts out
+at 0.83 s, main done at 2.9 s, background at 4.5 s); the background session resumed with its id
+answered „Paris.“ about its own earlier turn, without persona and memory blocks; a dream turn with
+0.001 USD stopped as `cancelled` at 0.023 USD; after a restart the main session was resumed from
+`thinker-sessions.json` and answered „4711“ (said before the restart), without the blocks.
 
 ## Permissions: what reaches `can_use_tool`
 

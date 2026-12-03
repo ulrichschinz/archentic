@@ -136,6 +136,22 @@ pub struct PersonaInfo {
     pub prompt: String,
 }
 
+/// The active persona as the surfaces show it (step 7, in `status`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS, Default)]
+pub struct ActivePersona {
+    /// File name of the persona, e.g. `archy`.
+    pub id: String,
+    /// What she or he is called, e.g. `Agent Archy`.
+    pub name: String,
+    /// Colour of the persona's circle in the strip (CSS hex, e.g. `#e8833a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Folder with the persona's pictures (one per state, named like Archy's). Missing or empty:
+    /// Archy's pictures for `archy…`, a circle with the initial for everyone else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure: Option<String>,
+}
+
 /// Context the core hands to the thinker with every turn.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS, Default)]
 pub struct ThinkContext {
@@ -459,6 +475,10 @@ pub enum Event {
         /// id can answer the only open one. Missing from cores before step 5.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         open_confirms: Vec<OpenConfirm>,
+        /// The active persona (step 7). The core also sends `status` to every client when it
+        /// changes. Missing from cores before step 7.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        persona: Option<ActivePersona>,
     },
     /// An entry was written to the action log (broadcast so `archyctl watch` sees it).
     ActionLogged { entry: ActionEntry },
@@ -559,6 +579,32 @@ pub enum Event {
         request_id: Option<String>,
     },
 
+    // ---- personas (step 7): surface → core ----
+    /// Switch to another persona (`archyctl persona <name>`), by file name or name. The core
+    /// answers every client with `status` (the new persona), or the sender with `error`.
+    PersonaSwitch { persona: String },
+    // ---- dreaming (step 7): surface → core, core → that surface ----
+    /// Start the nightly look back over the day (`archyctl dream`, the timer
+    /// `archentic-dream.timer`). The core answers the sender with `dream_reply`. It runs only
+    /// when the conversation has new entries since the last dream, unless `force`.
+    DreamStart {
+        /// Look back from this time instead of the end of the last dream: RFC 3339, `YYYY-MM-DD`,
+        /// `YYYY-MM-DD HH:MM` (local time) or `<n>h` / `<n>d` ago.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+        /// Run even if nothing happened since (`archyctl dream --now`).
+        #[serde(default)]
+        force: bool,
+    },
+    /// Answer to `dream_start`: started (with the turn of the dream lane) or why not.
+    DreamReply {
+        started: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+        /// Plain German, e.g. „Seit dem letzten Rückblick war nichts los.“
+        message: String,
+    },
+
     // ---- core → thinker ----
     /// The set of tools behind the core's MCP endpoint changed (a module came or went). The
     /// thinker should refresh its tool list (reconnect the `archentic` MCP server).
@@ -626,8 +672,13 @@ pub enum Event {
         #[serde(default)]
         cancelled: bool,
     },
-    /// The thinker failed on this turn.
-    ThinkError { turn_id: String, message: String },
+    /// The thinker failed on this turn. `cost_usd`: what it cost up to the error, if known.
+    ThinkError {
+        turn_id: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_usd: Option<f64>,
+    },
 }
 
 #[cfg(test)]
@@ -742,6 +793,27 @@ mod tests {
     }
 
     #[test]
+    fn dream_start_minimal_and_reply() {
+        let e = Envelope::from_json(r#"{"v":0,"ts_ms":1,"type":"dream_start"}"#).unwrap();
+        assert_eq!(
+            e.event,
+            Event::DreamStart {
+                since: None,
+                force: false
+            }
+        );
+        let r = Envelope::new(Event::DreamReply {
+            started: false,
+            turn_id: None,
+            message: "Seit gestern war nichts los.".into(),
+        });
+        let s = r.to_json();
+        assert!(s.contains(r#""type":"dream_reply""#), "{s}");
+        assert!(!s.contains("turn_id"), "{s}");
+        assert_eq!(Envelope::from_json(&s).unwrap(), r);
+    }
+
+    #[test]
     fn parse_status_request() {
         let e = Envelope::from_json(r#"{"v":0,"ts_ms":1,"type":"status_request"}"#).unwrap();
         assert_eq!(e.event, Event::StatusRequest {});
@@ -755,7 +827,14 @@ mod tests {
         )
         .unwrap();
         match e.event {
-            Event::Status { open_confirms, .. } => assert!(open_confirms.is_empty()),
+            Event::Status {
+                open_confirms,
+                persona,
+                ..
+            } => {
+                assert!(open_confirms.is_empty());
+                assert!(persona.is_none());
+            }
             other => panic!("unexpected {other:?}"),
         }
     }

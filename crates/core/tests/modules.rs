@@ -208,7 +208,7 @@ async fn module_tools_come_and_go_and_calls_are_authorized() {
                         },
                     });
                 }
-                HubMsg::Action { entry } => l.lock().unwrap().actions.push(entry),
+                HubMsg::Action { entry, .. } => l.lock().unwrap().actions.push(entry),
                 HubMsg::Modules {
                     connected,
                     tools_changed,

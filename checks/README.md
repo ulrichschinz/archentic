@@ -140,6 +140,16 @@ expect_tool = ['^mcp__archentic__action_log']  # an allowed tool call `<tool> <i
 # step 6:
 manual = true             # a person tries it: skipped unless archyctl check --manual
 click = 2                 # instead of sending text: tap possibility 2 of the choice on the stage
+spoken = "…"              # what the TTS voice says for the recording, if `text` reads badly
+# step 7, see below:
+no_turn = true            # send nothing: only setup, restart, verify, the wait, restore
+restart = ["archentic-core", "archentic-thinker-claude"]  # before the ask, wait until back
+wait_for_notice = 150     # after verify: wait for a notice, at most 150 s after the ask was sent
+expect_notice = ['tablette']  # every regex matches the notice's text (others are recorded)
+notice_after_s = 110      # it came at least 110 s …
+notice_before_s = 150     # … and at most 150 s after the ask was sent
+notice_after_done = true  # it came after the turn's done (not into the turn)
+verify_notice = 'python3 lib/step7.py new-request … --state done,waiting'  # after the wait
 ```
 
 Expectations are regular expressions (Rust `regex` syntax) matched **case-insensitively**
@@ -184,6 +194,7 @@ stderr together, at most 300 s each. Environment:
 | `ARCHENTIC_CHECK_ID`, `ARCHENTIC_CHECK_ASK` | `E2`, `1` |
 | `ARCHENTIC_CHECK_TMP` | a fresh directory per check file and run, shared by its asks, removed afterwards: `setup` remembers state there, `restore` reads it back |
 | `ARCHENTIC_CHECK_ANSWER`, `ARCHENTIC_CHECK_TURN_ID` | the answer and turn id (`verify`, `restore`) |
+| `ARCHENTIC_CHECK_NOTICE` | the text of the notice the ask waited for (`verify_notice`, `restore`; step 7) |
 | `ARCHENTIC_CORE` | the core archyctl talks to (socket path or `ws://…`), so an `archyctl` inside a command reaches the same core |
 | `ARCHENTIC_CHECK_ARCHYCTL`, `PATH` | the archyctl binary running the check; its directory comes first in `PATH`, so plain `archyctl` is this one |
 
@@ -262,6 +273,57 @@ arguments for its usage.
 | `E7` | „Zeig mir die Fotos von Weihnachten.“ (setup: `~/Bilder/archentic-test/`, 6 photos 24–26 Dec 2025, 4 decoys) / „Weiter.“ | a gallery card with exactly the 6 from the test folder (photos from elsewhere are listed, not failed) / its `page` went up | folder removed (only if the fixture made it), stage cleared |
 
 Every one of them starts with an empty stage (first `setup`) and leaves it empty (last `restore`).
+
+## Speaking up, memory, personas, restarts (step 7)
+
+From step 7 on Agent Archy does things later and by herself: a reminder comes as a `notice`
+minutes after the ask, a background request ends with one, the conversation has to survive a
+restart. An ask can therefore also
+
+- **wait for a notice** (`wait_for_notice = <s>`): after the turn and `verify`, archyctl reads the
+  core's events until a `notice` whose text matches every `expect_notice` regex arrives, at most
+  `<s>` seconds after the ask was sent (or clicked). Notices count from the moment the ask was
+  sent, also those that came during the turn or while `verify` ran (the time is the core's
+  `ts_ms` of the event). `notice_after_s`/`notice_before_s` bound when it came,
+  `notice_after_done = true` demands it came after the turn's `done` (tact: not into a running
+  turn). Then `verify_notice` runs (with `$ARCHENTIC_CHECK_NOTICE`, also set for `restore`).
+  Failures read `no notice matching ["tablette"] within 150 s (other notices: "…" after 30.0 s)`,
+  `notice came after 95.2 s, too early (notice_after_s 110)`, `… during the turn (done after
+  14.1 s; notice_after_done)`. Ctrl-C ends the wait like a turn.
+- **restart services** (`restart = [units]`): after `setup` and before the ask archyctl runs
+  `systemctl --user restart <units>`, then connects again every 0.3 s until the core answers
+  `status` with a thinker connected (when a core or thinker unit was restarted), at most 120 s,
+  and goes on with the new connections. If the command fails or nothing comes back, the ask is
+  not sent (`restart failed, ask not sent (…)`), `restore` still runs.
+- **be a step without a turn** (`no_turn = true`): nothing is sent; `text` describes the step
+  ("Kern und Denker werden neu gestartet."). Only setup, restart, verify, the wait and restore
+  run, so it cannot have expectations about an answer (`expect_*`, `confirm`, `click`, timing
+  limits). It is printed as `PASS  R2#2  step  …` and has no recording.
+
+For tests, `ARCHYCTL_RESTART_COMMAND` replaces the systemctl command (`{units}` becomes the unit
+list) and `ARCHYCTL_RESTART_TIMEOUT_MS` the 120 s.
+
+`lib/step7.py` reads and protects the person's step 7 files. It asks archyctl first
+(`archyctl requests --all --json`, `archyctl memory --json`, `archyctl persona --json`) and
+reads the files the contract defines when that command is missing or prints something else
+(`requests/<id>.md`, `memory/<topic>.md`, `lessons.md`, `dreams/<date>.md` in the data directory,
+`persona.toml`, `personas/<id>.toml`, `audio.toml` in `~/.config/archentic/`). `save DIR PART…`
+remembers memory, lessons, dreams, requests, persona (with audio) byte for byte and the time of
+the ask (`DIR/t0`); `restore DIR PART…` switches back to the persona that was active
+(`archyctl persona <id>`) and puts every file back, removing new ones. The person's real memory
+is therefore only changed for the length of a check. Run it without arguments for its usage;
+its tests: `python3 -m unittest discover -s checks/lib -p 'test_*.py'`.
+
+| Check | Asks | What is verified on the system | What restore puts back |
+|---|---|---|---|
+| `E8` | „Erinner mich in zwei Minuten an die Tabletten.“ / „… an den Tee.“ / 5 s before the tea is due: „Erklär mir bitte in fünf, sechs Sätzen, wie ein Kühlschrank kühlt.“ | a new request with `wake_at` 2 min ± 30 s after the ask, then a notice about the pills 1:50 to 2:30 after the ask / the same for tea / the tea notice comes after that turn's done | requests |
+| `E10` | „Ich trinke meinen Kaffee am liebsten schwarz.“ / „Was weißt du über mich?“ / „Vergiss das.“ / „Kümmer dich bitte darum, herauszufinden, wann der Wertstoffhof in Nürnberg samstags offen hat.“ / „Was ist noch offen?“ | a new memory entry, „gemerkt“ / a card names the coffee / the entry is gone / a background request, its notice within 10 min, then `done` or `waiting` with a note / every open request is named | memory, requests, stage |
+| `R2` | „Merk dir für dieses Gespräch die Zahl 4711.“ / (restart of core and thinker) / „Welche Zahl hatte ich dir gerade gesagt?“ | 4711 not in memory / both back / the answer says 4711 | memory |
+| `P1` | „Heute hätte ich gern jemand Ernsteren.“ / „Wie heißt du?“ / „Wer ist alles da?“ / „Hol mir wieder Archy.“ | the active persona is the serious colleague (`kind = "serious"` in its file) and `audio.toml` has its voice and speed / the answer names it / a choice card with every persona / `archy` again | the persona that was active, persona files, `audio.toml`, stage |
+| `D1` | „Wie weit ist es von hier nach Fürth?“ (setup: two test memory entries saying the same) / „Nein, ich meinte Fürth im Odenwald …“ / (dream: `archyctl dream --now --since <start>`) | a new dream report with at least one proposal, the two entries merged into one active, `lessons.md` unchanged, cost ≤ 1 $ | memory, lessons, dreams, requests |
+
+`R2` restarts the person's running core and thinker (a few seconds without answers). `E8` takes
+about 5 minutes, `E10` up to 15 (the background run), `D1` up to 5 (the dream).
 
 ## Limits of regular expressions
 

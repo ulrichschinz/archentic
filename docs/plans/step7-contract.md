@@ -167,6 +167,12 @@ Schema und TypeScript erzeugt. Nicht umbauen; kleine, rückwärtsverträgliche E
   `Event::Ask` mit `source background` und einem Kennzeichen, oder ein kleines neues Ereignis
   `dream_start { since? }` — der Bauende entscheidet und dokumentiert). Täglich um 03:00 per
   systemd-User-Timer `archentic-dream.timer` → `archentic-dream.service` (`archyctl dream`).
+  **Entschieden (Bau Dreaming):** kleines neues Ereignis `dream_start { since?, force }` (Oberfläche →
+  Kern), Antwort an den Absender `dream_reply { started, turn_id?, message }`; nichts los oder läuft
+  schon = `dream_reply` mit `started: false` (Erfolg für den Timer), kein Denker oder Zeit nicht
+  verstanden = `error` (der Dienst scheitert und versucht es nach 60 s wieder). `--now` = `force`;
+  `--since` nimmt RFC 3339, `YYYY-MM-DD`, `YYYY-MM-DD HH:MM` oder `24h`/`2d`/`90m`. Wo der letzte
+  Lauf endete, steht in `dream-state.json`; ein Lauf ohne `dream_report` lässt den Zeitraum offen.
 - Läuft nur, wenn seit dem letzten Dream neue Einträge in `conversation.jsonl` sind. Eingabe: die
   Gespräche und das Handlungsprotokoll seit dem letzten Lauf (gekürzt auf das Wesentliche, höchstens
   ~60 000 Zeichen), das Gedächtnis, die Lehren, offene Anliegen.

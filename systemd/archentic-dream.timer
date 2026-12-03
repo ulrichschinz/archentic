@@ -1,0 +1,13 @@
+# Starts archentic-dream.service every night at 03:00; a night missed (computer off) is caught
+# up after the next start (Persistent=true).
+[Unit]
+Description=archentic nightly dream at 03:00
+Documentation=file://@REPO@/docs/plans/step7-contract.md
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+Unit=archentic-dream.service
+
+[Install]
+WantedBy=timers.target

@@ -38,7 +38,7 @@ in `EMMA-TEST.md`.
 | 1 Foundation and first conversation | 1–4 | You talk to Agent Archy and hear an answer within 2 s |
 | 2 Act, show, hand over | 5–8 | Agent Archy operates the machine, shows things, follows up on requests, and nothing breaks for good |
 | 3 Everywhere, and tested | 9–10 | The same on the phone; a person without technical experience has tested it |
-| 4 Taking over the system | 11–18 | Agent Archy replaces the machine's user interface and extends itself |
+| 4 Taking over the system | 11–19 | Agent Archy replaces the machine's user interface and extends itself |
 
 ## What exists (as of 2026-12-01)
 
@@ -195,7 +195,7 @@ first conversation, slower iteration on the surface, three technologies in the r
 | 9 | Usefulness first, then security: free hand, including sudo | maximum ease of use, sudo makes everything possible; until step 9 only Uli tests on his own machine; models are becoming more reliable; snapshots and backup catch damage | better models help little against foreign text (mail, web) and against irreversible actions (send, pay); deviates from principle 8 for now ("nothing breaks"); therefore from the start: action log, snapshots also for /home, never-list, confirmation for anything leaving the machine; fixed checkpoints: before mail (step 8), before the Emma test (step 10) | decided |
 | 10 | Append-only backup on a second machine | snapshots are on the same disk; whoever has root can delete snapshots, a backup that `machine` can only append to survives that | a second machine has to run; machine and tool still open | decided |
 | 11 | Every module is its own service | extensible from the start: a new capability is a new service, no rebuild; language per module is free; a crashed module does not take the others down | more parts to start and supervise | decided |
-| 12 | Large scope: 18 steps in four stages | Uli wants to go at this comprehensively: not just a voice assistant but operating the whole machine | risk that nothing becomes usable for a long time; therefore every step ends with something to try, and stage 4 only starts after the Emma test | decided |
+| 12 | Large scope: 19 steps in four stages (18 until 2026-12-02, then "other languages" was added) | Uli wants to go at this comprehensively: not just a voice assistant but operating the whole machine | risk that nothing becomes usable for a long time; therefore every step ends with something to try, and stage 4 only starts after the Emma test | decided |
 | 13 | Implementation in English | code, identifiers, service names, commands and comments look and read better in English and are open to others | two plan files to keep in sync; German and English terms side by side (glossary above); what Agent Archy says stays in the person's language | decided |
 | 14 | Every manual test can also be run automatically | if manual testing gets too slow, it runs by itself; after every change it can be checked that earlier things still work | no automatic test measures whether it feels like a conversation; so one test by Uli per step remains, which also gives one episode for the videos | decided |
 
@@ -552,17 +552,17 @@ snapshot and from backup.
 - **Open:** test by Uli (real voice, real click, real letter in front of the camera, "Druck das aus"
   with Archy setting up the printer herself); Archy's figure on the stage page too (moved to step 9)
 
-### Step 7 — Handing over, and memory
-- [ ] Requests as readable files (`~/.local/share/archentic/requests/`): title, state, next step,
+### Step 7 — Handing over, memory, personas and learning while asleep ✔ built (2026-12-02, test by Uli pending)
+- [x] Requests as readable files (`~/.local/share/archentic/requests/`): title, state, next step,
       history. "Was ist noch offen?" reads from them
-- [ ] Background work: every handed-over request continues as its own thinker run; a timer in the
+- [x] Background work: every handed-over request continues as its own thinker run; a timer in the
       core wakes reminders
-- [ ] The core speaks up by itself. First rule of tact: not into a running recording or speech
+- [x] The core speaks up by itself. First rule of tact: not into a running recording or speech
       output; collect what is unimportant
-- [ ] Memory about the person, also readable files: "Was weißt du über mich?" shows them,
+- [x] Memory about the person, also readable files: "Was weißt du über mich?" shows them,
       "Vergiss das" deletes from them
-- [ ] The conversation survives a restart of core and thinker
-- [ ] Wishes from Uli (2026-12-02), **to be discussed in more detail before building**:
+- [x] The conversation survives a restart of core and thinker
+- [x] Wishes from Uli (2026-12-02), discussed and decided the same day (see `docs/plans/step7-contract.md`):
       - Extend memory: what may Agent Archy remember without asking?
       - A persona Uli can configure: what may change, what stays fixed about the character?
         Tension with `VISION.md` (fixed character; principle 11 "no settings, only wishes")
@@ -572,6 +572,37 @@ snapshot and from backup.
 
 **Done when:** E8 works, and from E10 the questions "Was ist noch offen?", "Was weißt du über
 mich?" and "Vergiss das".
+
+**Result 2026-12-02 (test by Uli pending):**
+- Built with a workflow of ten agents following `docs/plans/step7-contract.md`. 442 Rust and 79
+  Python tests green. Uli's decisions: Archy remembers things by herself and says so briefly;
+  several personas as colleagues; the nightly run tidies the memory itself and only proposes lessons
+  and capabilities; at 03:00, at most 1 USD
+- **Requests** as readable files (`requests/<id>.md`); reminders arrive on time (less than 1 s off
+  in the test), missed ones after a restart with "Eigentlich um drei: …"
+- **Background runs** in a session of their own, do not disturb the conversation, are not spoken:
+  0.21 to 0.36 USD and 13 to 17 s per run in the test. Nothing leaves the machine from the
+  background; if Archy needs the person, she asks through a notice. Budget 0.5 USD per run, 2 USD a day
+- **Tact:** never into a recording or an open confirmation; urgent after the current sentence;
+  normal after 5 s of calm; unimportant collected as "Übrigens: …"; quiet hours 22:00 to 07:00
+- **Memory** in `memory/<topic>.md`: "Hab ich mir gemerkt.", "Was weißt du über mich?" shows it on
+  the stage, "Vergiss das" deletes. Secrets are refused
+- **Personas:** Agent Archy (voice serena, default), Kalle (cheeky), Greta (serious, formal), Bruno
+  (relaxed), Mia (highly motivated), Anna (simple language); each with a voice of its own. "Wer ist
+  alles da?" shows them as a choice; memory and requests stay the same
+- **Learning while asleep:** timer `archentic-dream.timer` daily at 03:00, only if something
+  happened; 0.18 to 0.21 USD and 8 to 13 s per run in the test. The run may only read and tidy the
+  memory; lessons and new capabilities are proposals the person accepts or rejects in the morning
+- **Restart:** the conversation survives a restart of core and thinker (check R2)
+- Checks: E8, E10, P1, R2, D1 all passed as text; spoken E1, E8, E10, P1 14 of 14. Full run (41
+  asks): 35 passed, 1 skipped, 5 failed: E6 (timetable service unreachable) and U2#1 (flaky since step 5)
+- Fixed after review: background and dream runs were too free; now fixed lists of allowed tools
+  per lane and a daily budget
+- Noticed: after a thinker restart the first turn shows very high cost (3.70, 5.71 USD), probably
+  the sum of the whole resumed session; the main session has grown to about 220,000 tokens. Not
+  investigated yet
+- **Open:** test by Uli (spoken reminder, choosing colleagues by word and click, "Was weißt du über
+  mich?", the first real dream night, a background request with a question back)
 
 ### Step 8 — Nothing breaks
 Fixed checkpoint from decision 9: before Agent Archy reads and sends mail, security has caught up.
@@ -671,6 +702,23 @@ personal.
 ### Step 18 — Agents talk to each other
 Two core instances settle an appointment and reveal only what is necessary (principle 13).
 **Done when:** the scene "Wann sehen wir uns wieder?" from `VISION.md` works between two instances.
+
+### Step 19 — Other languages
+Added 2026-12-02 (Uli). So far German is built in; the language model itself speaks any language,
+the work is in the fixed texts and the checks. The order within stage 4 is free: this step can be
+pulled forward if the public repo needs it. First second language: English.
+- [ ] The language is a wish like any other ("Sprich Englisch mit mir."), remembered per person
+- [ ] Fixed texts per language in files instead of code: the core's sentences ("Einen Moment.",
+      "Darf ich …?", "Bitte sag ja oder nein.", "Ich nehme Nummer …"), the words for yes and no in
+      confirmations, texts in the strip and on the stage ("Schließen", "Gewählt", "Bild 1 von 6")
+- [ ] Speech recognition: language from the setting or detected (fixed `de` today)
+- [ ] Thinker prompt without a fixed language; speech rules (numbers, times, abbreviations when
+      cutting sentences) per language
+- [ ] Voices and personas checked per language (pronunciation of the names)
+- [ ] Checks and their audio files in the second language as well
+
+**Done when:** E1 to E8 work in English without German getting worse, and switching by wish works
+in the middle of a conversation.
 
 ## Risks that can topple the plan
 

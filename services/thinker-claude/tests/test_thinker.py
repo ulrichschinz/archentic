@@ -42,9 +42,10 @@ def block_start(kind: str) -> StreamEvent:
     return StreamEvent(uuid="u", session_id="s", event={"type": "content_block_start", "content_block": {"type": kind}})
 
 
-def result(total_cost: float, uuids: list[str] | None = None, text: str = "") -> ResultMessage:
-    return ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
-                         session_id="sess-1", total_cost_usd=total_cost, result=text,
+def result(total_cost: float, uuids: list[str] | None = None, text: str = "", session_id: str = "sess-1",
+           subtype: str = "success") -> ResultMessage:
+    return ResultMessage(subtype=subtype, duration_ms=1, duration_api_ms=1, is_error=subtype != "success",
+                         num_turns=1, session_id=session_id, total_cost_usd=total_cost, result=text,
                          usage={"input_tokens": 3, "output_tokens": 5, "cache_read_input_tokens": 7},
                          user_message_uuid=uuids[-1] if uuids else None, user_message_uuids=uuids)
 
@@ -55,7 +56,12 @@ class FakeClient:
     fail_next_query = False
     initial_tools: list[str] = ["now", "action_log"]
 
+    # session ids whose resume fails on connect (as the CLI does for an unknown session)
+    unknown_sessions: set[str] = set()
+
     def __init__(self, options=None):
+        self.options = options
+        self.interrupts = 0
         self.queue: asyncio.Queue = asyncio.Queue()
         self.prompts: list[dict] = []
         self.closed = False
@@ -67,7 +73,12 @@ class FakeClient:
         FakeClient.instances.append(self)
 
     async def connect(self):
-        pass
+        resume = getattr(self.options, "resume", None)
+        if resume in FakeClient.unknown_sessions:
+            raise RuntimeError(f"Claude Code returned an error result: No conversation found with session ID: {resume}")
+
+    async def interrupt(self):
+        self.interrupts += 1
 
     async def disconnect(self):
         self.closed = True
@@ -226,12 +237,12 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
 
     def test_options_route_tools_to_can_use_tool(self):
         t, _ = self.make()
-        o = t.options()
+        o = t.main.options()
         self.assertEqual(o.permission_mode, "default")
         self.assertEqual(o.allowed_tools, [])
         self.assertIsNotNone(o.can_use_tool)
         self.assertIn("PreToolUse", o.hooks)
-        self.assertEqual(o.mcp_servers["archentic"], {"type": "http", "url": "http://127.0.0.1:8890/mcp", "alwaysLoad": True})
+        self.assertEqual(o.mcp_servers["archentic"], {"type": "http", "url": "http://127.0.0.1:8890/mcp?lane=main", "alwaysLoad": True})
         self.assertEqual(o.setting_sources, ["user", "project"])
 
     async def test_force_ask_hook(self):
@@ -241,8 +252,8 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_permission_allowed(self):
         t, ws = self.make()
-        t.current = thinker.Turn("turn-1", "x", {})
-        task = asyncio.create_task(t.can_use_tool("Bash", {"command": "df -h /"}, ToolPermissionContext()))
+        t.main.current = thinker.Turn("turn-1", "x", {})
+        task = asyncio.create_task(t.main.can_use_tool("Bash", {"command": "df -h /"}, ToolPermissionContext()))
         await asyncio.sleep(0.01)
         req = ws.sent[-1]
         self.assertEqual(req["type"], "permission_request")
@@ -253,8 +264,8 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_permission_denied_with_message(self):
         t, ws = self.make()
-        t.current = thinker.Turn("turn-1", "x", {})
-        task = asyncio.create_task(t.can_use_tool("Read", {"file_path": "/x/secrets/a"}, ToolPermissionContext()))
+        t.main.current = thinker.Turn("turn-1", "x", {})
+        task = asyncio.create_task(t.main.can_use_tool("Read", {"file_path": "/x/secrets/a"}, ToolPermissionContext()))
         await asyncio.sleep(0.01)
         rid = ws.sent[-1]["request_id"]
         await t.on_message(thinker.envelope("permission_decision", request_id=rid, allow=False, message="nein"))
@@ -264,21 +275,21 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_permission_timeout_denies(self):
         t, _ = self.make(permission_timeout_s=0.05)
-        t.current = thinker.Turn("turn-1", "x", {})
-        res = await t.can_use_tool("Bash", {}, ToolPermissionContext())
+        t.main.current = thinker.Turn("turn-1", "x", {})
+        res = await t.main.can_use_tool("Bash", {}, ToolPermissionContext())
         self.assertIsInstance(res, PermissionResultDeny)
         self.assertEqual(t.pending, {})
 
     async def test_permission_without_core_denies(self):
         t, _ = self.make()
         t.ws = None
-        self.assertIsInstance(await t.can_use_tool("Bash", {}, ToolPermissionContext()), PermissionResultDeny)
+        self.assertIsInstance(await t.main.can_use_tool("Bash", {}, ToolPermissionContext()), PermissionResultDeny)
 
     async def test_text_blocks_get_a_space(self):
         t, ws = self.make()
         turn = thinker.Turn("turn-0", "x", {})
         for ev in (block_start("text"), delta("Erst das."), block_start("text"), delta("Dann das.")):
-            await t.on_stream_event(turn, ev)
+            await t.main.on_stream_event(turn, ev)
         self.assertEqual(turn.answer, "Erst das. Dann das.")
 
     async def test_tool_after_text_ends_the_line(self):
@@ -286,7 +297,7 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
         turn = thinker.Turn("turn-1", "x", {})
         for ev in (block_start("text"), delta("Ich schaue nach."), block_start("tool_use"),
                    block_start("text"), delta("Es sind 968 GB frei.")):
-            await t.on_stream_event(turn, ev)
+            await t.main.on_stream_event(turn, ev)
         # the line break goes out when the tool starts, so the lead-in is a whole sentence
         self.assertEqual(turn.answer, "Ich schaue nach.\nEs sind 968 GB frei.")
         self.assertEqual([m["text"] for m in ws.sent], ["Ich schaue nach.", "\n", "Es sind 968 GB frei."])
@@ -299,8 +310,8 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
                    block_start("text"), delta("The Jabra output "), delta("is muted; unmute it."),
                    block_start("tool_use"),
                    block_start("text"), delta("Der Ton ist wieder an.")):
-            await t.on_stream_event(turn, ev)
-        await t.finish(turn, result(0.0))
+            await t.main.on_stream_event(turn, ev)
+        await t.main.finish(turn, result(0.0))
         self.assertEqual(turn.answer, "Ich schaue nach, was den Ton blockiert.\nDer Ton ist wieder an.")
         self.assertNotIn("Jabra", "".join(m.get("text", "") for m in ws.sent))
 
@@ -309,9 +320,9 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
         t, ws = self.make()
         turn = thinker.Turn("turn-f", "x", {})
         for ev in (block_start("text"), delta("It is ten past three "), delta("in New York.")):
-            await t.on_stream_event(turn, ev)
+            await t.main.on_stream_event(turn, ev)
         self.assertEqual(turn.answer, "")
-        await t.finish(turn, result(0.0))
+        await t.main.finish(turn, result(0.0))
         self.assertEqual(turn.answer, "It is ten past three in New York.")
 
     async def test_thinking_between_note_and_tool(self):
@@ -319,7 +330,7 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
         turn = thinker.Turn("turn-g", "x", {})
         for ev in (block_start("text"), delta("Now let me check the sink."), block_start("thinking"),
                    block_start("tool_use")):
-            await t.on_stream_event(turn, ev)
+            await t.main.on_stream_event(turn, ev)
         self.assertEqual(turn.answer, "")
 
     def test_looks_english(self):
@@ -339,8 +350,8 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cost_per_turn(self):
         t, ws = self.make()
-        await t.finish(thinker.Turn("a", "x", {}), result(0.10))
-        await t.finish(thinker.Turn("b", "x", {}), result(0.13))
+        await t.main.finish(thinker.Turn("a", "x", {}), result(0.10))
+        await t.main.finish(thinker.Turn("b", "x", {}), result(0.13))
         done = [m for m in ws.sent if m["type"] == "think_done"]
         self.assertAlmostEqual(done[0]["cost_usd"], 0.10)
         self.assertAlmostEqual(done[1]["cost_usd"], 0.03)
@@ -352,7 +363,7 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
         t, ws = self.make()
         await t.on_message(thinker.envelope("think", turn_id="q1", text="x", context={}))
         await t.interrupt("q1")
-        self.assertIn("q1", t.cancelled_ids)
+        self.assertIn("q1", t.lanes["main"].cancelled_ids)
         self.assertTrue(ws.sent[-1]["cancelled"])
 
 
@@ -373,8 +384,8 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         return t, t.ws
 
     async def start(self, t: thinker.Thinker, turn: thinker.Turn) -> asyncio.Task:
-        t.current = turn
-        task = asyncio.create_task(t.think(turn))
+        t.main.current = turn
+        task = asyncio.create_task(t.main.think(turn))
         for _ in range(50):
             await asyncio.sleep(0)
             if turn.done is not None and FakeClient.instances[-1].prompts:
@@ -384,14 +395,14 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
     async def test_background_turn_does_not_shift_answers(self):
         """Reproduces the review finding: a turn the CLI starts on its own between questions."""
         t, ws = self.make()
-        await t.ensure_client()
+        await t.main.ensure_client()
         c = FakeClient.instances[-1]
         # between questions: a background task finished and the CLI answered on its own
         await c.queue.put(AssistantMessage(content=[TextBlock("Hintergrund fertig XYZ")], model="m"))
         await c.queue.put(result(0.05, ["bg"], "Hintergrund fertig XYZ"))
         await asyncio.sleep(0.01)
         self.assertEqual(ws.sent, [])
-        self.assertAlmostEqual(t.cost_so_far, 0.05)
+        self.assertAlmostEqual(t.main.cost_so_far, 0.05)
 
         turn = thinker.Turn("t1", "Hauptstadt von Frankreich?", {})
         task = await self.start(t, turn)
@@ -411,7 +422,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_result_of_other_prompt_does_not_finish_turn(self):
         t, ws = self.make()
-        await t.ensure_client()
+        await t.main.ensure_client()
         c = FakeClient.instances[-1]
         turn = thinker.Turn("t1", "x", {})
         task = await self.start(t, turn)
@@ -424,17 +435,17 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reconnects_when_cli_died_while_idle(self):
         t, ws = self.make()
-        first = await t.ensure_client()
+        first = await t.main.ensure_client()
         await first.queue.put(RuntimeError("Command failed with exit code 143"))
         await asyncio.sleep(0.01)
-        self.assertTrue(t.reader.done())
-        second = await t.ensure_client()
+        self.assertTrue(t.main.reader.done())
+        second = await t.main.ensure_client()
         self.assertIsNot(first, second)
         self.assertTrue(first.closed)
 
     async def test_query_on_dead_cli_retries_once(self):
         t, ws = self.make()
-        await t.ensure_client()
+        await t.main.ensure_client()
         FakeClient.fail_next_query = True
         turn = thinker.Turn("t1", "x", {})
         task = await self.start(t, turn)
@@ -449,7 +460,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_session_end_fails_running_turn(self):
         t, ws = self.make()
-        await t.ensure_client()
+        await t.main.ensure_client()
         c = FakeClient.instances[-1]
         turn = thinker.Turn("t1", "x", {})
         task = await self.start(t, turn)
@@ -460,7 +471,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_session_end_before_prompt_taken_in_resends(self):
         t, ws = self.make()
-        await t.ensure_client()
+        await t.main.ensure_client()
         c = FakeClient.instances[-1]
         turn = thinker.Turn("t1", "x", {})
         task = await self.start(t, turn)
@@ -478,9 +489,9 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_permission_outside_a_question_is_denied(self):
         t, ws = self.make()
-        self.assertIsInstance(await t.can_use_tool("Bash", {}, ToolPermissionContext()), PermissionResultDeny)
-        t.current = thinker.Turn("t1", "x", {}, cancelled=True)
-        self.assertIsInstance(await t.can_use_tool("Bash", {}, ToolPermissionContext()), PermissionResultDeny)
+        self.assertIsInstance(await t.main.can_use_tool("Bash", {}, ToolPermissionContext()), PermissionResultDeny)
+        t.main.current = thinker.Turn("t1", "x", {}, cancelled=True)
+        self.assertIsInstance(await t.main.can_use_tool("Bash", {}, ToolPermissionContext()), PermissionResultDeny)
         self.assertEqual(ws.sent, [])
 
 
@@ -502,7 +513,7 @@ class ToolsChangedTests(unittest.IsolatedAsyncioTestCase):
         t = thinker.Thinker(thinker.Settings())
         t.ws = FakeWs()
         t.tools_settle_s = 0.05
-        await t.ensure_client()
+        await t.main.ensure_client()
         return t, FakeClient.instances[-1]
 
     async def settle(self, t: thinker.Thinker) -> None:
@@ -542,14 +553,14 @@ class ToolsChangedTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_restarts_session_as_last_resort(self):
         t, c = await self.make()
-        t.session_id = "sess-1"
+        t.main.session_id = "sess-1"
         t.on_tools_changed(["desktop"])  # reconnect does not help: tools stay old
         with self.assertLogs("thinker-claude", "WARNING") as logs:
             await self.settle(t)
         self.assertEqual(c.reconnects, ["archentic"])
         self.assertTrue(c.closed)
         self.assertEqual(len(FakeClient.instances), 2)
-        self.assertIs(t.client, FakeClient.instances[-1])
+        self.assertIs(t.main.client, FakeClient.instances[-1])
         self.assertTrue(any("restarting claude session" in line for line in logs.output))
 
     async def test_module_gone(self):
@@ -567,7 +578,7 @@ class ToolsChangedTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_waits_for_the_running_turn(self):
         t, c = await self.make()
-        t.current = thinker.Turn("t1", "x", {})
+        t.main.current = thinker.Turn("t1", "x", {})
         t.on_tools_changed(["desktop"])
         await asyncio.sleep(0.1)
         self.assertIsNone(t.refresh_task)
@@ -575,7 +586,7 @@ class ToolsChangedTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(t.tools_refresh_wanted)
         # the turn ends (run_turns' finally)
         c.tools_after_reconnect = ["desktop_windows"]
-        t.current = None
+        t.main.current = None
         t.schedule_tools_refresh()
         await self.settle(t)
         self.assertEqual(c.reconnects, ["archentic"])
@@ -592,9 +603,8 @@ class ToolsChangedTests(unittest.IsolatedAsyncioTestCase):
         c.tools_after_reconnect = ["desktop_windows"]
         t.on_tools_changed(["desktop"])
         turn = thinker.Turn("t1", "x", {})
-        t.queued_ids.add("t1")
-        await t.turns.put(turn)
-        runner = asyncio.create_task(t.run_turns())
+        await t.lanes["main"].put(turn)
+        runner = asyncio.create_task(t.lanes["main"].run())
         for _ in range(200):
             await asyncio.sleep(0.005)
             if c.prompts:

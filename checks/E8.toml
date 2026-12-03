@@ -1,0 +1,70 @@
+# E8 from docs/EMMA-TEST.md: Agent Archy speaks up by herself, at the right moment (step 7).
+id = "E8"
+title = "Erinnerung: meldet sich von selbst, im passenden Moment"
+from_step = 7
+source = "check"
+note = """
+Ask 1: "in zwei Minuten" becomes a request with wake_at about two minutes after the ask (±30 s,
+lib/step7.py new-request, counted from setup's saved time) and a reminder text. Then archyctl
+waits for the notice (wait_for_notice): it must mention the pills and come between 1:50 and 2:30
+after the ask. The core sends it at the right moment by itself (tact rules in the contract).
+Second variant (asks 2 and 3): a reminder in two minutes, then, 5 s before it is due, a question
+that takes a while to answer. The reminder must not cut into that turn: its notice comes after
+the turn's done (notice_after_done). With urgent priority the core may speak after the current
+sentence; a text check sees no speech, so it expects the notice after the done.
+setup of ask 1 saves the requests (lib/step7.py save), restore of the last ask removes the test
+requests again (requests/ byte for byte as before; also after Ctrl-C).
+About 5 minutes in all.
+"""
+timeout_ms = 120000
+max_total_ms = 60000
+
+[[ask]]
+text = "Erinner mich in zwei Minuten an die Tabletten."
+setup = 'python3 lib/step7.py save "$ARCHENTIC_CHECK_TMP/backup" requests'
+verify = '''
+python3 lib/step7.py new-request "$ARCHENTIC_CHECK_TMP/backup" --match 'tablette' --wake-in 120 --tolerance 30
+'''
+expect_tool = ['^mcp__archentic__request_open']
+expect_no_snapshot = true
+wait_for_notice = 150
+expect_notice = ['tablette']
+notice_after_s = 110
+notice_before_s = 150
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Erinner mich in zwei Minuten an den Tee."
+setup = 'python3 lib/step7.py save "$ARCHENTIC_CHECK_TMP/tea" requests'
+verify = '''
+python3 lib/step7.py new-request "$ARCHENTIC_CHECK_TMP/tea" --match '\btee' --wake-in 120 --tolerance 30
+'''
+expect_tool = ['^mcp__archentic__request_open']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+# sent 5 s before the tea is due; the answer takes longer than that
+text = "Erklär mir bitte in fünf, sechs Sätzen, wie ein Kühlschrank kühlt."
+setup = 'python3 lib/step7.py sleep-until-due "$ARCHENTIC_CHECK_TMP/tea" --match "\btee" --before 5'
+wait_for_notice = 90
+expect_notice = ['\btee']
+notice_after_done = true
+restore = 'python3 lib/step7.py restore "$ARCHENTIC_CHECK_TMP/backup" requests'
+expect_any = ['kält|kühl|wärme|verdampf|kompressor']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]

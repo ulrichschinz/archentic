@@ -104,7 +104,51 @@ fn answer_with(event: Event, n: &mut u32, audio_connected: bool) -> Vec<Event> {
                 turn_id: None,
                 question: "Darf ich pushen?".into(),
             }],
+            persona: Some(protocol::ActivePersona {
+                id: "archy".into(),
+                name: "Agent Archy".into(),
+                ..Default::default()
+            }),
         }],
+        // the fake knows two personas
+        Event::PersonaSwitch { persona } => match persona.to_lowercase().as_str() {
+            "greta" => vec![
+                Event::ActionLogged {
+                    entry: protocol::ActionEntry {
+                        ts_ms: 1,
+                        turn_id: None,
+                        kind: "surface".into(),
+                        tool: "persona_switch".into(),
+                        input: serde_json::json!({ "persona": persona }),
+                        decision: "allow".into(),
+                        reason: "the person switched the persona".into(),
+                        risk: Some("read".into()),
+                        snapshots: Vec::new(),
+                    },
+                },
+                Event::Status {
+                    core_version: "0.0.0-fake".into(),
+                    conversation_id: "conv".into(),
+                    thinker_connected: true,
+                    thinker_name: None,
+                    clients: vec![],
+                    turns: 7,
+                    running_turn: None,
+                    uptime_s: 1,
+                    open_confirms: vec![],
+                    persona: Some(protocol::ActivePersona {
+                        id: "greta".into(),
+                        name: "Greta".into(),
+                        color: Some("#4a6fa5".into()),
+                        figure: None,
+                    }),
+                },
+            ],
+            _ => vec![Event::Error {
+                turn_id: None,
+                message: format!("there is no persona {persona:?}"),
+            }],
+        },
         // the fake settles every confirmation it knows (ids starting with `cf-`)
         Event::ConfirmAnswer { confirm_id, allow } if confirm_id.starts_with("cf-") => {
             let mut v = vec![Event::ConfirmResolved {
@@ -371,6 +415,8 @@ async fn archyctl(env: &Env, args: &[&str]) -> Output {
         .arg(&env.socket)
         .args(args)
         .env("XDG_DATA_HOME", &env.data)
+        .env("XDG_CONFIG_HOME", env.data.with_file_name("config"))
+        .env_remove("ARCHENTIC_CONFIG_DIR")
         .env_remove("ARCHENTIC_DATA_DIR")
         .env_remove("ARCHYCTL_TIMED_GRACE_MS")
         .env_remove("ARCHENTIC_CORE")
@@ -468,6 +514,66 @@ async fn status_is_readable() {
     assert!(out.status.success(), "{stdout}");
     assert!(stdout.contains("connected (thinker-fake)"), "{stdout}");
     assert!(stdout.contains("up 1h 02m 05s"), "{stdout}");
+}
+
+#[tokio::test]
+async fn persona_lists_and_switches_through_the_core() {
+    let env = setup();
+    let personas = env.data.with_file_name("config").join("archentic/personas");
+    std::fs::create_dir_all(&personas).unwrap();
+    std::fs::write(
+        personas.join("archy.toml"),
+        "name = \"Agent Archy\"\nvoice = \"vivian\"\n",
+    )
+    .unwrap();
+    let out = archyctl(&env, &["persona"]).await;
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(stdout.contains("* archy      Agent Archy"), "{stdout}");
+    assert!(
+        stdout.ends_with("active: Agent Archy (archy)\n"),
+        "{stdout}"
+    );
+
+    let out = archyctl(&env, &["persona", "Greta"]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "active: Greta (greta)\n");
+    assert!(
+        env.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Event::PersonaSwitch { persona } if persona == "Greta"))
+    );
+
+    let out = archyctl(&env, &["persona", "Zorro"]).await;
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("there is no persona"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[tokio::test]
+async fn memory_shows_the_files() {
+    let env = setup();
+    let out = archyctl(&env, &["memory"]).await;
+    assert!(out.status.success());
+    assert!(text(&out.stdout).starts_with("nothing remembered yet"));
+    let dir = env.data.join("archentic/memory");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("preferences.md"),
+        "- Trinkt Kaffee schwarz <!-- id=m1 since=2026-12-02 source=conversation -->\n",
+    )
+    .unwrap();
+    let out = archyctl(&env, &["memory"]).await;
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("Vorlieben (preferences)\n  - Trinkt Kaffee schwarz (m1, seit 2026-12-02)"),
+        "{stdout}"
+    );
 }
 
 #[tokio::test]

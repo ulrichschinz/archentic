@@ -6,10 +6,12 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use archyctl::agenda;
 use archyctl::checks::{self, Check, CheckRecord};
 use archyctl::conn::{self, Conn, Endpoint};
 use archyctl::format;
 use archyctl::modules;
+use archyctl::personal;
 use archyctl::stage;
 use archyctl::timings;
 use archyctl::turn::{self, AudioInput, ConfirmPolicy, Progress, TurnOptions, TurnOutcome};
@@ -110,6 +112,58 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<StageCmd>,
     },
+    /// List the requests (reminders, things Archy works on in the background), from the files in
+    /// ~/.local/share/archentic/requests. With an id: that request's whole file.
+    Requests {
+        /// Also the done and dropped ones.
+        #[arg(long)]
+        all: bool,
+        /// Show this request (e.g. r12) in full.
+        id: Option<String>,
+        /// As JSON: every header field plus `history` (the lines under „## Verlauf“).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the notices: those waiting to be told, and the last ones told.
+    Notices {
+        /// How many told notices (default 10).
+        #[arg(short = 'n', long = "last", default_value_t = 10, value_name = "N")]
+        n: usize,
+    },
+    /// Show what Agent Archy remembers about her person (memory/<topic>.md and lessons.md in
+    /// the data directory).
+    Memory {
+        /// Only this topic, e.g. preferences.
+        #[arg(long)]
+        topic: Option<String>,
+        /// As JSON: a list of `{id, topic, fact, since, source, outdated}`.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the personas (colleagues to work with) and the active one; with a name: switch to
+    /// it through the core (voice and speed change at once).
+    Persona {
+        /// Id or name of the persona to switch to, e.g. greta or "Agent Archy".
+        name: Option<String>,
+        /// The list as JSON: `{active, personas: [{id, name, voice, speed, kind, …}]}`.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start the nightly look back (dreaming): Archy tidies her memory and proposes lessons and
+    /// capabilities (report in ~/.local/share/archentic/dreams/). Without --now it runs only if
+    /// something happened since the last dream. Started daily at 03:00 by archentic-dream.timer.
+    Dream {
+        /// Run even if nothing happened since the last dream.
+        #[arg(long)]
+        now: bool,
+        /// Look back from this time instead of the end of the last dream: RFC 3339, YYYY-MM-DD,
+        /// "YYYY-MM-DD HH:MM" (local time) or 24h, 2d, 90m ago.
+        #[arg(long, value_name = "TIME")]
+        since: Option<String>,
+        /// Print the core's reply as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Run test requests from checks/<ID>.toml and record the results.
     Check {
         /// Check ids, e.g. E1 (or paths to .toml files).
@@ -194,6 +248,22 @@ async fn main() -> ExitCode {
         Cmd::Modules { dir, costly, json } => show_modules(&endpoint, dir, costly, json).await,
         Cmd::Timings { n, json } => show_timings(n, json),
         Cmd::Stage { json, action } => stage_cmd(&endpoint, json, action).await,
+        Cmd::Requests { all, id, json } => show_requests(all, id, json),
+        Cmd::Notices { n } => show_notices(n),
+        Cmd::Memory { topic, json } => {
+            if json {
+                let entries = personal::memory_entries(&timings::data_dir(), topic.as_deref());
+                println!("{}", serde_json::Value::Array(entries));
+            } else {
+                println!(
+                    "{}",
+                    personal::memory_text(&timings::data_dir(), topic.as_deref())
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Persona { name, json } => persona_cmd(&endpoint, name, json).await,
+        Cmd::Dream { now, since, json } => dream(&endpoint, now, since, json).await,
         Cmd::Check {
             ids,
             all,
@@ -255,6 +325,55 @@ async fn status(endpoint: &Endpoint, json: bool) -> Result<ExitCode> {
             "{}",
             format::status_text(&env.event, &endpoint.to_string()).unwrap_or_default()
         );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// How long `archyctl dream` waits for `dream_reply` (the core reads the day first).
+const DREAM_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `archyctl dream`: send `dream_start`, print the reply. Not starting because nothing happened
+/// is a success (the timer runs it every night).
+async fn dream(
+    endpoint: &Endpoint,
+    force: bool,
+    since: Option<String>,
+    json: bool,
+) -> Result<ExitCode> {
+    let mut conn = Conn::connect(endpoint, "archyctl").await?;
+    conn.send(Event::DreamStart { since, force })?;
+    let reply = tokio::time::timeout(DREAM_REPLY_TIMEOUT, async {
+        while let Some(env) = conn.recv().await {
+            match &env.event {
+                Event::DreamReply { .. } => return Ok(env),
+                Event::Error {
+                    turn_id: None,
+                    message,
+                } => anyhow::bail!("{message}"),
+                _ => {}
+            }
+        }
+        anyhow::bail!("the core closed the connection")
+    })
+    .await
+    .map_err(|_| {
+        anyhow::anyhow!(
+            "no dream_reply within {} s (core too old for step 7?)",
+            DREAM_REPLY_TIMEOUT.as_secs()
+        )
+    })??;
+    if json {
+        println!("{}", reply.to_json());
+    } else if let Event::DreamReply {
+        started,
+        turn_id,
+        message,
+    } = &reply.event
+    {
+        match turn_id {
+            Some(t) if *started => println!("{message} (Runde {})", &t[..t.len().min(8)]),
+            _ => println!("{message}"),
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -370,6 +489,44 @@ async fn watch(endpoint: &Endpoint, json: bool) -> Result<ExitCode> {
             }
             _ = tokio::signal::ctrl_c() => return Ok(ExitCode::SUCCESS),
         }
+    }
+}
+
+/// `archyctl persona [name]`: list, or switch through the core.
+async fn persona_cmd(endpoint: &Endpoint, name: Option<String>, json: bool) -> Result<ExitCode> {
+    let dir = personal::config_dir();
+    let name = name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    if json && name.is_none() {
+        // the active one from the core if it runs, else from persona.toml
+        let active = match Conn::connect(endpoint, "archyctl").await {
+            Ok(mut conn) => personal::active_persona(&mut conn)
+                .await
+                .ok()
+                .flatten()
+                .map(|a| a.id),
+            Err(_) => None,
+        }
+        .or_else(|| personal::active_from_file(&dir));
+        println!("{}", personal::personas_json(&dir, active.as_deref()));
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut conn = Conn::connect(endpoint, "archyctl").await?;
+    match name {
+        None => {
+            let active = personal::active_persona(&mut conn).await?;
+            println!("{}", personal::personas_text(&dir, active.as_ref()));
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(name) => match personal::switch(&mut conn, name).await {
+            Ok(p) => {
+                println!("active: {} ({})", p.name, p.id);
+                Ok(ExitCode::SUCCESS)
+            }
+            Err(e) => {
+                eprintln!("archyctl: {e:#}");
+                Ok(ExitCode::from(1))
+            }
+        },
     }
 }
 
@@ -770,6 +927,51 @@ fn notify_unreachable() {
         .spawn();
 }
 
+fn show_requests(all: bool, id: Option<String>, json: bool) -> Result<ExitCode> {
+    let dir = agenda::requests_dir();
+    if json {
+        let mut list = agenda::requests_json(&dir)?;
+        if let Some(id) = id.as_deref().map(str::trim) {
+            list.retain(|r| r["id"].as_str() == Some(id));
+        } else if !all {
+            list.retain(|r| matches!(r["state"].as_str(), Some("open" | "waiting") | None));
+        }
+        println!("{}", serde_json::Value::Array(list));
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(id) = id {
+        let id = id.trim();
+        anyhow::ensure!(
+            id.strip_prefix('r')
+                .is_some_and(|n| n.parse::<u64>().is_ok()),
+            "request ids look like r12"
+        );
+        let path = dir.join(format!("{id}.md"));
+        let text =
+            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        print!("{text}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let heads = agenda::read_requests(&dir)?;
+    let table = agenda::requests_table(&heads, all);
+    if table.is_empty() {
+        println!(
+            "no {}requests in {}",
+            if all { "" } else { "open " },
+            dir.display()
+        );
+    } else {
+        print!("{table}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn show_notices(n: usize) -> Result<ExitCode> {
+    let notices = agenda::read_notices(&agenda::notices_path())?;
+    print!("{}", agenda::notices_table(&notices, n));
+    Ok(ExitCode::SUCCESS)
+}
+
 fn show_timings(n: usize, json: bool) -> Result<ExitCode> {
     let path = timings::timings_path();
     let (records, skipped) = timings::read_last(&path, n)?;
@@ -886,7 +1088,7 @@ async fn check(
     let results_path = checks::results_path();
     let mut conn = Conn::connect(endpoint, "archyctl").await?;
     // A second connection only for answering confirmation requests while a turn runs.
-    let answers = Conn::connect(endpoint, "archyctl").await.ok();
+    let mut answers = Conn::connect(endpoint, "archyctl").await.ok();
     if opts.audio {
         // Without `audio` nobody handles listen_file and every ask would only time out.
         let env = request_status(&mut conn).await?;
@@ -968,7 +1170,7 @@ async fn check(
                     core.clone(),
                 );
                 let ask_run =
-                    checks::run_ask(&mut conn, answers.as_ref(), a, &ask_env, &turn_opts).await;
+                    checks::run_ask(&mut conn, &mut answers, a, &ask_env, &turn_opts).await;
                 let failures = a.evaluate_run(&ask_run, spoken);
                 let o: TurnOutcome = ask_run.outcome;
                 let system = ask_run.system;
@@ -1014,29 +1216,42 @@ async fn check(
                 } else {
                     failed += 1;
                 }
-                if let Some(f) = o.first_text_ms() {
-                    s.first.push(f);
+                if a.no_turn {
+                    // a step without a turn (step 7): no timings, no cost
+                    println!(
+                        "  {}  {}#{}  step  {}",
+                        if pass { "PASS" } else { "FAIL" },
+                        c.id,
+                        i + 1,
+                        a.text,
+                    );
+                } else {
+                    if let Some(f) = o.first_text_ms() {
+                        s.first.push(f);
+                    }
+                    s.total.push(o.total_ms());
+                    if let Some(v) = &o.voice {
+                        s.release_first.extend(v.to_first_text_ms);
+                        s.release_sound.extend(v.to_first_sound_ms);
+                    }
+                    match o.cost_usd {
+                        Some(x) => cost += x,
+                        None => cost_known = false,
+                    }
                 }
-                s.total.push(o.total_ms());
-                if let Some(v) = &o.voice {
-                    s.release_first.extend(v.to_first_text_ms);
-                    s.release_sound.extend(v.to_first_sound_ms);
+                if !a.no_turn {
+                    println!(
+                        "  {}  {}#{}  first {}  total {}  {}  {}  → {}",
+                        if pass { "PASS" } else { "FAIL" },
+                        c.id,
+                        i + 1,
+                        turn::fmt_secs(o.first_text_ms()),
+                        turn::fmt_secs(Some(o.total_ms())),
+                        turn::fmt_cost(o.cost_usd),
+                        a.text,
+                        format::short(o.answer.trim(), 200),
+                    );
                 }
-                match o.cost_usd {
-                    Some(x) => cost += x,
-                    None => cost_known = false,
-                }
-                println!(
-                    "  {}  {}#{}  first {}  total {}  {}  {}  → {}",
-                    if pass { "PASS" } else { "FAIL" },
-                    c.id,
-                    i + 1,
-                    turn::fmt_secs(o.first_text_ms()),
-                    turn::fmt_secs(Some(o.total_ms())),
-                    turn::fmt_cost(o.cost_usd),
-                    a.text,
-                    format::short(o.answer.trim(), 200),
-                );
                 if spoken {
                     println!(
                         "        heard {:?} · {}",

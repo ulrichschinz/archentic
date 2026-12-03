@@ -16,7 +16,7 @@ gemessen wird an den Anliegen in `EMMA-TEST.md`.
 | 1 Fundament und erstes Gespräch | 1–4 | Man spricht mit Agent Archy und hört nach höchstens 2 s eine Antwort |
 | 2 Handeln, zeigen, abgeben | 5–8 | Agent Archy bedient den Rechner, zeigt Dinge, verfolgt Anliegen, und nichts geht dabei kaputt |
 | 3 Überall und geprüft | 9–10 | Dasselbe am Telefon; ein Mensch ohne Technik-Erfahrung hat es getestet |
-| 4 Das System übernehmen | 11–18 | Agent Archy löst die Bedienoberfläche des Rechners ab und erweitert sich selbst |
+| 4 Das System übernehmen | 11–19 | Agent Archy löst die Bedienoberfläche des Rechners ab und erweitert sich selbst |
 
 ## Was schon da ist (Stand 2026-12-01)
 
@@ -187,7 +187,7 @@ Leitlinien und im Ziel.
 | 9 | Erst Nutzen, dann Sicherheit: freie Hand, auch mit sudo | Maximale Benutzerfreundlichkeit: sudo ermöglicht alles; Bis Schritt 9 testet nur Uli am eigenen Rechner; Modelle werden verlässlicher; Snapshots und Backup fangen Schäden ab | Bessere Modelle helfen wenig gegen fremden Text (Mail, Web) und gegen Endgültiges (senden, bezahlen); Weicht vorerst von Grundsatz 8 ab („Nichts geht kaputt“); Deshalb von Anfang an: Protokoll, Snapshots auch für /home, Nie-Liste, Rückfrage bei allem, was den Rechner verlässt; Feste Punkte zum Nachziehen: vor Mail (Schritt 8), vor dem Emma-Test (Schritt 10) | entschieden |
 | 10 | Append-only-Backup auf einem zweiten Rechner | Snapshots liegen auf derselben Platte; Wer Root hat, kann Snapshots löschen; ein Backup, an das machine nur anhängen darf, übersteht das | Ein zweiter Rechner muss laufen; Rechner und Werkzeug sind noch offen | entschieden |
 | 11 | Jedes Modul ist ein eigener Dienst | Erweiterbar von Anfang an: neue Fähigkeit heißt neuer Dienst, ohne Umbau; Die Programmiersprache je Modul ist frei; Ein abgestürztes Modul reißt die anderen nicht mit | Mehr Einzelteile zu starten und zu überwachen | entschieden |
-| 12 | Großer Umfang: 18 Schritte in vier Etappen | Uli will das Thema umfangreich angehen: nicht nur ein Sprachassistent, sondern die Bedienung des ganzen Rechners | Gefahr, dass lange nichts benutzbar wird; Deshalb endet jeder Schritt mit etwas zum Ausprobieren, und Etappe 4 beginnt erst nach dem Emma-Test | entschieden |
+| 12 | Großer Umfang: 19 Schritte in vier Etappen (18 bis 2026-12-02, dann kam „Andere Sprachen“ dazu) | Uli will das Thema umfangreich angehen: nicht nur ein Sprachassistent, sondern die Bedienung des ganzen Rechners | Gefahr, dass lange nichts benutzbar wird; Deshalb endet jeder Schritt mit etwas zum Ausprobieren, und Etappe 4 beginnt erst nach dem Emma-Test | entschieden |
 | 13 | Umsetzung auf Englisch | Code, Bezeichner, Namen von Diensten, Befehle und Kommentare sehen auf Englisch besser aus und sind für andere offen | Zwei Plan-Dateien, die zusammenpassen müssen; deutsche und englische Begriffe nebeneinander (Wörterliste in `PLAN.en.md`); was Agent Archy sagt, bleibt in der Sprache des Menschen | entschieden |
 | 14 | Jeder Test von Hand lässt sich auch automatisch durchspielen | Wird das Testen von Hand zu langwierig, läuft es von selbst; nach jeder Änderung lässt sich prüfen, ob Früheres noch geht | Ob es sich nach Gespräch anfühlt, misst kein automatischer Test; deshalb bleibt je Schritt ein Test durch Uli, der zugleich eine Folge für die Videos ergibt | entschieden |
 
@@ -586,17 +586,17 @@ und Backup zurückgeholt wurde.
   mit Drucker-Einrichtung durch Archy); Archys Figur auch auf der Bühnen-Seite (verschoben auf
   Schritt 9, dort zeigt sie das Telefon)
 
-### Schritt 7 — Abgeben und Gedächtnis
-- [ ] Anliegen als lesbare Dateien (`~/.local/share/archentic/requests/`): Titel, Stand, nächster
+### Schritt 7 — Abgeben, Gedächtnis, Personas und Lernen im Schlaf ✔ gebaut (2026-12-02, Test durch Uli steht aus)
+- [x] Anliegen als lesbare Dateien (`~/.local/share/archentic/requests/`): Titel, Stand, nächster
       Schritt, Verlauf. „Was ist noch offen?“ liest daraus
-- [ ] Hintergrundarbeit: Jedes abgegebene Anliegen läuft als eigener Denker-Lauf weiter; ein
+- [x] Hintergrundarbeit: Jedes abgegebene Anliegen läuft als eigener Denker-Lauf weiter; ein
       Zeitgeber im Kern weckt Erinnerungen
-- [ ] Der Kern meldet sich von selbst. Erste Regel für Takt: nicht in eine laufende Aufnahme oder
+- [x] Der Kern meldet sich von selbst. Erste Regel für Takt: nicht in eine laufende Aufnahme oder
       Sprachausgabe hinein; Unwichtiges sammeln
-- [ ] Gedächtnis über den Menschen, ebenfalls lesbare Dateien: „Was weißt du über mich?“ zeigt sie,
+- [x] Gedächtnis über den Menschen, ebenfalls lesbare Dateien: „Was weißt du über mich?“ zeigt sie,
       „Vergiss das“ löscht daraus
-- [ ] Das Gespräch übersteht einen Neustart von Kern und Denker
-- [ ] Wünsche von Uli (2026-12-02), **vor dem Bau genauer besprechen**, wie wir sie haben wollen:
+- [x] Das Gespräch übersteht einen Neustart von Kern und Denker
+- [x] Wünsche von Uli (2026-12-02), besprochen und entschieden am selben Tag (siehe `docs/plans/step7-contract.md`):
       - Gedächtnis ausbauen: Was darf Agent Archy sich ungefragt merken?
       - Persona, die Uli einstellen kann: Was darf sich ändern, was bleibt fest an der Figur?
         Reibung mit `VISION.md` (feste Figur; Grundsatz 11 „keine Einstellungen, nur Wünsche“)
@@ -606,6 +606,39 @@ und Backup zurückgeholt wurde.
 
 **Fertig, wenn:** E8 klappt und von E10 die Fragen „Was ist noch offen?“, „Was weißt du über mich?“
 und „Vergiss das“.
+
+**Ergebnis 2026-12-02 (Test durch Uli steht aus):**
+- Gebaut mit einem Workflow aus zehn Agenten nach `docs/plans/step7-contract.md`. 442 Rust- und
+  79 Python-Tests grün. Entscheidungen von Uli: Archy merkt sich Dinge von selbst und sagt es kurz;
+  mehrere Personas als Kollegen; der nächtliche Lauf verdichtet das Gedächtnis selbst und schlägt
+  Lehren und Fähigkeiten nur vor; nachts um 03:00, höchstens 1 $
+- **Anliegen** als lesbare Dateien (`requests/<id>.md`); Erinnerungen kommen pünktlich (im Test
+  unter 1 s daneben), verpasste nach einem Neustart mit „Eigentlich um drei: …“
+- **Hintergrund-Läufe** in eigener Sitzung, stören das Gespräch nicht, werden nicht gesprochen:
+  0,21 bis 0,36 $ und 13 bis 17 s je Lauf im Test. Im Hintergrund geht nichts nach außen; braucht
+  Archy den Menschen, fragt sie über eine Meldung. Budget 0,5 $ je Lauf, 2 $ am Tag
+- **Takt:** nie in eine Aufnahme oder offene Rückfrage hinein; Dringendes nach dem laufenden Satz;
+  Normales erst nach 5 s Ruhe; Unwichtiges gesammelt als „Übrigens: …“; Ruhezeit 22 bis 7 Uhr
+- **Gedächtnis** in `memory/<thema>.md`: „Hab ich mir gemerkt.“, „Was weißt du über mich?“ zeigt
+  es auf der Bühne, „Vergiss das“ löscht. Geheimnisse werden abgelehnt
+- **Personas:** Agent Archy (Stimme serena, Standard), Kalle (flapsig), Greta (ernst, siezt),
+  Bruno (entspannt), Mia (hoch motiviert), Anna (einfache Sprache); jede mit eigener Stimme.
+  „Wer ist alles da?“ zeigt sie als Auswahl; Gedächtnis und Anliegen bleiben dieselben
+- **Lernen im Schlaf:** Timer `archentic-dream.timer` täglich 03:00, nur wenn etwas los war; im Test
+  0,18 bis 0,21 $ und 8 bis 13 s je Lauf. Der Lauf darf nur lesen und das Gedächtnis ordnen; Lehren
+  und neue Fähigkeiten sind Vorschläge, die Uli am Morgen annimmt oder verwirft
+- **Neustart:** Das Gespräch übersteht einen Neustart von Kern und Denker (Prüfung R2)
+- Prüf-Anliegen: E8, E10, P1, R2, D1 als Text alle bestanden; gesprochen E1, E8, E10, P1 14 von 14.
+  Im Gesamtlauf (41 Anliegen) 35 bestanden, 1 übersprungen, 5 durchgefallen: E6 (Fahrplandienst
+  nicht erreichbar, die Ausweich-Abfrage bei der Bahn braucht eine Rückfrage) und U2#1 (wackelt
+  seit Schritt 5)
+- Aus dem Review behoben: Hintergrund- und Dream-Läufe waren zu frei (durften Programme starten
+  bzw. ins Netz); jetzt feste Listen erlaubter Werkzeuge je Spur und ein Tagesbudget
+- Aufgefallen: Nach einem Neustart des Denkers zeigt die erste Runde sehr hohe Kosten an (3,70 $,
+  5,71 $), vermutlich die Summe der ganzen fortgesetzten Sitzung; die Hauptsitzung ist inzwischen
+  rund 220 000 Tokens groß. Noch nicht untersucht
+- **Offen:** Test durch Uli (Erinnerung mit Stimme, Kollegen wählen per Wort und Klick, „Was weißt
+  du über mich?“, die erste echte Dream-Nacht, ein Hintergrund-Auftrag mit Rückfrage)
 
 ### Schritt 8 — Nichts geht kaputt
 Fester Punkt aus Entscheidung 9: Bevor Agent Archy Mails liest und verschickt, ist die Sicherheit
@@ -708,6 +741,24 @@ Persönliches erfährt.
 ### Schritt 18 — Agenten sprechen miteinander
 Zwei Kern-Instanzen klären einen Termin und verraten dabei nur das Nötige (Grundsatz 13).
 **Fertig, wenn:** die Szene „Wann sehen wir uns wieder?“ aus `VISION.md` zwischen zwei Instanzen klappt.
+
+### Schritt 19 — Andere Sprachen
+Aufgenommen am 2026-12-02 (Uli). Bisher ist Deutsch fest eingebaut; das Sprachmodell selbst kann
+jede Sprache, die Arbeit steckt in den festen Texten und den Prüfungen. Die Reihenfolge in Etappe 4
+ist frei: Dieser Schritt lässt sich vorziehen, wenn das öffentliche Repo es braucht. Erste zweite
+Sprache: Englisch.
+- [ ] Die Sprache ist ein Wunsch wie jeder andere („Sprich Englisch mit mir.“), gemerkt je Mensch
+- [ ] Feste Texte je Sprache in Dateien statt im Code: Sätze des Kerns („Einen Moment.“, „Darf ich
+      …?“, „Bitte sag ja oder nein.“, „Ich nehme Nummer …“), Wörter für Ja und Nein bei Rückfragen,
+      Texte im Streifen und auf der Bühne („Schließen“, „Gewählt“, „Bild 1 von 6“)
+- [ ] Spracherkennung: Sprache aus der Einstellung oder selbst erkannt (heute fest `de`)
+- [ ] Prompt des Denkers ohne feste Sprache; Sprach-Regeln (Zahlen, Uhrzeiten, Abkürzungen beim
+      Satzschneiden) je Sprache
+- [ ] Stimmen und Personas je Sprache geprüft (Aussprache der Namen)
+- [ ] Prüf-Anliegen und ihre Sprachdateien zusätzlich in der zweiten Sprache
+
+**Fertig, wenn:** E1 bis E8 auf Englisch klappen, ohne dass Deutsch schlechter wird, und der Wechsel
+per Wunsch mitten im Gespräch geht.
 
 ## Risiken, die den Plan kippen können
 

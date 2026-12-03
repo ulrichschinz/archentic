@@ -352,6 +352,17 @@
             "$ref": "#/$defs/OpenConfirm"
           }
         },
+        "persona": {
+          "description": "The active persona (step 7). The core also sends `status` to every client when it\nchanges. Missing from cores before step 7.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ActivePersona"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "running_turn": {
           "type": [
             "string",
@@ -753,6 +764,76 @@
       ]
     },
     {
+      "description": "Switch to another persona (`archyctl persona <name>`), by file name or name. The core\nanswers every client with `status` (the new persona), or the sender with `error`.",
+      "type": "object",
+      "properties": {
+        "persona": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "persona_switch"
+        }
+      },
+      "required": [
+        "type",
+        "persona"
+      ]
+    },
+    {
+      "description": "Start the nightly look back over the day (`archyctl dream`, the timer\n`archentic-dream.timer`). The core answers the sender with `dream_reply`. It runs only\nwhen the conversation has new entries since the last dream, unless `force`.",
+      "type": "object",
+      "properties": {
+        "force": {
+          "description": "Run even if nothing happened since (`archyctl dream --now`).",
+          "type": "boolean",
+          "default": false
+        },
+        "since": {
+          "description": "Look back from this time instead of the end of the last dream: RFC 3339, `YYYY-MM-DD`,\n`YYYY-MM-DD HH:MM` (local time) or `<n>h` / `<n>d` ago.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "dream_start"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "Answer to `dream_start`: started (with the turn of the dream lane) or why not.",
+      "type": "object",
+      "properties": {
+        "message": {
+          "description": "Plain German, e.g. „Seit dem letzten Rückblick war nichts los.“",
+          "type": "string"
+        },
+        "started": {
+          "type": "boolean"
+        },
+        "turn_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "dream_reply"
+        }
+      },
+      "required": [
+        "type",
+        "started",
+        "message"
+      ]
+    },
+    {
       "description": "The set of tools behind the core's MCP endpoint changed (a module came or went). The\nthinker should refresh its tool list (reconnect the `archentic` MCP server).",
       "type": "object",
       "properties": {
@@ -986,9 +1067,16 @@
       ]
     },
     {
-      "description": "The thinker failed on this turn.",
+      "description": "The thinker failed on this turn. `cost_usd`: what it cost up to the error, if known.",
       "type": "object",
       "properties": {
+        "cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
         "message": {
           "type": "string"
         },
@@ -1069,6 +1157,38 @@
         "input",
         "decision",
         "reason"
+      ]
+    },
+    "ActivePersona": {
+      "description": "The active persona as the surfaces show it (step 7, in `status`).",
+      "type": "object",
+      "properties": {
+        "color": {
+          "description": "Colour of the persona's circle in the strip (CSS hex, e.g. `#e8833a`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "figure": {
+          "description": "Folder with the persona's pictures (one per state, named like Archy's). Missing or empty:\nArchy's pictures for `archy…`, a circle with the initial for everyone else.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "File name of the persona, e.g. `archy`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "What she or he is called, e.g. `Agent Archy`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
       ]
     },
     "AudioPhase": {

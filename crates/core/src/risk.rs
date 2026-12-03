@@ -104,7 +104,7 @@ impl Class {
 }
 
 /// Tools of the core's own MCP server (`mcp__archentic__…`) and their class.
-pub const CORE_TOOLS: [&str; 9] = [
+pub const CORE_TOOLS: [&str; 28] = [
     "now",
     "action_log",
     "snapshots",
@@ -114,6 +114,37 @@ pub const CORE_TOOLS: [&str; 9] = [
     "stage_update",
     "stage_clear",
     "stage_state",
+    "requests_list",
+    "request_get",
+    "request_open",
+    "request_update",
+    "request_close",
+    "notices_pending",
+    "notice_add",
+    "memory_list",
+    "memory_add",
+    "memory_forget",
+    "memory_update",
+    "personas_list",
+    "persona_switch",
+    "persona_create",
+    "persona_update",
+    "dream_report",
+    "dream_proposals",
+    "dream_accept",
+    "dream_reject",
+];
+
+/// Core tools that change only Agent Archy's own readable files (memory, personas; step 7): no
+/// snapshot (the files are plain text the person can read and fix, and every call is in the
+/// action log), so they are `read` like the stage.
+pub const OWN_FILE_TOOLS: [&str; 6] = [
+    "memory_add",
+    "memory_forget",
+    "memory_update",
+    "persona_switch",
+    "persona_create",
+    "persona_update",
 ];
 
 /// Claude Code tools that only read (or only touch Archy's own work, like a plan or a subtask
@@ -174,6 +205,24 @@ pub fn classify_tool(tool: &str, input: &Value, declared: Option<&str>) -> Class
             "stage_show" | "stage_update" | "stage_clear" | "stage_state" => {
                 Class::read(format!("read: core tool {name} only shows things"))
             }
+            // step 7: requests and notices are Archy's own files in her data directory (like the
+            // stage, nothing of the person's changes): no snapshot, nothing to confirm
+            "requests_list" | "request_get" | "notices_pending" => {
+                Class::read(format!("read: core tool {name}"))
+            }
+            "request_open" | "request_update" | "request_close" | "notice_add" => Class::read(
+                format!("read: core tool {name} only writes Archy's own files (no snapshot)"),
+            ),
+            "memory_list" | "personas_list" => Class::read(format!("read: core tool {name}")),
+            n if OWN_FILE_TOOLS.contains(&n) => Class::read(format!(
+                "read: core tool {name} changes only Archy's own files (no snapshot)"
+            )),
+            // Archy's own files (dreams/, lessons.md, a new request): no snapshot needed, like
+            // the stage; logged like every core tool
+            "dream_proposals" => Class::read("read: core tool dream_proposals"),
+            "dream_report" | "dream_accept" | "dream_reject" => Class::read(format!(
+                "read: core tool {name} only writes Archy's own files"
+            )),
             "restore_from_snapshot" => Class::change("change: restores a file from a snapshot"),
             "settings" => {
                 let action = input.get("action").and_then(Value::as_str).unwrap_or("get");
@@ -329,6 +378,57 @@ pub fn classify_bash(cmd: &str) -> Class {
         return Class::read("read: empty command");
     }
     c
+}
+
+/// Commands that only change local files (step 7, background lane). They take paths and run
+/// nothing else (no `sed`/`tar`/`find`: those can run a program).
+const LOCAL_FILE_COMMANDS: [&str; 13] = [
+    "mkdir",
+    "cp",
+    "mv",
+    "touch",
+    "ln",
+    "rm",
+    "rmdir",
+    "chmod",
+    "tee",
+    "unzip",
+    "gzip",
+    "gunzip",
+    "trash-put",
+];
+
+/// A `change` Bash command a run nobody watches may do (step 7, background lane): every simple
+/// command in it reads (by [`classify_bash`]'s rules) or is one of [`LOCAL_FILE_COMMANDS`], with
+/// no variable assignment in front and no command substitution that does more than read. So no
+/// interpreter, script, unknown program, `sudo` or `archyctl`.
+pub fn only_local_file_commands(cmd: &str) -> bool {
+    let vars = literal_vars(cmd);
+    LITERAL_VARS.with(|v| *v.borrow_mut() = vars);
+    let lexed = lex(cmd);
+    let ok = lexed
+        .subs
+        .iter()
+        .all(|sub| classify_script(sub, 1).risk == Risk::Read)
+        && segments(&lexed.toks).iter().all(|seg| {
+            let mut w: &[String] = &seg.words;
+            while let Some(k) = w.first().filter(|k| KEYWORDS.contains(&k.as_str())) {
+                let _ = k;
+                w = &w[1..];
+            }
+            if w.len() > 1 && is_assignment(&w[0]) {
+                return false; // `LD_PRELOAD=… mkdir`
+            }
+            let Some(first) = w.first() else {
+                return true;
+            };
+            if classify_words(w, 0).risk == Risk::Read {
+                return true;
+            }
+            LOCAL_FILE_COMMANDS.contains(&base(first))
+        });
+    LITERAL_VARS.with(|v| v.borrow_mut().clear());
+    ok
 }
 
 const MAX_DEPTH: u8 = 4;
@@ -2521,6 +2621,27 @@ mod tests {
             ),
             Risk::Change
         );
+        // step 7: memory and personas are Archy's own files
+        for t in [
+            "memory_list",
+            "memory_add",
+            "memory_forget",
+            "memory_update",
+            "personas_list",
+            "persona_switch",
+            "persona_create",
+            "persona_update",
+        ] {
+            let class = classify_tool(&format!("mcp__archentic__{t}"), &json!({}), None);
+            assert_eq!(class.risk, Risk::Read, "{t}");
+            assert!(!class.deferred, "{t}");
+            assert!(CORE_TOOLS.contains(&t), "{t}");
+        }
+        assert!(
+            classify_tool("mcp__archentic__memory_add", &json!({}), None)
+                .reason
+                .contains("own files")
+        );
         assert_eq!(c("mcp__other__thing", json!({})), Risk::Outside);
         // tools of other servers that only read, by their name (Uli, 2026-12-02)
         assert_eq!(
@@ -2576,5 +2697,34 @@ mod tests {
         assert!(Risk::Outside > Risk::Final && Risk::Final > Risk::Change);
         assert!(Risk::Change > Risk::Read);
         assert_eq!(risk(""), Risk::Read);
+    }
+
+    #[test]
+    fn only_local_file_commands_for_the_background() {
+        for ok in [
+            "mkdir -p ~/Bilder/2026",
+            "cp a.txt b.txt && mv b.txt ~/x/",
+            "ls ~ ; touch ~/notiz",
+            "echo hallo > ~/notiz.txt",
+            "for f in *.jpg; do mv \"$f\" ~/Bilder/; done",
+            "mkdir \"$(date +%F)\"",
+        ] {
+            assert!(only_local_file_commands(ok), "{ok}");
+        }
+        for no in [
+            "python3 -c 'print(1)'",
+            "bash script.sh",
+            "./run.sh",
+            "archyctl ask hallo",
+            "sudo mkdir /opt/x",
+            "LD_PRELOAD=/tmp/x.so mkdir y",
+            "mkdir \"$(python3 -c 'print(1)')\"",
+            "find . -exec rm {} +",
+            "sed -i 's/a/b/e' x",
+            "tar xf a.tar --to-command=sh",
+            "node x.js > out",
+        ] {
+            assert!(!only_local_file_commands(no), "{no}");
+        }
     }
 }

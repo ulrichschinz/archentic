@@ -17,6 +17,10 @@
 #   4c. create ~/.config/archentic/audio.toml and shell.toml if missing (from the repo mirror if
 #       there is one, else from config/<name>.example.toml); the mirrors
 #       home/.config/archentic/{audio,shell}.toml follow the live files
+#   4d. copy the personas from config/personas/ to ~/.config/archentic/personas/ (only missing ones,
+#       from the repo mirror if it has them) and create ~/.config/archentic/persona.toml with
+#       active = "archy" if missing; the mirrors home/.config/archentic/{persona.toml,personas/}
+#       follow the live files
 #   5. copy module manifests from config/modules.d/ to ~/.config/archentic/modules.d/ (desktop.toml,
 #      vision.toml, files.toml, documents.toml come with their modules; the core picks up new
 #      manifests while it runs)
@@ -24,7 +28,8 @@
 #   6. systemctl --user daemon-reload, enable archentic.target (pulls in core, thinker, audio),
 #      the capability units archentic-{desktop,vision,files,documents}.service (part of
 #      archentic.target, those that are installed) and archentic-shell.service (wanted by
-#      graphical-session.target, not part of archentic.target)
+#      graphical-session.target, not part of archentic.target); install the nightly dream
+#      (archentic-dream.service and .timer, 03:00) and enable and start its timer
 #   7. with --start: restart archentic.target (restarts core, thinker, audio and the modules,
 #      starts stt/tts if needed) and, inside a graphical session, archentic-shell.service
 set -euo pipefail
@@ -61,6 +66,22 @@ SESSION_UNITS=(archentic-shell.service)
 GUARDIAN_TOML="$HOME/.config/archentic/guardian.toml"
 AUDIO_TOML="$HOME/.config/archentic/audio.toml"
 SHELL_TOML="$HOME/.config/archentic/shell.toml"
+PERSONA_TOML="$HOME/.config/archentic/persona.toml"
+PERSONAS_DIR="$HOME/.config/archentic/personas"
+MIRROR_PERSONAS_DIR="$REPO/home/.config/archentic/personas"
+# The nightly dream (step 7): a user timer at 03:00 runs `archyctl dream`. Outside
+# archentic.target; skipped (with a note) when the units are not in this checkout.
+DREAM_UNITS=()
+for u in archentic-dream.service archentic-dream.timer; do
+    if [[ -f "$REPO/systemd/$u" ]]; then
+        DREAM_UNITS+=("$u")
+    else
+        echo "note: systemd/$u missing, not installed" >&2
+    fi
+done
+DREAM_TIMER=""
+[[ -f "$REPO/systemd/archentic-dream.timer" && -f "$REPO/systemd/archentic-dream.service" ]] \
+    && DREAM_TIMER=archentic-dream.timer
 
 start=0
 build=1
@@ -68,7 +89,7 @@ for arg in "$@"; do
     case "$arg" in
         --start) start=1 ;;
         --no-build) build=0 ;;
-        -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "install.sh: unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -105,7 +126,8 @@ mkdir -p "$UNIT_DIR"
 mirror=0
 [[ -d "$REPO/home/.config" ]] && mirror=1 && mkdir -p "$MIRROR_UNIT_DIR"
 render() { sed "s#@REPO@#$REPO#g" "$1"; }
-for src in "${UNITS[@]/#/$REPO/systemd/}" "${SESSION_UNITS[@]/#/$REPO/systemd/}" "$REPO/services/stt/stt.service"; do
+for src in "${UNITS[@]/#/$REPO/systemd/}" "${SESSION_UNITS[@]/#/$REPO/systemd/}" \
+           "${DREAM_UNITS[@]/#/$REPO/systemd/}" "$REPO/services/stt/stt.service"; do
     u="$(basename "$src")"
     render "$src" > "$UNIT_DIR/$u"
     [[ $mirror -eq 1 ]] && command cp -f "$UNIT_DIR/$u" "$MIRROR_UNIT_DIR/$u"
@@ -155,6 +177,53 @@ settings_file() {
 settings_file "$AUDIO_TOML" audio.example.toml archentic-audio
 settings_file "$SHELL_TOML" shell.example.toml archentic-shell
 
+# Personas (step 7): the shipped colleagues from config/personas/ go to ~/.config/archentic/personas/
+# only if missing (the person or Agent Archy may have changed them there, persona_update); a
+# reinstall takes them from the repo mirror first. The active one is in persona.toml (created
+# with active = "archy" if missing). The mirror follows the live files, also personas the person
+# made (persona_create).
+if [[ -d "$REPO/config/personas" ]]; then
+    mkdir -p "$PERSONAS_DIR"
+    for p in "$REPO"/config/personas/*.toml; do
+        [[ -e "$p" ]] || continue
+        name="$(basename "$p")"
+        [[ -e "$PERSONAS_DIR/$name" ]] && continue
+        if [[ $mirror -eq 1 && -f "$MIRROR_PERSONAS_DIR/$name" ]]; then
+            log "create $PERSONAS_DIR/$name from the repo mirror"
+            command cp -f "$MIRROR_PERSONAS_DIR/$name" "$PERSONAS_DIR/$name"
+        else
+            log "create $PERSONAS_DIR/$name"
+            command cp -f "$p" "$PERSONAS_DIR/$name"
+        fi
+    done
+else
+    echo "note: config/personas missing, no personas installed" >&2
+fi
+if [[ ! -e "$PERSONA_TOML" ]]; then
+    mkdir -p "$(dirname "$PERSONA_TOML")"
+    if [[ $mirror -eq 1 && -f "$REPO/home/.config/archentic/persona.toml" ]]; then
+        log "create $PERSONA_TOML from the repo mirror"
+        command cp -f "$REPO/home/.config/archentic/persona.toml" "$PERSONA_TOML"
+    else
+        log "create $PERSONA_TOML (active = \"archy\")"
+        {
+            echo "# The persona Agent Archy works as (a file in personas/ without .toml); she changes it"
+            echo "# when the person asks (\"Heute hätte ich gern jemand Ernsteren.\"), and it stays."
+            echo "active = \"archy\""
+        } > "$PERSONA_TOML"
+    fi
+fi
+if [[ $mirror -eq 1 ]]; then
+    command cp -f "$PERSONA_TOML" "$REPO/home/.config/archentic/persona.toml"
+    if [[ -d "$PERSONAS_DIR" ]]; then
+        mkdir -p "$MIRROR_PERSONAS_DIR"
+        for p in "$PERSONAS_DIR"/*.toml; do
+            [[ -e "$p" ]] || continue
+            command cp -f "$p" "$MIRROR_PERSONAS_DIR/$(basename "$p")"
+        done
+    fi
+fi
+
 log "install module manifests to $MODULES_DIR"
 mkdir -p "$MODULES_DIR"
 for m in "$REPO"/config/modules.d/*.toml; do
@@ -188,6 +257,12 @@ if [[ ${#MODULE_UNITS[@]} -gt 0 ]]; then
 fi
 # The shell starts with the graphical session (Hyprland provides graphical-session.target).
 systemctl --user enable "${SESSION_UNITS[@]}"
+# The dream timer: enabled and started (starting a timer only schedules the next 03:00; the
+# service itself does nothing when nothing happened since the last dream).
+if [[ -n "$DREAM_TIMER" ]]; then
+    log "enable and start $DREAM_TIMER"
+    systemctl --user enable --now "$DREAM_TIMER"
+fi
 
 if [[ $start -eq 1 ]]; then
     log "restart archentic.target"
