@@ -7,9 +7,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use archyctl::agenda;
+use archyctl::brain;
 use archyctl::checks::{self, Check, CheckRecord};
 use archyctl::conn::{self, Conn, Endpoint};
 use archyctl::format;
+use archyctl::limits;
 use archyctl::modules;
 use archyctl::personal;
 use archyctl::stage;
@@ -113,14 +115,28 @@ enum Cmd {
         action: Option<StageCmd>,
     },
     /// List the requests (reminders, things Archy works on in the background), from the files in
-    /// ~/.local/share/archentic/requests. With an id: that request's whole file.
+    /// ~/.local/share/archentic/requests. With an id: that request's whole file. If the core
+    /// answers, also which background runs work right now (since when, cost so far).
     Requests {
         /// Also the done and dropped ones.
         #[arg(long)]
         all: bool,
         /// Show this request (e.g. r12) in full.
         id: Option<String>,
-        /// As JSON: every header field plus `history` (the lines under „## Verlauf“).
+        /// As JSON: every header field plus `history` (the lines under „## Verlauf“), and `run`
+        /// (`{running, since, cost_usd?}`) for a request whose background run works or waits.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the limits Archy ran into (limits.jsonl in the data directory): per limit the number
+    /// of hits, the last one, its value and the most that was wanted.
+    Limits {
+        /// Only hits since then: RFC 3339, YYYY-MM-DD, "YYYY-MM-DD HH:MM" (local time) or 90m,
+        /// 24h, 7d ago. Default: all.
+        #[arg(long, value_name = "TIME")]
+        since: Option<String>,
+        /// As JSON: `{file, since, limits: [{limit, hits, last, value, wanted_max, noticed,
+        /// last_detail}], entries: [the lines of the file]}`.
         #[arg(long)]
         json: bool,
     },
@@ -164,6 +180,26 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// The main session (step 7b): its size, whether it is due for a fresh start, the last
+    /// handover note. `session fresh`: start fresh now (the old session writes its handover
+    /// note first). `session keep <days>`: keep the conversation for up to 7 days.
+    Session {
+        #[command(subcommand)]
+        action: Option<SessionCmd>,
+        /// Print the core's reply as JSON.
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// The shared brain (step 7b): where memory, requests, dreams, handovers and personas live,
+    /// and the last Markdown export for other agents. `export` writes it now, `move <target>`
+    /// copies the files into a new brain folder (deletes nothing).
+    Brain {
+        /// As JSON.
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<BrainAction>,
+    },
     /// Run test requests from checks/<ID>.toml and record the results.
     Check {
         /// Check ids, e.g. E1 (or paths to .toml files).
@@ -188,6 +224,18 @@ enum Cmd {
         /// Also run the asks marked `manual = true` (normally skipped: a person tries them).
         #[arg(long)]
         manual: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum BrainAction {
+    /// Write the Markdown export now (archentic-export/: personas, rules); only changed files.
+    Export,
+    /// Copy memory, lessons, requests, dreams, handovers and personas into TARGET (nothing is
+    /// deleted or overwritten) and print the next steps.
+    Move {
+        /// The new brain folder.
+        target: PathBuf,
     },
 }
 
@@ -248,22 +296,30 @@ async fn main() -> ExitCode {
         Cmd::Modules { dir, costly, json } => show_modules(&endpoint, dir, costly, json).await,
         Cmd::Timings { n, json } => show_timings(n, json),
         Cmd::Stage { json, action } => stage_cmd(&endpoint, json, action).await,
-        Cmd::Requests { all, id, json } => show_requests(all, id, json),
+        Cmd::Requests { all, id, json } => show_requests(&endpoint, all, id, json).await,
+        Cmd::Limits { since, json } => show_limits(since, json),
         Cmd::Notices { n } => show_notices(n),
         Cmd::Memory { topic, json } => {
             if json {
-                let entries = personal::memory_entries(&timings::data_dir(), topic.as_deref());
+                let root = brain::current().root().to_path_buf();
+                let entries = personal::memory_entries(&root, topic.as_deref());
                 println!("{}", serde_json::Value::Array(entries));
             } else {
                 println!(
                     "{}",
-                    personal::memory_text(&timings::data_dir(), topic.as_deref())
+                    personal::memory_text(brain::current().root(), topic.as_deref())
                 );
             }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Persona { name, json } => persona_cmd(&endpoint, name, json).await,
         Cmd::Dream { now, since, json } => dream(&endpoint, now, since, json).await,
+        Cmd::Session { action, json } => session_cmd(&endpoint, action, json).await,
+        Cmd::Brain { json, action } => match action {
+            None => brain::show(json),
+            Some(BrainAction::Export) => brain::export(json),
+            Some(BrainAction::Move { target }) => brain::move_to(&target),
+        },
         Cmd::Check {
             ids,
             all,
@@ -327,6 +383,64 @@ async fn status(endpoint: &Endpoint, json: bool) -> Result<ExitCode> {
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `archyctl session …`.
+#[derive(Subcommand, Debug)]
+enum SessionCmd {
+    /// Start fresh now: the old session writes its handover note, the next turn begins in a
+    /// new session.
+    Fresh,
+    /// Keep the conversation in this session (the core does not start fresh by itself) for
+    /// this many days, 0 to 7 (0 = no longer put off).
+    Keep { days: u32 },
+}
+
+/// `archyctl session`: send `session_command`, print the reply.
+async fn session_cmd(endpoint: &Endpoint, cmd: Option<SessionCmd>, json: bool) -> Result<ExitCode> {
+    let (action, days) = match cmd {
+        None => (protocol::SessionAction::Show, None),
+        Some(SessionCmd::Fresh) => (protocol::SessionAction::Fresh, None),
+        Some(SessionCmd::Keep { days }) => (protocol::SessionAction::Keep, Some(days)),
+    };
+    let mut conn = Conn::connect(endpoint, "archyctl").await?;
+    conn.send(Event::SessionCommand { action, days })?;
+    let reply = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(env) = conn.recv().await {
+            match &env.event {
+                Event::SessionReply { .. } => return Ok(env),
+                Event::Error {
+                    turn_id: None,
+                    message,
+                } => anyhow::bail!("{message}"),
+                _ => {}
+            }
+        }
+        anyhow::bail!("the core closed the connection")
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("no session_reply within 5 s (core too old for step 7b?)"))??;
+    let Event::SessionReply {
+        ok,
+        message,
+        session,
+    } = &reply.event
+    else {
+        unreachable!("matched above");
+    };
+    if json {
+        println!("{}", reply.to_json());
+    } else {
+        if !message.is_empty() {
+            println!("{message}");
+        }
+        println!("{}", format::session_text(session));
+    }
+    Ok(if *ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
 }
 
 /// How long `archyctl dream` waits for `dream_reply` (the core reads the day first).
@@ -507,14 +621,20 @@ async fn persona_cmd(endpoint: &Endpoint, name: Option<String>, json: bool) -> R
             Err(_) => None,
         }
         .or_else(|| personal::active_from_file(&dir));
-        println!("{}", personal::personas_json(&dir, active.as_deref()));
+        println!(
+            "{}",
+            personal::personas_json(&brain::current().personas_dir(), active.as_deref())
+        );
         return Ok(ExitCode::SUCCESS);
     }
     let mut conn = Conn::connect(endpoint, "archyctl").await?;
     match name {
         None => {
             let active = personal::active_persona(&mut conn).await?;
-            println!("{}", personal::personas_text(&dir, active.as_ref()));
+            println!(
+                "{}",
+                personal::personas_text(&brain::current().personas_dir(), active.as_ref())
+            );
             Ok(ExitCode::SUCCESS)
         }
         Some(name) => match personal::switch(&mut conn, name).await {
@@ -927,7 +1047,29 @@ fn notify_unreachable() {
         .spawn();
 }
 
-fn show_requests(all: bool, id: Option<String>, json: bool) -> Result<ExitCode> {
+/// The runs of the background and dream lanes, if the core answers within a moment (none
+/// when it does not run).
+async fn lane_runs(endpoint: &Endpoint) -> Vec<protocol::LaneRunInfo> {
+    let ask = async {
+        let mut conn = Conn::connect(endpoint, "archyctl").await.ok()?;
+        match request_status(&mut conn).await.ok()?.event {
+            Event::Status { lane_runs, .. } => Some(lane_runs),
+            _ => None,
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3), ask)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+async fn show_requests(
+    endpoint: &Endpoint,
+    all: bool,
+    id: Option<String>,
+    json: bool,
+) -> Result<ExitCode> {
     let dir = agenda::requests_dir();
     if json {
         let mut list = agenda::requests_json(&dir)?;
@@ -936,6 +1078,7 @@ fn show_requests(all: bool, id: Option<String>, json: bool) -> Result<ExitCode> 
         } else if !all {
             list.retain(|r| matches!(r["state"].as_str(), Some("open" | "waiting") | None));
         }
+        agenda::add_runs(&mut list, &lane_runs(endpoint).await);
         println!("{}", serde_json::Value::Array(list));
         return Ok(ExitCode::SUCCESS);
     }
@@ -963,6 +1106,32 @@ fn show_requests(all: bool, id: Option<String>, json: bool) -> Result<ExitCode> 
     } else {
         print!("{table}");
     }
+    print!("{}", agenda::runs_table(&lane_runs(endpoint).await, &heads));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn show_limits(since: Option<String>, json: bool) -> Result<ExitCode> {
+    let path = limits::limits_path();
+    let since = since
+        .as_deref()
+        .map(|s| limits::parse_since(s, chrono::Local::now()))
+        .transpose()?;
+    let entries = limits::read(&path, since)?;
+    if json {
+        println!("{}", limits::json(&path, since, entries));
+        return Ok(ExitCode::SUCCESS);
+    }
+    if entries.is_empty() {
+        println!(
+            "no limit was hit{} ({})",
+            since
+                .map(|t| format!(" since {}", t.format("%Y-%m-%d %H:%M")))
+                .unwrap_or_default(),
+            path.display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    print!("{}", limits::table(&limits::summarize(&entries)));
     Ok(ExitCode::SUCCESS)
 }
 

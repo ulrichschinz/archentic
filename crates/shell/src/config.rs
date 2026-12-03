@@ -179,6 +179,14 @@ label.archy-working {{
     color: {petrol_light};
     font-size: {working};
 }}
+label.archy-limit {{
+    color: {cream};
+    font-size: {working};
+    border: 1px solid {brass};
+    border-radius: 6px;
+    padding: 2px 10px;
+    margin-top: 3px;
+}}
 box.archy-confirm {{
     margin-top: 6px;
 }}

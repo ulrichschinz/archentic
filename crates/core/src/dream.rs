@@ -33,6 +33,9 @@
 //!   Anlass: …
 //! - [x] … <!-- id=d20261203-2 kind=capability accepted=2026-12-03 request=r7 -->
 //! - [x] ~~…~~ <!-- id=d20261203-3 kind=lesson rejected=2026-12-03 -->
+//!
+//! ## Grenzen des Tages
+//! - background_parallel: 2-mal, Wert 3, gebraucht bis 95, zuletzt 2026-12-02 15:10: …
 //! ```
 //!
 //! See docs/plans/step7-contract.md, section „Dreaming“.
@@ -71,6 +74,8 @@ pub const MAX_INPUT_CHARS: usize = 60_000;
 const MAX_MEMORY_CHARS: usize = 8_000;
 const MAX_LESSONS_CHARS: usize = 4_000;
 const MAX_REQUESTS_CHARS: usize = 4_000;
+/// Longest list of the day's limits in the input (one line per limit, so rarely reached).
+const MAX_LIMITS_CHARS: usize = 2_000;
 /// One question / answer / tool input in the input is cut after this many chars.
 const MAX_QUESTION_CHARS: usize = 500;
 const MAX_ANSWER_CHARS: usize = 800;
@@ -364,6 +369,9 @@ pub struct DreamInput {
     pub memory: String,
     pub lessons: String,
     pub requests: String,
+    /// The limits Archy ran into in the span, one line per limit (step 7b, from `limits.jsonl`;
+    /// empty when none).
+    pub limits: String,
 }
 
 impl DreamInput {
@@ -375,6 +383,7 @@ impl DreamInput {
             &self.memory,
             &self.lessons,
             &self.requests,
+            &self.limits,
         ]
         .iter()
         .map(|s| s.chars().count())
@@ -382,8 +391,22 @@ impl DreamInput {
     }
 }
 
-/// Collect the input of a dream over `(since_ms, until_ms]` from the data directory `dir`.
+/// Collect the input of a dream over `(since_ms, until_ms]` from the data directory `dir` (the
+/// brain files in the same folder).
 pub fn collect_input(dir: &Path, since_ms: u64, until_ms: u64, timezone: &str) -> DreamInput {
+    collect_input_in(dir, dir, since_ms, until_ms, timezone)
+}
+
+/// [`collect_input`] with the brain files (memory, lessons, requests) in `brain`
+/// ([`crate::brain::Brain::root`]) and the conversation and action log in the data directory
+/// `dir`.
+pub fn collect_input_in(
+    dir: &Path,
+    brain: &Path,
+    since_ms: u64,
+    until_ms: u64,
+    timezone: &str,
+) -> DreamInput {
     let tz = clock::parse_tz(timezone).unwrap_or(chrono_tz::Europe::Berlin);
     let in_span = |ts: u64| ts > since_ms && ts <= until_ms;
 
@@ -431,18 +454,26 @@ pub fn collect_input(dir: &Path, since_ms: u64, until_ms: u64, timezone: &str) -
     }
     let n_actions = actions.len();
 
-    let memory = cut(&read_memory(dir), MAX_MEMORY_CHARS);
+    let memory = cut(&read_memory(brain), MAX_MEMORY_CHARS);
     let lessons = cut(
-        fs::read_to_string(dir.join(LESSONS_FILE))
+        fs::read_to_string(brain.join(LESSONS_FILE))
             .unwrap_or_default()
             .trim(),
         MAX_LESSONS_CHARS,
     );
-    let requests = cut(&open_requests(dir), MAX_REQUESTS_CHARS);
+    let requests = cut(&open_requests(brain), MAX_REQUESTS_CHARS);
+    let at = |ms: u64| DateTime::<Utc>::from_timestamp_millis(ms as i64);
+    let limits = cut(
+        &crate::limits::report_lines(&crate::limits::read(dir, at(since_ms), at(until_ms))),
+        MAX_LIMITS_CHARS,
+    );
 
     // the day gets what is left; the conversation two thirds, the action log the rest
     let rest = MAX_INPUT_CHARS.saturating_sub(
-        memory.chars().count() + lessons.chars().count() + requests.chars().count(),
+        memory.chars().count()
+            + lessons.chars().count()
+            + requests.chars().count()
+            + limits.chars().count(),
     );
     let (conversation, dropped_turns) = newest_within(&turns, rest * 2 / 3, "Runden");
     let (action_log, _) = newest_within(
@@ -463,6 +494,7 @@ pub fn collect_input(dir: &Path, since_ms: u64, until_ms: u64, timezone: &str) -
         memory,
         lessons,
         requests,
+        limits,
     }
 }
 
@@ -543,7 +575,9 @@ fn read_memory(dir: &Path) -> String {
         .map(|r| {
             r.flatten()
                 .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x == "md"))
+                .filter(|p| {
+                    p.extension().is_some_and(|x| x == "md") && !crate::brain::skip_conflict(p)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -574,7 +608,9 @@ fn open_requests(dir: &Path) -> String {
         .map(|r| {
             r.flatten()
                 .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x == "md"))
+                .filter(|p| {
+                    p.extension().is_some_and(|x| x == "md") && !crate::brain::skip_conflict(p)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -673,7 +709,8 @@ nachfragen, korrigieren oder abbrechen musste, wo ein Werkzeug scheiterte oder d
 ablehnte. Formuliere je eine Lehre als Regel für dich in einem Satz („Wenn …, dann …“). Nur \
 vorschlagen: in lessons.md schreibt erst der Mensch, wenn er zustimmt.
 3. **Fähigkeiten vorschlagen.** Abläufe, die immer wieder vorkamen oder mühsam waren, als \
-Vorschlag für eine neue Fähigkeit, in einem Satz.
+Vorschlag für eine neue Fähigkeit, in einem Satz. Stößt du in den Grenzen des Tages auf \
+eine, die oft griff, darf das ein Anlass sein; die Liste der Grenzen kommt ohnehin in den Bericht.
 4. **Bericht** mit dream_report(summary, memory_changes, proposals): summary in zwei bis vier \
 Sätzen, jede Gedächtnis-Änderung (vorher → nachher), höchstens {max} Vorschläge mit kind \
 `lesson` oder `capability` und kurzem Anlass. Lieber keine Vorschläge als schwache. Rufe \
@@ -700,6 +737,10 @@ Zum Schluss ein Satz als Antwort; niemand liest ihn sofort.
 ## Handlungsprotokoll (Zeit, Entscheidung, Risiko, Werkzeug: Eingabe)
 
 {action_log}
+
+## Grenzen des Tages (limits.jsonl: je Grenze wie oft, Wert, zuletzt)
+
+{limits}
 ",
         turns = input.turns,
         actions = input.actions,
@@ -710,6 +751,7 @@ Zum Schluss ein Satz als Antwort; niemand liest ihn sofort.
         requests = or_none(&input.requests, "(keine)"),
         conversation = or_none(&input.conversation, "(keine Runden)"),
         action_log = or_none(&input.action_log, "(keine Einträge)"),
+        limits = or_none(&input.limits, "(keine)"),
     )
 }
 
@@ -842,7 +884,9 @@ fn report_files(dir: &Path) -> Vec<PathBuf> {
         .map(|r| {
             r.flatten()
                 .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x == "md"))
+                .filter(|p| {
+                    p.extension().is_some_and(|x| x == "md") && !crate::brain::skip_conflict(p)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -871,6 +915,8 @@ pub struct RunInfo {
     pub until_ms: u64,
     pub turns: usize,
     pub actions: usize,
+    /// „Grenzen des Tages“: one line per limit (from [`DreamInput::limits`]).
+    pub limits: String,
 }
 
 /// The Markdown of a report. Proposal ids are `d<YYYYMMDD>-<first_n + i>`.
@@ -954,6 +1000,12 @@ pub fn render_report(
             let _ = writeln!(out, "  Anlass: {why}");
         }
         ids.push(id);
+    }
+    let _ = writeln!(out, "\n## Grenzen des Tages\n");
+    if run.limits.trim().is_empty() {
+        let _ = writeln!(out, "Keine.");
+    } else {
+        let _ = writeln!(out, "{}", run.limits.trim());
     }
     (out, ids)
 }
@@ -1043,12 +1095,7 @@ fn number_word(n: usize) -> String {
 }
 
 fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    crate::brain::write_atomic(path, text)
 }
 
 /// Next lesson id `l<n>` in `lessons.md`.
@@ -1162,16 +1209,21 @@ pub struct Prepared {
 /// The dream state of the hub.
 #[derive(Debug)]
 pub struct Dream {
+    /// Data directory: `dream-state.json`, the conversation and the action log.
     dir: PathBuf,
+    /// Brain root ([`crate::brain::Brain::root`]): memory, lessons, requests, `dreams/`.
+    brain: PathBuf,
     timezone: String,
     running: Option<Run>,
 }
 
 impl Dream {
-    /// `dir` is the data directory.
+    /// `dir` is the data directory (the brain files in the same folder until
+    /// [`Dream::set_brain_root`]).
     pub fn new(dir: &Path, timezone: &str) -> Self {
         Self {
             dir: dir.to_path_buf(),
+            brain: dir.to_path_buf(),
             timezone: timezone.into(),
             running: None,
         }
@@ -1179,6 +1231,16 @@ impl Dream {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Memory, lessons, requests and reports in `root` (`brain_dir`, step 7b).
+    pub fn set_brain_root(&mut self, root: &Path) {
+        self.brain = root.to_path_buf();
+    }
+
+    /// Where memory, lessons, requests and `dreams/` are.
+    pub fn brain_root(&self) -> &Path {
+        &self.brain
     }
 
     /// The turn of the dream that runs right now.
@@ -1203,7 +1265,7 @@ impl Dream {
             None => read_state(&self.dir).last_until_ms.unwrap_or(0),
         };
         let until_ms = clock::now_ms();
-        let input = collect_input(&self.dir, since_ms, until_ms, &self.timezone);
+        let input = collect_input_in(&self.dir, &self.brain, since_ms, until_ms, &self.timezone);
         if input.turns == 0 && !force {
             let tz = now.timezone();
             return Err(NoDream::Skip(if since_ms == 0 {
@@ -1239,6 +1301,7 @@ impl Dream {
                 until_ms: prepared.input.until_ms,
                 turns: prepared.input.turns,
                 actions: prepared.input.actions,
+                limits: prepared.input.limits.clone(),
             },
             started_ms: clock::now_ms(),
             report: None,
@@ -1315,7 +1378,7 @@ impl Dream {
             return Err(NOT_DREAMING.into());
         }
         let tz = clock::parse_tz(&self.timezone).unwrap_or(chrono_tz::Europe::Berlin);
-        let dir = self.dir.clone();
+        let dir = self.brain.clone();
         let Some(run) = self.running.as_mut() else {
             return Err(NOT_DREAMING.into());
         };
@@ -1364,7 +1427,7 @@ impl Dream {
     }
 
     fn proposals_text(&self, all: bool) -> String {
-        let list: Vec<Proposal> = all_proposals(&self.dir)
+        let list: Vec<Proposal> = all_proposals(&self.brain)
             .into_iter()
             .filter(|p| all || p.state == ProposalState::Open)
             .collect();
@@ -1403,7 +1466,7 @@ impl Dream {
 
     fn find_open(&self, id: &str) -> Result<Proposal, String> {
         let id = id.trim();
-        let p = all_proposals(&self.dir)
+        let p = all_proposals(&self.brain)
             .into_iter()
             .find(|p| p.id == id)
             .ok_or_else(|| format!("Keinen Vorschlag {id} gefunden (siehe dream_proposals)."))?;
@@ -1419,7 +1482,7 @@ impl Dream {
         let date = self.today();
         match p.kind {
             ProposalKind::Lesson => {
-                let lesson = add_lesson(&self.dir, &p.text, &p.id, date)?;
+                let lesson = add_lesson(&self.brain, &p.text, &p.id, date)?;
                 mark(&p, true, &format!(" lesson={lesson}"), date)?;
                 info!(proposal = p.id, lesson, "dream lesson accepted");
                 Ok(format!(
@@ -1753,6 +1816,52 @@ mod tests {
         let mut notices = LogNotices::default();
         let r = d.apply(op, ctx, &mut requests, &mut notices);
         (r, notices)
+    }
+
+    #[test]
+    fn limits_of_the_day_go_into_input_and_report() {
+        let dir = fixture();
+        let lines = [
+            r#"{"ts":"2026-12-01T10:00:00+01:00","limit":"stage_limits","value":6,"lane":"main","detail":"Vorher."}"#,
+            r#"{"ts":"2026-12-02T15:10:00+01:00","limit":"background_parallel","value":3,"wanted":95,"lane":"background","request_id":"r4","detail":"Die Arbeit an „Vier“ musste 2 Minuten warten.","noticed":true}"#,
+            r#"{"ts":"2026-12-02T16:00:00+01:00","limit":"lane_tool_denied","value":"WebSearch","lane":"dream","detail":"Im nächtlichen Rückblick ist das Werkzeug WebSearch nicht erlaubt."}"#,
+        ];
+        write_lines(
+            &dir.path().join(crate::limits::LIMITS_FILE),
+            &lines.map(String::from),
+        );
+        let d = Dream::new(dir.path(), TZ);
+        let prepared = d.prepare(Some("2026-12-02"), false).unwrap();
+        assert_eq!(
+            prepared.input.limits,
+            "- background_parallel: 1-mal, Wert 3, gebraucht bis 95, zuletzt 2026-12-02 15:10: Die Arbeit an „Vier“ musste 2 Minuten warten.\n\
+             - lane_tool_denied: 1-mal, Wert WebSearch, zuletzt 2026-12-02 16:00: Im nächtlichen Rückblick ist das Werkzeug WebSearch nicht erlaubt."
+        );
+        assert!(prepared.text.contains("## Grenzen des Tages"));
+        assert!(prepared.text.contains("- lane_tool_denied: 1-mal"));
+        assert!(!prepared.text.contains("Vorher."));
+        let mut d = d;
+        d.started("turn-dream".into(), &prepared);
+        let (r, _) = apply(&mut d, DreamOp::Report(report_args()), &dream_ctx());
+        r.unwrap();
+        let today = clock::now_in(TZ).date_naive();
+        let text =
+            fs::read_to_string(dir.path().join(DREAMS_DIR).join(format!("{today}.md"))).unwrap();
+        let (_, limits) = text
+            .split_once("\n## Grenzen des Tages\n\n")
+            .expect("section");
+        assert!(limits.starts_with("- background_parallel: 1-mal"), "{text}");
+        // the proposals are still found
+        assert_eq!(parse_proposals(&text, Path::new("x")).len(), 2);
+        // without limits the section says so
+        let empty = fixture();
+        let mut d = dreaming(empty.path());
+        apply(&mut d, DreamOp::Report(report_args()), &dream_ctx())
+            .0
+            .unwrap();
+        let text =
+            fs::read_to_string(empty.path().join(DREAMS_DIR).join(format!("{today}.md"))).unwrap();
+        assert!(text.ends_with("## Grenzen des Tages\n\nKeine.\n"), "{text}");
     }
 
     #[test]

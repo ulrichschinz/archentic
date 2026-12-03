@@ -402,7 +402,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         await c.queue.put(result(0.05, ["bg"], "Hintergrund fertig XYZ"))
         await asyncio.sleep(0.01)
         self.assertEqual(ws.sent, [])
-        self.assertAlmostEqual(t.main.cost_so_far, 0.05)
+        self.assertAlmostEqual(t.main.total, 0.05)
 
         turn = thinker.Turn("t1", "Hauptstadt von Frankreich?", {})
         task = await self.start(t, turn)

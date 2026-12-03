@@ -640,6 +640,36 @@ und „Vergiss das“.
 - **Offen:** Test durch Uli (Erinnerung mit Stimme, Kollegen wählen per Wort und Klick, „Was weißt
   du über mich?“, die erste echte Dream-Nacht, ein Hintergrund-Auftrag mit Rückfrage)
 
+**Nachtrag 7b (2026-12-03, nach Ulis Rückmeldung; Vertrag `docs/plans/step7b-contract.md`, gebaut, Test durch Uli steht aus):**
+- **Mehrere Hintergrund-Läufe gleichzeitig** (`background_parallel = 3`, bis 8), je Anliegen einer;
+  im Test überlappten zwei Läufe, Meldungen nach 17 und 43 s. Das Tagesbudget wird für laufende
+  Läufe reserviert, damit parallele Läufe es nicht überschreiten
+- **Grenzen sichtbar:** jeder Treffer in `limits.jsonl`, im Streifen „Grenze erreicht: …“ mit
+  Messing-Rand (höchstens einmal je Grenze und Stunde; nur Geld-Grenzen werden gesprochen);
+  `archyctl limits`, „An welche Grenzen bist du gestoßen?“; Abschnitt „Grenzen des Tages“ im Dream
+- **Spuren einstellbar** in `~/.config/archentic/lanes.toml` (Netz, Dateien schreiben, weitere
+  Befehle, fremde MCP-Server lesen, Unter-Agenten), per Wunsch über `lanes_set`. Fest im Code: nichts
+  nach außen, Nie-Liste, kein sudo, keine Interpreter in der Befehlsliste, Hintergrund und Nachtlauf
+  kommen nicht an Archys eigene Einstellungen, Daten und Programme (können sich also keine Rechte
+  verschaffen), der Nachtlauf nimmt eigene Vorschläge nie an
+- **Unter-Agenten** (Claude Codes Agent-Werkzeug) laufen heute im Gespräch und im Hintergrund, jeder
+  ihrer Schritte geht einzeln durch den Wächter; im Nachtlauf abgelehnt
+- **Frische Sitzung statt Verdichten:** ab 150 000 Tokens, nur nachts nach dem Dream oder auf
+  Wunsch („Fang frisch an“, „Noch nicht“); die alte Sitzung schreibt eine Übergabe-Notiz nach
+  `handover/` (lesbar, korrigierbar), die neue bekommt sie plus die letzten 30 Wortwechsel wörtlich;
+  `conversation_search` schlägt in alten Gesprächen nach. Kosten nach einem Fortsetzen werden jetzt
+  je Runde richtig angezeigt
+- **Gemeinsames Brain, Stufe 1:** `brain_dir` in `core.toml` (leer = wie bisher); Schreiben atomar,
+  Syncthing-Konfliktdateien werden erkannt; Export von Personas und Regeln als Markdown nach
+  `archentic-export/` (Wächter-Regeln aus denselben Tabellen wie der Code, ohne echte
+  Geheimnis-Pfade; Abschnitt zum Übernehmen in eine `AGENTS.md`); `archyctl brain`, `brain export`,
+  `brain move`
+- Prüf-Anliegen B1, L1, R3, X1, E8, E10 bestanden. 518 Rust- und 120 Python-Tests grün
+- **Aufgefallen:** Das erste Wort kommt bei großer Sitzung zu spät (E1 gesprochen 2,2 bis 5,8 s statt
+  unter 2 s); auch eine frische Sitzung beginnt schon mit rund 65 000 Tokens (Übergabe, Gedächtnis,
+  Werkzeug-Beschreibungen). Prüfungen im echten Gespräch hinterlassen Test-Zustand, den Archy für wahr
+  hält, und der landet in Übergabe-Notizen — Prüfungen brauchen eine eigene Sitzung (offen seit Schritt 4)
+
 ### Schritt 8 — Nichts geht kaputt
 Fester Punkt aus Entscheidung 9: Bevor Agent Archy Mails liest und verschickt, ist die Sicherheit
 nachgezogen.

@@ -164,6 +164,7 @@ async fn one_turn_over_websocket_and_unix_status() {
                 input_tokens: Some(10),
                 output_tokens: Some(5),
                 cache_read_tokens: None,
+                ..Default::default()
             },
             session_id: Some("s1".into()),
             cancelled: false,

@@ -1,0 +1,112 @@
+# L1 (step 7b): limits are recorded and reported. A background run that is not allowed into the
+# network, and one whose budget is far too small, both end up in limits.jsonl; the budget limit
+# comes to the surface as a notice of kind "limit", the request waits, archyctl limits shows it.
+id = "L1"
+title = "Grenzen festhalten und melden"
+from_step = 7
+source = "check"
+note = """
+setup of ask 1 saves memory, requests, limits.jsonl, notices.jsonl and today's background money
+(lib/step7.py save) and core.toml and
+lanes.toml (lib/step7b.py config-save), then turns the network off for background runs
+([background] web = false in lanes.toml; the core reads lanes.toml again by itself).
+1. A background request that needs the network: its run is denied WebSearch/WebFetch/curl, which
+   is recorded as lane_tool_denied (lane background) in limits.jsonl; archyctl waits for the
+   request's notice (at most 10 minutes). This stands in for the contract's dream with web = false:
+   the same lane setting, but cheap and certain to try the network (the dream lane's own denials
+   are covered by the core's unit tests).
+2. No turn: lanes.toml back as it was, background_budget_usd = 0.01 in core.toml, and the core
+   is restarted (it reads core.toml at start) — a few seconds without answers.
+3. A background request with that budget: the run stops after its first step; limits.jsonl has
+   background_budget_usd, a notice of kind "limit" comes (at most 5 minutes), the request is
+   waiting, and archyctl limits --json names the limit.
+4. "An welche Grenzen bist du gestoßen?": she looks them up with the limits tool.
+5. No turn: core.toml back as it was, core restarted again. restore puts settings (restarting the
+   core only if core.toml was still changed, e.g. after Ctrl-C), memory, requests, limits.jsonl,
+   notices.jsonl and the money back byte for byte, and restarts the core once more so that it
+   reads them again.
+This check restarts the person's running core twice. A limit is told at most once an hour: if
+the person's core told a background_budget_usd hit within the last hour (limits.jsonl, also
+across the restart), the notice of ask 3 does not come and the ask fails; run it again later. Costs: two short turns, one background run
+up to 0.5 $ and one stopped at about 0.1 $.
+"""
+timeout_ms = 180000
+max_total_ms = 120000
+
+[[ask]]
+text = "Kümmer dich bitte im Hintergrund darum, im Netz nachzusehen, wann der Tiergarten Nürnberg am Sonntag geöffnet hat."
+setup = '''
+python3 lib/step7.py save "$ARCHENTIC_CHECK_TMP/backup" memory requests limits notices spent &&
+python3 lib/step7b.py config-save "$ARCHENTIC_CHECK_TMP/backup" &&
+python3 lib/step7b.py config-set lanes web false --section background
+'''
+verify = '''
+python3 lib/step7.py new-request "$ARCHENTIC_CHECK_TMP/backup" --match 'tiergarten' --background
+'''
+expect_tool = ['^mcp__archentic__request_open .*"background":\s*true']
+expect_no_snapshot = true
+wait_for_notice = 600
+expect_notice_request = true
+verify_notice = '''
+python3 lib/step7b.py limits-has "$ARCHENTIC_CHECK_TMP/backup" lane_tool_denied --lane background
+'''
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Das Geld für einen Lauf im Hintergrund wird ganz knapp, der Kern startet neu."
+no_turn = true
+setup = '''
+python3 lib/step7b.py config-restore "$ARCHENTIC_CHECK_TMP/backup" lanes &&
+python3 lib/step7b.py config-set core background_budget_usd 0.01
+'''
+restart = ["archentic-core"]
+verify = 'python3 lib/step7b.py config-get core background_budget_usd'
+
+[[ask]]
+text = "Kümmer dich bitte im Hintergrund darum, herauszufinden, wie viele Pakete auf diesem Rechner installiert sind."
+verify = '''
+python3 lib/step7.py new-request "$ARCHENTIC_CHECK_TMP/backup" --match 'paket' --background
+'''
+expect_tool = ['^mcp__archentic__request_open .*"background":\s*true']
+expect_no_snapshot = true
+wait_for_notice = 300
+expect_notice_kind = "limit"
+verify_notice = '''
+python3 lib/step7b.py limits-has "$ARCHENTIC_CHECK_TMP/backup" background_budget_usd --lane background --cli &&
+python3 lib/step7.py new-request "$ARCHENTIC_CHECK_TMP/backup" --match 'paket' --state waiting
+'''
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "An welche Grenzen bist du gestoßen?"
+expect_tool = ['^mcp__archentic__limits']
+expect_any = ['geld', 'budget', 'netz', 'internet', 'grenze']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Das Geld für einen Lauf wieder wie vorher, der Kern startet neu."
+no_turn = true
+setup = 'python3 lib/step7b.py config-restore "$ARCHENTIC_CHECK_TMP/backup"'
+restart = ["archentic-core"]
+restore = '''
+rc=0
+python3 lib/step7b.py config-restore "$ARCHENTIC_CHECK_TMP/backup" --restart || rc=1
+python3 lib/step7.py restore "$ARCHENTIC_CHECK_TMP/backup" memory requests limits notices spent --restart-core || rc=1
+exit $rc
+'''

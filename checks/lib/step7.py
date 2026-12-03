@@ -14,16 +14,24 @@ command is missing, fails or prints something unexpected, from the files themsel
     <config>/audio.toml         voice, speed (set by the core when the persona changes)
 
 <data> is $ARCHENTIC_DATA_DIR, else $XDG_DATA_HOME/archentic, else ~/.local/share/archentic;
-<config> is $XDG_CONFIG_HOME/archentic, else ~/.config/archentic.
+<config> is $XDG_CONFIG_HOME/archentic, else ~/.config/archentic. Step 7b: when core.toml
+($ARCHENTIC_CORE_CONFIG, else <config>/core.toml) sets `brain_dir`, memory/, lessons.md,
+requests/, dreams/ and handover/ live there instead of <data>.
 
 Backup and restore (byte for byte; files that were not there are removed again):
 
     step7.py save DIR [PART …]           remember PARTs (default: all) in DIR; also the time
                                          (DIR/t0, DIR/t0.iso) and the active persona
-    step7.py restore DIR [PART …]        put them back; for `persona` first
+    step7.py restore DIR [PART …] [--restart-core]
+                                         put them back; for `persona` first
                                          `archyctl persona <previous>` (so voice and figure
-                                         follow), then the files
-    PARTs: memory lessons dreams requests persona audio
+                                         follow), then the files; with --restart-core and a
+                                         changed limits/notices/spent file the core is restarted
+                                         (it keeps those in memory too)
+    PARTs: memory lessons dreams dreamstate requests persona audio, and from step 7b
+           limits (limits.jsonl), handover (handover/), sessions (thinker-sessions.json,
+           only to compare with: the thinker keeps it in memory, do not restore it),
+           notices (notices.jsonl), spent (background-spent.json: today's background money)
 
 Requests:
 
@@ -85,7 +93,11 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-PARTS = ["memory", "lessons", "dreams", "dreamstate", "requests", "persona", "audio"]
+PARTS = ["memory", "lessons", "dreams", "dreamstate", "requests", "persona", "audio", "limits", "handover",
+         "sessions", "notices", "spent"]
+# Files the running core keeps in memory too: after putting them back the core is restarted
+# (restore --restart-core), so it reads them again.
+CORE_HELD = {"limits", "notices", "spent"}
 
 
 # ---- paths and small helpers -------------------------------------------------------------------
@@ -101,6 +113,24 @@ def data_dir() -> Path:
 def config_dir() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(base) / "archentic"
+
+
+def core_config_path() -> Path:
+    if p := os.environ.get("ARCHENTIC_CORE_CONFIG"):
+        return Path(p)
+    return config_dir() / "core.toml"
+
+
+def brain_dir() -> Path:
+    """Where memory, lessons, requests, dreams and handovers live: `brain_dir` of core.toml
+    (step 7b), else the data directory."""
+    try:
+        b = tomllib.loads(core_config_path().read_text()).get("brain_dir")
+    except (OSError, tomllib.TOMLDecodeError):
+        b = None
+    if isinstance(b, str) and b.strip():
+        return Path(b.strip()).expanduser()
+    return data_dir()
 
 
 def archyctl() -> str:
@@ -164,15 +194,20 @@ def parse_time(s: Any) -> dt.datetime | None:
 
 
 def part_paths(part: str) -> list[Path]:
-    d, c = data_dir(), config_dir()
+    d, c, b = data_dir(), config_dir(), brain_dir()
     return {
-        "memory": [d / "memory"],
-        "lessons": [d / "lessons.md"],
-        "dreams": [d / "dreams"],
+        "memory": [b / "memory"],
+        "lessons": [b / "lessons.md"],
+        "dreams": [b / "dreams"],
         "dreamstate": [d / "dream-state.json"],
-        "requests": [d / "requests"],
+        "requests": [b / "requests"],
         "persona": [c / "persona.toml", c / "personas"],
         "audio": [c / "audio.toml"],
+        "limits": [d / "limits.jsonl"],
+        "handover": [b / "handover"],
+        "sessions": [d / "thinker-sessions.json"],
+        "notices": [d / "notices.jsonl"],
+        "spent": [d / "background-spent.json"],
     }[part]
 
 
@@ -257,6 +292,24 @@ def put_back(path: Path, snap: dict[str, str] | None) -> list[str]:
     return changed
 
 
+def core_restart() -> str | None:
+    """Restart the core like archyctl's `restart` does and wait until it answers with a
+    thinker; returns why not, or None."""
+    template = os.environ.get("ARCHYCTL_RESTART_COMMAND") or "systemctl --user restart {units}"
+    cmd = template.replace("{units}", "archentic-core")
+    p = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=120,
+                       stdin=subprocess.DEVNULL)
+    if p.returncode != 0:
+        return f"{cmd!r} failed (exit {p.returncode}): {(p.stdout + p.stderr).strip()[-200:]}"
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        status = cli_json("status")
+        if isinstance(status, dict) and status.get("thinker_connected"):
+            return None
+        time.sleep(0.5)
+    return "the core did not answer with a thinker within 120 s"
+
+
 def restore(args: list[str]) -> None:
     if not args:
         fail("usage: step7.py restore DIR [PART …]")
@@ -281,12 +334,29 @@ def restore(args: list[str]) -> None:
             print(f"archyctl persona {before}: exit {p.returncode} {p.stdout.strip()[-200:]}")
             if p.returncode != 0:
                 problems.append(f"archyctl persona {before} failed")
-    changed: list[str] = []
-    for part in parts:
-        for p in part_paths(part):
-            if str(p) in saved:
-                changed += put_back(p, saved[str(p)])
+    def put_all() -> list[str]:
+        out: list[str] = []
+        for part in parts:
+            for p in part_paths(part):
+                if str(p) in saved:
+                    out += put_back(p, saved[str(p)])
+        return out
+
+    changed = put_all()
     print("\n".join(changed) if changed else "nothing to restore, all as before")
+    held = [str(p) for part in parts if part in CORE_HELD for p in part_paths(part)]
+    if "--restart-core" in args and any(c.split(" ", 1)[1].startswith(tuple(held)) for c in changed):
+        # the core keeps notices, money spent and the last limit notices in memory: it reads
+        # the restored files at start (put back once more in case it wrote them meanwhile)
+        if why := core_restart():
+            problems.append(f"files restored, but the core did not come back: {why}")
+        else:
+            again = put_all()
+            if again:
+                print("\n".join(again))
+                if why := core_restart():
+                    problems.append(f"the core did not come back: {why}")
+            print("core restarted with the restored files")
     if problems:
         fail("; ".join(problems))
 
@@ -329,7 +399,7 @@ def parse_request_file(text: str) -> dict[str, Any]:
 
 
 def requests_from_files(d: Path | None = None) -> list[dict[str, Any]]:
-    d = d or data_dir() / "requests"
+    d = d or brain_dir() / "requests"
     out = []
     for f in sorted(d.glob("*.md")) if d.is_dir() else []:
         try:
@@ -370,7 +440,7 @@ def all_requests() -> list[dict[str, Any]]:
 
 
 def saved_request_ids(backup: Path) -> set[str]:
-    snap = saved_snapshot(backup, data_dir() / "requests") or {}
+    snap = saved_snapshot(backup, brain_dir() / "requests") or {}
     return {Path(k).stem for k in snap}
 
 
@@ -493,7 +563,7 @@ def parse_memory_text(topic: str, text: str) -> list[dict[str, Any]]:
 
 def memory_from_files(snap: dict[str, str] | None = None) -> list[dict[str, Any]]:
     if snap is None:
-        d = data_dir() / "memory"
+        d = brain_dir() / "memory"
         snap = (
             {str(f.relative_to(d)): f.read_text() for f in sorted(d.glob("*.md"))}
             if d.is_dir()
@@ -552,7 +622,7 @@ def matching_entries(pattern: str, args: list[str]) -> list[dict[str, Any]]:
     found = [e for e in active(memory_now()) if pat.search(e["fact"])]
     if (backup := opt(args, "--new")) is not None:
         # a memory folder that did not exist when saved is empty, not "read the files now"
-        old = memory_from_files(saved_snapshot(Path(backup), data_dir() / "memory") or {})
+        old = memory_from_files(saved_snapshot(Path(backup), brain_dir() / "memory") or {})
         old_ids = {e["id"] for e in old if e.get("id")}
         old_facts = {e["fact"] for e in old}
         found = [
@@ -589,7 +659,7 @@ def memory_inject(args: list[str]) -> None:
     if len(args) < 2:
         fail("usage: step7.py memory-inject TOPIC FACT …")
     topic, facts = args[0], args[1:]
-    f = data_dir() / "memory" / f"{topic}.md"
+    f = brain_dir() / "memory" / f"{topic}.md"
     f.parent.mkdir(parents=True, exist_ok=True)
     text = f.read_text() if f.is_file() else ""
     if text and not text.endswith("\n"):
@@ -748,8 +818,8 @@ def dream_check(args: list[str]) -> None:
     if not args:
         fail("usage: step7.py dream-check DIR [--wait S] [--merged RE] [--max-cost USD]")
     backup = Path(args[0])
-    before = saved_snapshot(backup, data_dir() / "dreams") or {}
-    d = data_dir() / "dreams"
+    before = saved_snapshot(backup, brain_dir() / "dreams") or {}
+    d = brain_dir() / "dreams"
     deadline = time.time() + float(opt(args, "--wait", "0") or 0)
     report: Path | None = None
     while True:
@@ -768,8 +838,8 @@ def dream_check(args: list[str]) -> None:
     proposals = re.findall(r"^\s*-\s*\[ \]\s+.+$", text, re.M)
     if not proposals:
         problems.append("no proposal (- [ ] …) in the report")
-    lessons_before = saved_snapshot(backup, data_dir() / "lessons.md")
-    if text_snapshot(data_dir() / "lessons.md") != lessons_before:
+    lessons_before = saved_snapshot(backup, brain_dir() / "lessons.md")
+    if text_snapshot(brain_dir() / "lessons.md") != lessons_before:
         problems.append("lessons.md changed without a confirmation")
     if (merged := opt(args, "--merged")) is not None:
         hits = [e for e in active(memory_now()) if rx(merged).search(e["fact"])]

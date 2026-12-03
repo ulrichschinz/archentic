@@ -38,6 +38,9 @@ struct Cli {
     /// Settings folder: audio.toml, personas/, persona.toml (default ~/.config/archentic)
     #[arg(long, env = "ARCHENTIC_CONFIG_DIR", value_name = "DIR")]
     config_dir: Option<PathBuf>,
+    /// Folder of the shared brain (default: brain_dir in core.toml; empty = data directory)
+    #[arg(long, env = "ARCHENTIC_BRAIN_DIR", value_name = "DIR")]
+    brain_dir: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -61,6 +64,7 @@ async fn main() -> Result<()> {
             cache_dir: cli.cache_dir,
             web_dir: cli.web_dir,
             config_dir: cli.config_dir,
+            brain_dir: cli.brain_dir,
         },
     )?;
     let server = Server::bind(config).await?;

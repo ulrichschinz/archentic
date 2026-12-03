@@ -196,7 +196,8 @@ author's machine as a set of systemd user services.
 - **Hand things over.** *"Take care of that"* opens a request she keeps working on in the
   background, in a session of its own, and comes back with the result or a question. Nothing
   leaves the machine from the background, and there is a budget per run and per day.
-  *"What's still open?"* shows the list. Requests are readable files.
+  *"What's still open?"* shows the list. Requests are readable files. Several run at once (three by
+  default), each in its own session.
 - **Reminders with tact.** *"Remind me at three"* arrives on time (less than a second off), but
   never into a recording or an open question; unimportant things are collected, and at night she
   is quiet.
@@ -208,6 +209,15 @@ author's machine as a set of systemd user services.
   requests stay the same.
 - **Learning while asleep.** A nightly *dream* run tidies her memory and proposes lessons and new
   capabilities. Nothing is adopted until her person confirms it in the morning.
+- **Limits you can see.** Every time a limit bites (a budget, a run that had to wait, a tool a
+  background run may not use) it is recorded and shown, so the limits can be set from experience.
+  What background and night runs may do is a plain config file; what keeps the machine safe stays
+  fixed in code.
+- **Fresh start instead of compaction.** When the conversation gets long, she starts a new session
+  at night with a handover note she wrote herself (readable, correctable) and the last exchanges
+  word for word, and looks older things up instead of guessing.
+- **A brain shared with other agents.** Personas and the rules she enforces in code are exported as
+  Markdown, so Claude Code or any other agent working in the same folder can follow them too.
 
 <div align="center">
 <img src="assets/screens/stage-choice.webp" width="720" alt="The stage: a numbered choice and a recipe card">

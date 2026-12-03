@@ -1,0 +1,44 @@
+# What Agent Archy may use when nobody is watching: in background runs (requests she works on
+# by herself) and in the nightly look back (dream). The core reads this file again when it
+# changes; no restart needed. Agent Archy can change it for you in a conversation (ask her to
+# let the night run look things up on the web, for example); she cannot change it from a
+# background or dream run, and a snapshot is taken before each change she makes.
+#
+# Fixed in the code and not configurable here, whatever this file says:
+#   - nothing that leaves the machine or needs your yes (it is denied, never asked)
+#   - the never-list, no sudo, no archyctl, no access to the core's socket or port
+#   - the dream never accepts or rejects its own proposals and never writes lessons
+#   - core_tools cannot unlock dream_accept, dream_reject, persona_switch, persona_create,
+#     persona_update, lanes_set or request_open(background = true)
+# Invalid entries are skipped with a warning in the journal (journalctl --user -u archentic-core).
+
+[background]
+# WebSearch, WebFetch, and curl/wget as long as they only read.
+web = true
+# Write/Edit and the simple file commands (mkdir, cp, mv, touch, ln, rm, rmdir, chmod, tee,
+# unzip, gzip, gunzip, trash-put).
+write_files = true
+# More shell commands that may run here, by name (no path, no sudo), e.g. ["pandoc", "magick"].
+# A snapshot is taken before the first one of a run, as before every change.
+commands = []
+# More of the core's own tools beyond the fixed list (now, action_log, snapshots, stage_state,
+# requests_list, request_get, request_open, request_update, request_close, notice_add,
+# memory_list, personas_list), e.g. ["memory_add"]. Tools of capability modules can be named
+# here as well (e.g. "desktop_theme_set").
+core_tools = []
+# Tools of other MCP servers that only read (by their name: get_…, list_…, search_…).
+mcp_read = true
+# Claude Code's sub-agents (the Agent tool). Their tool calls follow the same rules.
+agents = true
+
+[dream]
+# Later maybe: "what is new about …" during the night.
+web = false
+write_files = false
+commands = []
+# Beyond the fixed list (memory_list, memory_update, memory_forget, dream_report,
+# dream_proposals, now, action_log, snapshots, requests_list, request_get, stage_state,
+# personas_list).
+core_tools = []
+mcp_read = false
+agents = false

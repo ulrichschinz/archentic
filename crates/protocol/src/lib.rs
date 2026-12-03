@@ -180,6 +180,11 @@ pub struct ThinkContext {
     #[serde(default)]
     #[ts(type = "number")]
     pub persona_rev: u64,
+    /// Only with `think.fresh_session` (step 7b): what the new main session needs to go on, in
+    /// German: the newest handover note of the old session and the last exchanges word for
+    /// word. The thinker puts it into the first turn of the new session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover: Option<String>,
 }
 
 /// What a stage card shows (step 6).
@@ -326,6 +331,67 @@ pub struct Usage {
     pub output_tokens: Option<u64>,
     #[ts(type = "number | null")]
     pub cache_read_tokens: Option<u64>,
+    /// Input tokens written to the cache in this turn (step 7b). Missing from older thinkers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub cache_write_tokens: Option<u64>,
+    /// Size of the session's context at the last model call of the turn (input including
+    /// cache), if the thinker knows it (step 7b). The other fields are sums over all model
+    /// calls of the turn, so with tool use they count the context several times; the core
+    /// prefers this one for the size of the main session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub context_tokens: Option<u64>,
+}
+
+/// What `archyctl session` asks of the core (step 7b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionAction {
+    /// Only show the state.
+    #[default]
+    Show,
+    /// Begin a fresh main session now (after the handover note is written).
+    Fresh,
+    /// Keep the conversation for `days` more days (0 = no longer put off).
+    Keep,
+}
+
+/// The main session as the core sees it (step 7b, `archyctl session`). Times are RFC 3339 in
+/// local time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS, Default)]
+pub struct SessionInfo {
+    /// Size of the main session in tokens (input including cache) after its last turn.
+    #[ts(type = "number")]
+    pub tokens: u64,
+    /// `session_fresh_tokens` from `core.toml`: from this size on the session is due.
+    #[ts(type = "number")]
+    pub threshold: u64,
+    /// The session is due for a fresh start.
+    pub due: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_since: Option<String>,
+    /// The person asked to keep the conversation until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_until: Option<String>,
+    /// A fresh start was asked for and waits for a calm moment.
+    #[serde(default)]
+    pub wanted: bool,
+    /// The old session is writing its handover note right now.
+    #[serde(default)]
+    pub handover_running: bool,
+    /// The note is written: the next turn of the person starts the fresh session.
+    #[serde(default)]
+    pub pending_fresh: bool,
+    /// The last attempt gave no note; the core tries again after this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<String>,
+    /// Path of the newest handover note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_handover: Option<String>,
+    /// When the main session last started fresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_switch: Option<String>,
 }
 
 /// One line of the action log (`~/.local/share/archentic/action-log.jsonl`).
@@ -363,6 +429,27 @@ pub struct OpenConfirm {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
     pub question: String,
+}
+
+/// The `kind` of a `notice` that tells the person about a limit Archy ran into (step 7b).
+pub const NOTICE_KIND_LIMIT: &str = "limit";
+
+/// A run in the `background` or `dream` lane (listed in `status`, step 7b).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct LaneRunInfo {
+    pub turn_id: String,
+    pub lane: Lane,
+    /// The request a `background` run works on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// False: it waits for a free place (`background_parallel`) or for the thinker.
+    pub running: bool,
+    /// Since when it works (or waits), RFC 3339 with the machine's offset.
+    pub since: String,
+    /// What the request cost so far in USD, as far as known (earlier runs; the running one is
+    /// added when it ends).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
 }
 
 /// All events. Serialised with an internal tag `type` in snake_case.
@@ -479,6 +566,10 @@ pub enum Event {
         /// changes. Missing from cores before step 7.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         persona: Option<ActivePersona>,
+        /// Runs in the `background` and `dream` lanes that work or wait right now (step 7b), for
+        /// `archyctl requests`. Missing from cores before step 7b and when there are none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lane_runs: Vec<LaneRunInfo>,
     },
     /// An entry was written to the action log (broadcast so `archyctl watch` sees it).
     ActionLogged { entry: ActionEntry },
@@ -577,6 +668,11 @@ pub enum Event {
         priority: NoticePriority,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
+        /// What sort of notice it is (step 7b). `"limit"`: Archy ran into one of her limits
+        /// („Grenze erreicht: …“); surfaces mark it (brass border) and do not treat it as an
+        /// answer. With priority `low` the core does not speak it. Missing = an ordinary notice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
     },
 
     // ---- personas (step 7): surface → core ----
@@ -605,6 +701,26 @@ pub enum Event {
         message: String,
     },
 
+    // ---- main session (step 7b): surface → core, core → that surface ----
+    /// `archyctl session [fresh|keep <days>]`: show the state of the main session, begin a
+    /// fresh one, or keep the conversation for some days. The core answers the sender with
+    /// `session_reply`.
+    SessionCommand {
+        #[serde(default)]
+        action: SessionAction,
+        /// For `keep`: how many days (0 to 7).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        days: Option<u32>,
+    },
+    /// Answer to `session_command`.
+    SessionReply {
+        /// False: the command was not applied (`message` says why).
+        ok: bool,
+        /// Plain German, e.g. „Ich fange frisch an, sobald die Übergabe geschrieben ist.“
+        message: String,
+        session: SessionInfo,
+    },
+
     // ---- core → thinker ----
     /// The set of tools behind the core's MCP endpoint changed (a module came or went). The
     /// thinker should refresh its tool list (reconnect the `archentic` MCP server).
@@ -629,6 +745,11 @@ pub enum Event {
         /// Claude session to resume for this turn (a `background` request continued later).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resume_session: Option<String>,
+        /// Only in the `main` lane (step 7b): close the main session and answer this turn in a
+        /// new one (no resume; the old session id is kept as `previous`), with
+        /// `context.handover` in its first turn.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh_session: bool,
     },
     /// Stop working on this turn.
     Interrupt { turn_id: String },
@@ -837,5 +958,31 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn notice_kind_is_optional() {
+        let e = Envelope::from_json(
+            r#"{"v":0,"ts_ms":1,"type":"notice","notice_id":"n1","text":"Hallo.","priority":"low"}"#,
+        )
+        .unwrap();
+        assert!(matches!(e.event, Event::Notice { kind: None, .. }));
+        let limit = Envelope::new(Event::Notice {
+            notice_id: "n2".into(),
+            text: "Grenze erreicht: …".into(),
+            priority: NoticePriority::Low,
+            request_id: None,
+            kind: Some(NOTICE_KIND_LIMIT.into()),
+        });
+        let json = limit.to_json();
+        assert!(json.contains(r#""kind":"limit""#), "{json}");
+        assert_eq!(Envelope::from_json(&json).unwrap(), limit);
+        // a status without lane runs (older core, or none running)
+        let status = Envelope::from_json(
+            r#"{"v":0,"ts_ms":1,"type":"status","core_version":"0","conversation_id":"c",
+                "thinker_connected":false,"clients":[],"turns":0,"uptime_s":1}"#,
+        )
+        .unwrap();
+        assert!(matches!(status.event, Event::Status { lane_runs, .. } if lane_runs.is_empty()));
     }
 }

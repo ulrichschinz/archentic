@@ -261,6 +261,7 @@ name = "archyctl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "archentic-core",
  "archentic-protocol",
  "chrono",
  "clap",

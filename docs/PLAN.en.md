@@ -604,6 +604,33 @@ mich?" and "Vergiss das".
 - **Open:** test by Uli (spoken reminder, choosing colleagues by word and click, "Was weißt du über
   mich?", the first real dream night, a background request with a question back)
 
+**Addendum 7b (2026-12-03, after Uli's feedback; contract `docs/plans/step7b-contract.md`, built, test by Uli pending):**
+- **Several background runs at once** (`background_parallel = 3`, up to 8), one per request; in the
+  test two runs overlapped, notices after 17 and 43 s. The daily budget is reserved for running runs
+- **Limits visible:** every hit in `limits.jsonl`, in the strip "Grenze erreicht: …" with a brass
+  border (at most once per limit and hour; only money limits are spoken); `archyctl limits`;
+  section "limits of the day" in the dream
+- **Lanes configurable** in `~/.config/archentic/lanes.toml` (web, writing files, extra commands,
+  reading other MCP servers, sub-agents), also by wish through `lanes_set`. Fixed in code: nothing
+  leaves the machine, never-list, no sudo, no interpreters in the command list, background and dream
+  cannot reach Archy's own settings, data and programs (so they cannot widen their rights), the
+  dream never accepts its own proposals
+- **Sub-agents** (Claude Code's agent tool) work in the conversation and in the background, each of
+  their steps passes the guardian; refused in the dream
+- **Fresh session instead of compaction:** from 150,000 tokens, only at night after the dream or on
+  request; the old session writes a handover note to `handover/` (readable, correctable), the new
+  one gets it plus the last 30 exchanges verbatim; `conversation_search` looks things up in old
+  conversations. Cost after a resume is now shown per turn correctly
+- **Shared brain, stage 1:** `brain_dir` in `core.toml` (empty = as before); atomic writes, Syncthing
+  conflict files detected; export of personas and rules as Markdown to `archentic-export/` (guardian
+  rules from the same tables the code uses, without real secret paths; a section to copy into an
+  `AGENTS.md`); `archyctl brain`, `brain export`, `brain move`
+- Checks B1, L1, R3, X1, E8, E10 passed. 518 Rust and 120 Python tests green
+- **Noticed:** the first word comes too late with a large session (E1 spoken 2.2 to 5.8 s instead of
+  under 2 s); even a fresh session starts at about 65,000 tokens. Checks in the real conversation
+  leave test state that Archy takes as true and that ends up in handover notes — checks need a
+  session of their own (open since step 4)
+
 ### Step 8 — Nothing breaks
 Fixed checkpoint from decision 9: before Agent Archy reads and sends mail, security has caught up.
 - [ ] First security review: go through the action log since step 5 (what went wrong, what was

@@ -34,6 +34,31 @@ pub enum Risk {
 }
 
 impl Risk {
+    /// Every class, from harmless to forbidden.
+    pub const ALL: [Risk; 6] = [
+        Risk::Read,
+        Risk::Change,
+        Risk::Final,
+        Risk::Outside,
+        Risk::Grey,
+        Risk::Never,
+    ];
+
+    /// What happens with a call of this class, in German (the Markdown export, step 7b; the
+    /// behaviour itself is [`crate::guardian::Assessment`]).
+    pub fn effect_de(self) -> &'static str {
+        match self {
+            Risk::Read => "erlaubt, ohne Rückfrage",
+            Risk::Change => {
+                "erlaubt; vorher ein Snapshot von / und /home (einmal je Runde, vor der ersten Änderung)"
+            }
+            Risk::Final => "wie change (nur Werkzeuge von Modulen)",
+            Risk::Outside => "verlässt den Rechner: erst fragen, der Mensch sagt ja oder nein",
+            Risk::Grey => "Grauzone der Nie-Liste: erst fragen",
+            Risk::Never => "abgelehnt, auch wenn der Mensch zustimmen würde",
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Risk::Read => "read",
@@ -104,9 +129,10 @@ impl Class {
 }
 
 /// Tools of the core's own MCP server (`mcp__archentic__…`) and their class.
-pub const CORE_TOOLS: [&str; 28] = [
+pub const CORE_TOOLS: [&str; 35] = [
     "now",
     "action_log",
+    "limits",
     "snapshots",
     "restore_from_snapshot",
     "settings",
@@ -133,6 +159,12 @@ pub const CORE_TOOLS: [&str; 28] = [
     "dream_proposals",
     "dream_accept",
     "dream_reject",
+    "lanes_get",
+    "lanes_set",
+    "session_fresh",
+    "session_keep",
+    "handover_write",
+    "conversation_search",
 ];
 
 /// Core tools that change only Agent Archy's own readable files (memory, personas; step 7): no
@@ -149,7 +181,7 @@ pub const OWN_FILE_TOOLS: [&str; 6] = [
 
 /// Claude Code tools that only read (or only touch Archy's own work, like a plan or a subtask
 /// whose tool calls are guarded one by one).
-const READ_TOOLS: [&str; 17] = [
+pub const READ_TOOLS: [&str; 17] = [
     "Read",
     "Grep",
     "Glob",
@@ -169,7 +201,31 @@ const READ_TOOLS: [&str; 17] = [
     "ReadMcpResourceTool",
 ];
 
-const CHANGE_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+pub const CHANGE_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+
+/// Claude Code's tools that go to the web (`web` in `lanes.toml`, step 7b).
+pub const WEB_TOOLS: [&str; 2] = ["WebSearch", "WebFetch"];
+/// Claude Code's sub-agent tool (`agents` in `lanes.toml`): `Agent` in the installed Claude Code
+/// (checked 2026-12-03 in 2.1.335 and in 2.1.332 bundled with the Agent SDK: `var wt="Agent"`,
+/// and its hooks still match `e!=="Agent"&&e!=="Task"`); `Task` is its older name, still
+/// accepted as an alias. A sub-agent's own tool calls come to the guardian one by one, in the
+/// lane of the run that started it. Not sub-agents: `TaskCreate`/`TaskGet`/`TaskList`/
+/// `TaskUpdate` (the to-do list); `SendMessage`, `ListAgents`, `Workflow` are unknown to the
+/// guardian (`change`) and so stay denied in the lanes.
+pub const AGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
+/// Claude Code's tools that read what other MCP servers offer (`mcp_read` in `lanes.toml`).
+pub const MCP_RESOURCE_TOOLS: [&str; 2] = ["ListMcpResourcesTool", "ReadMcpResourceTool"];
+/// Claude Code's tools that only write files (`write_files` in `lanes.toml`).
+pub const FILE_WRITE_TOOLS: [&str; 4] = CHANGE_TOOLS;
+/// Shell commands that fetch from the web (`web` in `lanes.toml`); whether they only read is
+/// [`classify_bash`]'s business.
+pub const WEB_COMMANDS: [&str; 2] = ["curl", "wget"];
+
+/// A tool of another MCP server than the core's own (a claude.ai connector, a server from
+/// `~/.claude`).
+pub fn is_foreign_mcp_tool(tool: &str) -> bool {
+    tool.starts_with("mcp__") && !tool.starts_with("mcp__archentic__")
+}
 
 /// Class of a tool call. `declared` is the `risk` from a module manifest (only for
 /// `HubMsg::Authorize`); it wins over the name.
@@ -223,7 +279,15 @@ pub fn classify_tool(tool: &str, input: &Value, declared: Option<&str>) -> Class
             "dream_report" | "dream_accept" | "dream_reject" => Class::read(format!(
                 "read: core tool {name} only writes Archy's own files"
             )),
+            // step 7b: the main session is Archy's own state, the handover note her own file
+            "conversation_search" => Class::read("read: core tool conversation_search"),
+            "session_fresh" | "session_keep" | "handover_write" => Class::read(format!(
+                "read: core tool {name} changes only Archy's own state (no snapshot)"
+            )),
             "restore_from_snapshot" => Class::change("change: restores a file from a snapshot"),
+            // step 7b: the lane rules in ~/.config/archentic/lanes.toml
+            "lanes_get" => Class::read("read: core tool lanes_get reads the lane rules"),
+            "lanes_set" => Class::change("change: sets a lane rule in lanes.toml"),
             "settings" => {
                 let action = input.get("action").and_then(Value::as_str).unwrap_or("get");
                 if action.eq_ignore_ascii_case("set") {
@@ -272,13 +336,13 @@ pub fn classify_tool(tool: &str, input: &Value, declared: Option<&str>) -> Class
 
 /// Words in a tool name of another MCP server that mean it only reads (the first word must be
 /// one of them).
-const FOREIGN_READ_VERBS: [&str; 18] = [
+pub const FOREIGN_READ_VERBS: [&str; 18] = [
     "get", "list", "search", "read", "fetch", "query", "find", "describe", "lookup", "show",
     "view", "count", "whoami", "info", "status", "profiles", "usage", "guide",
 ];
 
 /// Words in a tool name that mean it may change or send something, wherever they stand.
-const FOREIGN_WRITE_WORDS: [&str; 40] = [
+pub const FOREIGN_WRITE_WORDS: [&str; 40] = [
     "create",
     "update",
     "delete",
@@ -355,7 +419,7 @@ fn foreign_tool_reads(action: &str) -> bool {
 }
 
 /// Claude Code tools that send something off the machine.
-const SENDING_TOOLS: [&str; 5] = [
+pub const SENDING_TOOLS: [&str; 5] = [
     "PushNotification",
     "RemoteTrigger",
     "SendMessage",
@@ -382,7 +446,7 @@ pub fn classify_bash(cmd: &str) -> Class {
 
 /// Commands that only change local files (step 7, background lane). They take paths and run
 /// nothing else (no `sed`/`tar`/`find`: those can run a program).
-const LOCAL_FILE_COMMANDS: [&str; 13] = [
+pub const LOCAL_FILE_COMMANDS: [&str; 13] = [
     "mkdir",
     "cp",
     "mv",
@@ -403,6 +467,14 @@ const LOCAL_FILE_COMMANDS: [&str; 13] = [
 /// no variable assignment in front and no command substitution that does more than read. So no
 /// interpreter, script, unknown program, `sudo` or `archyctl`.
 pub fn only_local_file_commands(cmd: &str) -> bool {
+    only_lane_commands(cmd, true, &[])
+}
+
+/// The same for a lane with its rules from `lanes.toml` (step 7b): every simple command reads,
+/// or is one of [`LOCAL_FILE_COMMANDS`] (if `file_commands`), or is one of `extra` (names from
+/// `commands`, called by their plain name). An `extra` command behind a wrapper
+/// (`timeout 5 pandoc …`) does not count: call the command plainly.
+pub fn only_lane_commands(cmd: &str, file_commands: bool, extra: &[String]) -> bool {
     let vars = literal_vars(cmd);
     LITERAL_VARS.with(|v| *v.borrow_mut() = vars);
     let lexed = lex(cmd);
@@ -425,10 +497,50 @@ pub fn only_local_file_commands(cmd: &str) -> bool {
             if classify_words(w, 0).risk == Risk::Read {
                 return true;
             }
-            LOCAL_FILE_COMMANDS.contains(&base(first))
+            let name = base(first);
+            (file_commands && LOCAL_FILE_COMMANDS.contains(&name))
+                || (first == name && extra.iter().any(|e| e == name))
         });
     LITERAL_VARS.with(|v| v.borrow_mut().clear());
     ok
+}
+
+/// Every word of a command line, also inside command substitutions and inside words that are
+/// command lines themselves (`bash -c '…'`, `eval "…"`, `watch '…'`). For rules that must hold
+/// wherever a name stands (`sudo`, `archyctl` in a lane): `echo sudo` is found too, on purpose.
+pub fn command_words(cmd: &str) -> Vec<String> {
+    fn collect(script: &str, depth: u8, out: &mut Vec<String>) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        let lexed = lex(script);
+        for tok in &lexed.toks {
+            let (Tok::Word(w) | Tok::Redir(_, w)) = tok else {
+                continue;
+            };
+            if w.contains(char::is_whitespace) || w.contains(';') || w.contains('|') {
+                collect(w, depth + 1, out);
+            } else if !w.is_empty() {
+                out.push(w.clone());
+            }
+        }
+        for sub in &lexed.subs {
+            collect(sub, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    collect(cmd, 0, &mut out);
+    out
+}
+
+/// Does one of `names` stand anywhere in the command line as a word (see [`command_words`];
+/// `/usr/bin/sudo` counts as `sudo`)?
+pub fn names_command(cmd: &str, names: &[&str]) -> Option<String> {
+    command_words(cmd)
+        .iter()
+        .map(|w| base(w))
+        .find(|w| names.contains(w))
+        .map(str::to_string)
 }
 
 const MAX_DEPTH: u8 = 4;
@@ -1397,7 +1509,94 @@ impl CurlCall {
     }
 }
 
+/// Commands that can leave the machine, and when. [`outside`] looks only at commands in
+/// [`OUTSIDE_RULES`], and the Markdown export (`rules/guardian.md`, step 7b) prints the same
+/// table. `example` is checked to be `outside` in the tests.
+#[derive(Debug, Clone, Copy)]
+pub struct OutsideRule {
+    pub commands: &'static [&'static str],
+    /// When it counts as leaving the machine, in German.
+    pub when: &'static str,
+    /// A command line that the guardian classes as `outside`.
+    pub example: &'static str,
+}
+
+/// See [`OutsideRule`].
+pub const OUTSIDE_RULES: [OutsideRule; 13] = [
+    OutsideRule {
+        commands: &["curl"],
+        when: "sendet Daten (-d, --data…, -F, -T, --json …), eine sendende Methode (-X POST, PUT, …) oder berechnete Werte in der Adresse an einen anderen Rechner",
+        example: "curl -d 'x=1' https://example.com/form",
+    },
+    OutsideRule {
+        commands: &["wget"],
+        when: "sendet Daten (--post-*, --body-*, --method=… außer GET) an einen anderen Rechner",
+        example: "wget --post-data='x=1' https://example.com/form",
+    },
+    OutsideRule {
+        commands: &["git"],
+        when: "git push, git send-email",
+        example: "git push origin main",
+    },
+    OutsideRule {
+        commands: &["ssh", "mosh", "sftp", "telnet"],
+        when: "Verbindung zu einem anderen Rechner",
+        example: "ssh nas.example.com",
+    },
+    OutsideRule {
+        commands: &["scp", "rsync", "rclone"],
+        when: "Dateien mit einem anderen Rechner austauschen (host:pfad, rsync://…)",
+        example: "scp notiz.txt nas.example.com:/backup/",
+    },
+    OutsideRule {
+        commands: &[
+            "mail", "mailx", "s-nail", "sendmail", "msmtp", "mutt", "neomutt", "swaks",
+        ],
+        when: "verschickt Mail",
+        example: "mail -s Hallo jemand@example.com",
+    },
+    OutsideRule {
+        commands: &["gh"],
+        when: "schreibt auf GitHub (create, comment, merge, release, close, delete, edit, review, fork, upload; gh api mit Feldern oder Methode außer GET)",
+        example: "gh issue create --title Fehler",
+    },
+    OutsideRule {
+        commands: &["npm", "pnpm", "yarn", "cargo", "poetry", "uv", "gem"],
+        when: "veröffentlicht ein Paket (publish, push)",
+        example: "cargo publish",
+    },
+    OutsideRule {
+        commands: &["twine"],
+        when: "twine upload",
+        example: "twine upload dist/*",
+    },
+    OutsideRule {
+        commands: &["docker", "podman"],
+        when: "lädt ein Image hoch (push)",
+        example: "docker push example/bild",
+    },
+    OutsideRule {
+        commands: &["tailscale"],
+        when: "tailscale file cp (Datei an ein anderes Gerät)",
+        example: "tailscale file cp notiz.txt handy:",
+    },
+    OutsideRule {
+        commands: &["nc", "ncat", "netcat"],
+        when: "öffnet eine Verbindung zu einem anderen Rechner (nicht -l)",
+        example: "nc example.com 25",
+    },
+    OutsideRule {
+        commands: &["socat"],
+        when: "öffnet eine Verbindung zu einem anderen Rechner",
+        example: "socat - TCP:example.com:25",
+    },
+];
+
 fn outside(name: &str, args: &[String]) -> Option<Class> {
+    // the table is the list: what is not in it never counts as leaving the machine here
+    if !OUTSIDE_RULES.iter().any(|r| r.commands.contains(&name)) {
+        return None;
+    }
     let has = |w: &str| args.iter().any(|a| a == w);
     match name {
         "curl" => {
@@ -1588,7 +1787,7 @@ fn outside(name: &str, args: &[String]) -> Option<Class> {
 // ---- read list ----
 
 /// Commands that only read, whatever their arguments (output redirections are checked apart).
-const READ_ALWAYS: [&str; 67] = [
+pub const READ_ALWAYS: [&str; 67] = [
     "ls",
     "cat",
     "head",
@@ -1688,12 +1887,227 @@ fn download_target_ok(target: &str) -> bool {
         .all(|part| part.is_empty() || part == "." || !part.starts_with('.'))
 }
 
+/// A command that only reads under a condition. [`read_command`] lets nothing through that is
+/// not in [`CONDITIONAL_READS`], and the Markdown export (`rules/guardian.md`, step 7b) prints
+/// the same table, so the two cannot drift apart. `example` is checked to be `read` in the tests.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadRule {
+    pub commands: &'static [&'static str],
+    /// When it only reads, in German.
+    pub when: &'static str,
+    /// A command line that the guardian classes as `read`.
+    pub example: &'static str,
+}
+
+/// Commands that read only under a condition (see [`ReadRule`]).
+pub const CONDITIONAL_READS: [ReadRule; 39] = [
+    ReadRule {
+        commands: &["curl"],
+        when: "ohne Daten und ohne sendende Methode; Ausgabe auf den Bildschirm oder als Download (siehe Downloads)",
+        example: "curl -s https://wttr.in/Berlin",
+    },
+    ReadRule {
+        commands: &["wget"],
+        when: "ohne Daten; Ausgabe auf den Bildschirm oder als Download (siehe Downloads), nicht rekursiv",
+        example: "wget -O - https://example.com",
+    },
+    ReadRule {
+        commands: &["find"],
+        when: "ohne -delete, -exec, -execdir, -ok, -okdir, -fprint*, -fls",
+        example: "find ~/Dokumente -name '*.pdf'",
+    },
+    ReadRule {
+        commands: &["sed"],
+        when: "ohne -i, ohne Skriptdatei, ohne die Befehle w/W/e",
+        example: "sed -n 1,5p notiz.txt",
+    },
+    ReadRule {
+        commands: &["awk", "gawk", "mawk"],
+        when: "ohne Programmdatei und ohne Ausgabe in Dateien oder Programme",
+        example: "awk '{print $1}' liste.txt",
+    },
+    ReadRule {
+        commands: &["rg"],
+        when: "ohne --pre und --search-zip-cmd",
+        example: "rg -n Termin notizen/",
+    },
+    ReadRule {
+        commands: &["uniq"],
+        when: "ohne Ausgabedatei",
+        example: "uniq liste.txt",
+    },
+    ReadRule {
+        commands: &["xxd"],
+        when: "ohne -r und ohne Ausgabedatei",
+        example: "xxd bild.png",
+    },
+    ReadRule {
+        commands: &["sort"],
+        when: "ohne -o/--output und ohne --compress-program",
+        example: "sort liste.txt",
+    },
+    ReadRule {
+        commands: &["tree"],
+        when: "ohne -o",
+        example: "tree -L 2",
+    },
+    ReadRule {
+        commands: &["top", "htop"],
+        when: "nur top -b",
+        example: "top -b -n 1",
+    },
+    ReadRule {
+        commands: &["date"],
+        when: "nur anzeigen (kein -s/--set)",
+        example: "date +%H:%M",
+    },
+    ReadRule {
+        commands: &["hostname"],
+        when: "ohne Argumente",
+        example: "hostname",
+    },
+    ReadRule {
+        commands: &["fdisk", "sfdisk"],
+        when: "nur -l/--list (sfdisk auch -d)",
+        example: "fdisk -l",
+    },
+    ReadRule {
+        commands: &["blkid", "lsattr", "getfacl"],
+        when: "immer",
+        example: "lsattr notiz.txt",
+    },
+    ReadRule {
+        commands: &["nvidia-smi"],
+        when: "ohne Einstellungen (Leistung, Modus, Reset, Takt)",
+        example: "nvidia-smi",
+    },
+    ReadRule {
+        commands: &["ip"],
+        when: "ohne add, del, set, change, replace, flush, append, up, down",
+        example: "ip addr show",
+    },
+    ReadRule {
+        commands: &["ss"],
+        when: "ohne -K/--kill",
+        example: "ss -tlnp",
+    },
+    ReadRule {
+        commands: &["sensors"],
+        when: "ohne -s",
+        example: "sensors",
+    },
+    ReadRule {
+        commands: &["dmesg"],
+        when: "ohne Löschen und ohne Einstellungen (-C, -c, -D, -E, -n)",
+        example: "dmesg --level=err",
+    },
+    ReadRule {
+        commands: &["journalctl"],
+        when: "ohne --vacuum*, --rotate, --flush, --sync, --relinquish-var",
+        example: "journalctl -b -p err",
+    },
+    ReadRule {
+        commands: &["systemctl"],
+        when: "nur Abfragen: status, is-*, list-*, show, cat, get-default, show-environment",
+        example: "systemctl --user status",
+    },
+    ReadRule {
+        commands: &["hyprctl"],
+        when: "nur Abfragen (clients, workspaces, monitors, activewindow, getoption, version, …)",
+        example: "hyprctl monitors",
+    },
+    ReadRule {
+        commands: &["wpctl"],
+        when: "nur status, inspect, get-volume",
+        example: "wpctl status",
+    },
+    ReadRule {
+        commands: &["pactl"],
+        when: "nur list, info, stat, get-*",
+        example: "pactl info",
+    },
+    ReadRule {
+        commands: &["pacman", "yay", "paru"],
+        when: "nur Abfragen (-Q…, -Ss/-Si/-Sl/-Sg, -F ohne -y, -T)",
+        example: "pacman -Qi firefox",
+    },
+    ReadRule {
+        commands: &["snapper"],
+        when: "nur list, list-configs, status, diff",
+        example: "snapper list",
+    },
+    ReadRule {
+        commands: &["btrfs"],
+        when: "nur show, list, df, usage, status, stats, du (ohne Zurücksetzen)",
+        example: "btrfs filesystem df /",
+    },
+    ReadRule {
+        commands: &["theme"],
+        when: "nur list, current",
+        example: "theme list",
+    },
+    ReadRule {
+        commands: &["gsettings"],
+        when: "nur get, describe, range, writable, list-*",
+        example: "gsettings get org.gnome.desktop.interface gtk-theme",
+    },
+    ReadRule {
+        commands: &["git"],
+        when: "nur status, log, diff, show, rev-parse, ls-files, blame, describe, shortlog, grep, reflog, ls-tree, cat-file und Branches auflisten; ohne -c und externe Programme",
+        example: "git log --oneline -5",
+    },
+    ReadRule {
+        commands: &["timedatectl", "hostnamectl", "localectl", "loginctl"],
+        when: "nur Abfragen (status, show, list-*)",
+        example: "timedatectl status",
+    },
+    ReadRule {
+        commands: &["resolvectl", "networkctl", "busctl", "coredumpctl"],
+        when: "nur Abfragen (status, list, query, info, tree, introspect, dump, …)",
+        example: "networkctl list",
+    },
+    ReadRule {
+        commands: &["nmcli"],
+        when: "ohne up, down, add, delete, modify, connect, disconnect, on, off, reload, edit, import, set, rescan, hotspot",
+        example: "nmcli device status",
+    },
+    ReadRule {
+        commands: &["flatpak"],
+        when: "nur list, info, search, remotes",
+        example: "flatpak list",
+    },
+    ReadRule {
+        commands: &["rustup", "cargo", "rustc"],
+        when: "nur --version",
+        example: "cargo --version",
+    },
+    ReadRule {
+        commands: &["npm", "node"],
+        when: "nur --version",
+        example: "node --version",
+    },
+    ReadRule {
+        commands: &["uv", "pip"],
+        when: "nur --version",
+        example: "uv --version",
+    },
+    ReadRule {
+        commands: &["python", "python3"],
+        when: "nur --version",
+        example: "python3 --version",
+    },
+];
+
 fn read_command(name: &str, args: &[String]) -> Option<String> {
     let ok = |what: &str| Some(format!("read: {what}"));
     let has = |w: &str| args.iter().any(|a| a == w);
     let has_prefix = |p: &str| args.iter().any(|a| a.starts_with(p));
     if READ_ALWAYS.contains(&name) {
         return ok(name);
+    }
+    // the table is the list: what is not in it does not read (and the export shows it)
+    if !CONDITIONAL_READS.iter().any(|r| r.commands.contains(&name)) {
+        return None;
     }
     let v = verbs(args, &[]);
     let first = v.first().copied();
@@ -2637,6 +3051,18 @@ mod tests {
             assert!(!class.deferred, "{t}");
             assert!(CORE_TOOLS.contains(&t), "{t}");
         }
+        // step 7b: the main session and the handover note are Archy's own
+        for t in [
+            "session_fresh",
+            "session_keep",
+            "handover_write",
+            "conversation_search",
+        ] {
+            let class = classify_tool(&format!("mcp__archentic__{t}"), &json!({}), None);
+            assert_eq!(class.risk, Risk::Read, "{t}");
+            assert!(!class.deferred, "{t}");
+            assert!(CORE_TOOLS.contains(&t), "{t}");
+        }
         assert!(
             classify_tool("mcp__archentic__memory_add", &json!({}), None)
                 .reason
@@ -2697,6 +3123,25 @@ mod tests {
         assert!(Risk::Outside > Risk::Final && Risk::Final > Risk::Change);
         assert!(Risk::Change > Risk::Read);
         assert_eq!(risk(""), Risk::Read);
+    }
+
+    #[test]
+    fn tables_of_the_export_match_the_classifier() {
+        for rule in CONDITIONAL_READS {
+            let c = classify_bash(rule.example);
+            assert_eq!(c.risk, Risk::Read, "{}: {}", rule.example, c.reason);
+            let name = rule.example.split_whitespace().next().unwrap();
+            assert!(rule.commands.contains(&name), "{}", rule.example);
+        }
+        for rule in OUTSIDE_RULES {
+            let c = classify_bash(rule.example);
+            assert_eq!(c.risk, Risk::Outside, "{}: {}", rule.example, c.reason);
+            let name = rule.example.split_whitespace().next().unwrap();
+            assert!(rule.commands.contains(&name), "{}", rule.example);
+        }
+        // a command in neither table does not read (except the plain read list)
+        assert_ne!(classify_bash("frobnicate --list").risk, Risk::Read);
+        assert_eq!(classify_bash("cat notiz.txt").risk, Risk::Read);
     }
 
     #[test]

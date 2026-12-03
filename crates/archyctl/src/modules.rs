@@ -273,7 +273,9 @@ mod tests {
              notice_add (read), memory_list (read), memory_add (read), memory_forget (read), \
              memory_update (read), personas_list (read), persona_switch (read), \
              persona_create (read), persona_update (read), dream_report (read), \
-             dream_proposals (read), dream_accept (read), dream_reject (read)"
+             dream_proposals (read), dream_accept (read), dream_reject (read), \
+             limits (read), lanes_get (read), lanes_set (change), session_fresh (read), session_keep (read), handover_write (read), \
+             conversation_search (read)"
         );
     }
 

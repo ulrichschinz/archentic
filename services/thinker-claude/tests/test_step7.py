@@ -426,19 +426,20 @@ class LaneTests(FakeSdkCase):
         self.assertEqual(done["session_id"], "sess-bg")
         self.assertEqual(self.sent(ws, "think_error"), [])
 
-    async def test_one_turn_per_lane_at_a_time(self):
+    async def test_one_dream_at_a_time(self):
+        # (several background turns at once: tests/test_step7b.py)
         t, ws = self.make()
-        await self.think(t, "b1", "eins", lane="background", request_id="r1")
-        await self.think(t, "b2", "zwei", lane="background", request_id="r2")
+        await self.think(t, "d1", "eins", lane="dream")
+        await self.think(t, "d2", "zwei", lane="dream")
         await until(lambda: FakeClient.instances and FakeClient.instances[-1].prompts)
         await asyncio.sleep(0.02)
         self.assertEqual(len(FakeClient.instances), 1, "the second waits")
-        await answer(FakeClient.instances[0], "Eins fertig.", 0.01, "sess-r1")
+        await answer(FakeClient.instances[0], "Eins fertig.", 0.01, "sess-d1")
         await until(lambda: len(FakeClient.instances) == 2 and FakeClient.instances[1].prompts)
         self.assertTrue(prompt_text(FakeClient.instances[1]).endswith("zwei"))
-        await answer(FakeClient.instances[1], "Zwei fertig.", 0.01, "sess-r2")
-        await until(lambda: self.sent(ws, "think_done", "b2"))
-        self.assertEqual([m["session_id"] for m in self.sent(ws, "think_done")], ["sess-r1", "sess-r2"])
+        await answer(FakeClient.instances[1], "Zwei fertig.", 0.01, "sess-d2")
+        await until(lambda: self.sent(ws, "think_done", "d2"))
+        self.assertEqual([m["session_id"] for m in self.sent(ws, "think_done")], ["sess-d1", "sess-d2"])
 
     async def test_interrupt_addresses_the_right_lane(self):
         t, ws = self.make()
@@ -473,7 +474,7 @@ class LaneTests(FakeSdkCase):
         await self.think(t, "m1", "x")
         await self.think(t, "b1", "x", lane="background")
         await until(lambda: len(FakeClient.instances) == 2 and all(c.prompts for c in FakeClient.instances))
-        bg_session = t.lanes["background"].session
+        bg_session = t.lanes["background"].session_of("b1")
         self.assertIsNot(bg_session, t.main)
         bg = self.client("background")
         task = asyncio.create_task(bg.options.can_use_tool("WebSearch", {"query": "x"}, ToolPermissionContext()))

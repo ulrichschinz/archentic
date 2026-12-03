@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use protocol::{
     ActionEntry, ActivePersona, AudioPhase, Card, CardItem, CardKind, Envelope, Event, Lane,
-    NoticePriority, OpenConfirm, PersonaInfo, Role, Source, TalkAction, ThinkContext, Timings,
-    Usage, VoiceInfo, VoiceTimings,
+    LaneRunInfo, NoticePriority, OpenConfirm, PersonaInfo, Role, Source, TalkAction, ThinkContext,
+    Timings, Usage, VoiceInfo, VoiceTimings,
 };
 use ts_rs::{Config, TS};
 
@@ -48,6 +48,7 @@ fn main() -> anyhow_free::Result {
     VoiceInfo::export_all(&cfg)?;
     VoiceTimings::export_all(&cfg)?;
     OpenConfirm::export_all(&cfg)?;
+    LaneRunInfo::export_all(&cfg)?;
     Card::export_all(&cfg)?;
     CardKind::export_all(&cfg)?;
     CardItem::export_all(&cfg)?;

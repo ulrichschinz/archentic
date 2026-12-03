@@ -38,6 +38,10 @@ location = ""
 # Seconds to wait for the core's permission_decision before denying.
 permission_timeout_s = 60.0
 
+# Most background runs worked on at the same time. The core decides how many it sends
+# (background_parallel in core.toml, 1 to 8); this is only the thinker's own upper bound.
+background_parallel = 8
+
 # Seconds between attempts to reach the core.
 reconnect_s = 2.0
 

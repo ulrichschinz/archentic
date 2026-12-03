@@ -8,12 +8,18 @@ every tool call that reaches `can_use_tool` (`permission_request` / `permission_
 finishes with `think_done` (cost, usage, session id). `interrupt` stops the turn with that id.
 
 Step 7: `think.lane` `background` (a request worked on by herself) and `dream` (the nightly look
-back) run in sessions of their own next to `main`, one turn per lane at a time, with the cost limit
-`budget_usd`. The persona and the memory (`ThinkContext`) go into a turn only when they changed for
-that session.
+back) run in sessions of their own next to `main`, with the cost limit `budget_usd`. The persona and
+the memory (`ThinkContext`) go into a turn only when they changed for that session.
+
+Step 7b: the `background` lane works on several requests at once (one session per `request_id`; the
+core decides how many), `main` and `dream` stay one turn at a time. A `main` turn with
+`fresh_session` closes the conversation's session and opens a new one without resume; the old id
+is kept as `previous`, and `ThinkContext.handover` (her own note plus the last exchanges) goes into
+the new session's first turn. The cost of a turn is the difference between the session totals the
+CLI reports (they go on after a resume), kept per session id in `thinker-sessions.json`.
 
 Event types: crates/protocol/src/lib.rs (single source of truth). Contracts: docs/plans/step3-contract.md,
-docs/plans/step7-contract.md.
+docs/plans/step7-contract.md, docs/plans/step7b-contract.md.
 """
 from __future__ import annotations
 
@@ -31,7 +37,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import websockets
 from claude_agent_sdk import (
@@ -237,19 +243,51 @@ Namens für die Stimme und ihre Art, und er ersetzt die Standard-Persona und jed
 Namen in einer Antwort, die vorgelesen wird, schreibst du ihn so, wie er für die Stimme geschrieben wird; in einer \
 getippten Antwort so, wie er heißt. Bis ein persona-Block kommt, gilt die Standard-Persona: """ + DEFAULT_PERSONA_PROMPT
 
+# Step 7b: a fresh session with her own handover note instead of compaction, looking things up in
+# older conversations, the limits she ran into, and what the background and dream lanes may use.
+PROMPT_SESSION = """\
+Frische Sitzung und Übergabe: Dein Gespräch mit deinem Menschen wird nicht zusammengefasst. Wird es zu lang, \
+beginnst du in einer ruhigen Stunde eine frische Sitzung und gibst dir vorher selbst eine Notiz mit. Kommt der \
+Auftrag, die Übergabe-Notiz zu schreiben, hört kein Mensch zu und die Kontextzeile sagt „Eingabe Hintergrund“: Du \
+schreibst die Notiz mit mcp__archentic__handover_write, als note, auf Deutsch, höchstens etwa tausendfünfhundert \
+Wörter. Hinein gehört, woran ihr gerade arbeitet, welche Fäden offen sind, was vereinbart wurde, Ton und \
+Besonderheiten der letzten Tage und was du selbst unsicher findest. Du erfindest nichts dazu: Was du nicht mehr \
+sicher weißt, schreibst du als unsicher hin oder lässt es weg. Dein Mensch kann die Notiz lesen und berichtigen. \
+Danach antwortest du mit einem einzigen kurzen Satz. Beginnt eine Sitzung frisch, steht in ihrer ersten Runde ein \
+handover-Block mit dieser Notiz und den letzten Wortwechseln im Wortlaut. Das ist dein Wissen über das bisherige \
+Gespräch: Du machst damit einfach weiter und sprichst den Wechsel nicht von dir aus an. Weißt du etwas aus einem \
+älteren Gespräch nicht mehr, rätst du nicht, sondern schlägst mit mcp__archentic__conversation_search nach, mit \
+query und bei Bedarf from, to und limit, und sagst ehrlich, dass du nachgeschlagen hast oder dass du dazu nichts \
+gefunden hast. Sagt dein Mensch „Fang frisch an“, stößt du den Wechsel mit mcp__archentic__session_fresh an und \
+sagst kurz, dass du gleich frisch weitermachst. Sagt er „Noch nicht“ oder „Behalte das Gespräch“, schiebst du den \
+Wechsel mit mcp__archentic__session_keep auf, mit days, höchstens sieben.
+
+Grenzen deiner Läufe: Stößt du an eine Grenze, etwa das Geld für einen Lauf im Hintergrund, ein Werkzeug, das dort \
+nicht erlaubt ist, oder die Länge des Gesprächs, hält der Kern das fest und zeigt es deinem Menschen. Fragt er „An \
+welche Grenzen bist du gestoßen?“, holst du sie mit mcp__archentic__limits, bei Bedarf mit since, und sagst in ein, \
+zwei Sätzen, welche Grenze wie oft gegriffen hat; sind es mehrere, legst du die Liste als kind text auf die Bühne. \
+Was du im Hintergrund und im nächtlichen Rückblick benutzen darfst, steht in einer Datei, die dein Mensch ändern \
+kann. Den Stand liest du mit mcp__archentic__lanes_get. „Lass den Nachtlauf auch im Netz nachsehen“ stellst du mit \
+mcp__archentic__lanes_set ein, mit lane dream, key web und value true; der Hintergrund heißt lane background. Was \
+der Sicherheit dient, lässt sich nicht einstellen: Auch dort verlässt nichts den Rechner. Lehnt das Werkzeug eine \
+Einstellung ab, sagst du das ehrlich."""
+
 PROMPT_CONTEXT = """\
 Jede Nachricht beginnt mit einer Kontextzeile in eckigen Klammern: aktuelle Zeit, Zeitzone, wie gefragt wurde \
 (Eingabe gesprochen, getippt, automatische Prüfung oder Hintergrund), falls bekannt der Wohnort deines Menschen und, \
 wenn die Bühne etwas zeigt, was „Auf dem Bildschirm“ liegt. Danach können ein persona-Block und ein memory-Block \
-folgen, jeweils in spitzen Klammern, aber nur, wenn sich daran seit deiner letzten Runde etwas geändert hat. Das \
-alles kommt vom System, nicht von deinem Menschen. Erwähne es nicht."""
+folgen, jeweils in spitzen Klammern, aber nur, wenn sich daran seit deiner letzten Runde etwas geändert hat, und in \
+der ersten Runde einer frischen Sitzung ein handover-Block. Das alles kommt vom System, nicht von deinem Menschen. \
+Erwähne es nicht."""
 
 # Lane rules (step 7): added to the system prompt of the background and dream sessions.
 PROMPT_BACKGROUND_LANE = """\
 Hintergrund-Spur: Diese Sitzung arbeitet allein an einem Anliegen deines Menschen, im Hintergrund, während er \
 anderes tut; die Kontextzeile sagt dann „Eingabe Hintergrund“. Kein Mensch hört zu und niemand kann dir antworten: \
 Du fragst nicht nach und sagst unterwegs nichts an. Nichts verlässt den Rechner, nichts abschicken, bestellen, \
-bezahlen oder Nachrichten schreiben; der Wächter lehnt das hier ohnehin ab. Brauchst du deinen Menschen, eine \
+bezahlen oder Nachrichten schreiben; der Wächter lehnt das hier ohnehin ab. Welche Werkzeuge hier sonst erlaubt \
+sind, hat dein Mensch eingestellt: Lehnt der Wächter eines ab, weil es im Hintergrund nicht erlaubt ist, suchst du \
+keinen Umweg, sondern hältst im Anliegen fest, was du gebraucht hättest. Brauchst du deinen Menschen, eine \
 Entscheidung oder eine Angabe, hältst du die Frage mit mcp__archentic__request_update fest, mit state waiting und der \
 Frage als note, und hörst auf. Was du herausgefunden oder getan hast, hältst du mit mcp__archentic__request_update \
 fest; ist das Anliegen erledigt, schließt du es mit mcp__archentic__request_close. Die Bühne und die \
@@ -262,14 +300,15 @@ Nächtlicher Rückblick: Diese Sitzung ist der nächtliche Rückblick auf den Ta
 „Eingabe Hintergrund“. Du tust nur, was der Auftrag in der Nachricht sagt, und benutzt nur die Werkzeuge, die er \
 erlaubt: das Gedächtnis mit mcp__archentic__memory_list, mcp__archentic__memory_update und \
 mcp__archentic__memory_forget, deinen Bericht mit mcp__archentic__dream_report und Werkzeuge, die nur lesen. Alles \
-andere lehnt der Wächter ab. Du verdichtest das Gedächtnis, erfindest aber nichts dazu. Lehren aus Fehlern und neue \
-Fähigkeiten schlägst du nur vor, im Bericht; ob sie gelten, entscheidet dein Mensch am Morgen. Deine Antwort am Ende \
-ist ein einziger Satz darüber, was du aufgeräumt und vorgeschlagen hast."""
+andere lehnt der Wächter ab, außer dein Mensch hat für den Rückblick mehr freigegeben, etwa das Nachsehen im Netz. \
+Du verdichtest das Gedächtnis, erfindest aber nichts dazu. Lehren aus Fehlern und neue Fähigkeiten schlägst du nur \
+vor, im Bericht; ob sie gelten, entscheidet dein Mensch am Morgen. Deine Antwort am Ende ist ein einziger Satz \
+darüber, was du aufgeräumt und vorgeschlagen hast."""
 
 # The main prompt: everything a conversation with the person needs, in this order.
 MAIN_PROMPT_SECTIONS = (PROMPT_IDENTITY, PROMPT_ANSWERS, PROMPT_SPOKEN, PROMPT_WORK, PROMPT_TIME, PROMPT_TOOLS,
                         PROMPT_STAGE, PROMPT_VISION, PROMPT_LIMITS, PROMPT_MEMORY, PROMPT_REQUESTS, PROMPT_PERSONAS,
-                        PROMPT_CONTEXT)
+                        PROMPT_SESSION, PROMPT_CONTEXT)
 
 LANES = ("main", "background", "dream")
 
@@ -329,6 +368,9 @@ class Settings:
     claude_env: dict[str, str] = field(default_factory=dict)
     # Longer than the core's confirmation (60 s) plus snapshots (5 s), so the core decides first.
     permission_timeout_s: float = 90.0
+    # Most background turns worked on at the same time. The core decides how many it sends
+    # (`background_parallel` in core.toml, 1 to 8); this is only the thinker's own upper bound.
+    background_parallel: int = 8
     reconnect_s: float = 2.0
     # Tools that make no sense without a terminal (they wait for an answer nobody can give).
     disallowed_tools: list[str] = field(default_factory=lambda: ["AskUserQuestion", "ExitPlanMode", "EnterPlanMode"])
@@ -367,10 +409,16 @@ def envelope(type_: str, **fields: Any) -> str:
                       ensure_ascii=False)
 
 
-def lane_url(url: str, lane: str) -> str:
+def lane_url(url: str, lane: str, request_id: str | None = None, turn_id: str | None = None) -> str:
     """The core's MCP URL for a session of `lane`: the core then knows which run a tool call
-    belongs to (`?lane=background`)."""
-    return f"{url}{'&' if '?' in url else '?'}lane={lane}"
+    belongs to (`?lane=background`). Step 7b: several background runs work at once, so a session
+    of a lane run also names its run (`&request_id=r12&turn_id=…`)."""
+    query = f"lane={lane}"
+    if request_id:
+        query += f"&request_id={quote(request_id, safe='')}"
+    if turn_id:
+        query += f"&turn_id={quote(turn_id, safe='')}"
+    return f"{url}{'&' if '?' in url else '?'}{query}"
 
 
 def context_line(context: dict[str, Any], location: str = "") -> str:
@@ -448,9 +496,22 @@ def context_blocks(context: dict[str, Any], seen: dict[str, Any] | None) -> tupl
     return blocks, new
 
 
+def handover_block(handover: Any) -> str | None:
+    """`ThinkContext.handover` (her own note from the session before plus the last exchanges, put
+    together by the core) as a block, or None if there is none."""
+    if not isinstance(handover, str) or not handover.strip():
+        return None
+    return f"<handover>\n{handover.strip()}\n</handover>"
+
+
 def turn_prompt(turn: "Turn", seen: dict[str, Any] | None, location: str = "") -> tuple[str, dict[str, Any]]:
-    """The message for one turn: context line, changed persona/memory blocks, the text."""
+    """The message for one turn: context line, changed persona/memory blocks, in a session's first
+    turn the handover (if the core sent one), the text."""
     blocks, new_seen = context_blocks(turn.context, seen)
+    # Only a session that has seen nothing yet gets the handover: it stands for the conversation
+    # that session does not have. A resumed session has the conversation itself.
+    if seen is None and (handover := handover_block(turn.context.get("handover"))):
+        blocks.append(handover)
     return "\n".join([context_line(turn.context, location), *blocks, turn.text]), new_seen
 
 
@@ -463,22 +524,35 @@ def data_dir() -> Path:
 
 class SessionStore:
     """`thinker-sessions.json`: the main lane's Claude session id (resumed after a restart of
-    the thinker) and, per session id, which persona/memory revs that session has seen (so a
-    resumed session does not get them again). Without a path it only lives in memory (tests)."""
+    the thinker), the one before it (`previous`, replaced by a fresh session, step 7b) and, per
+    session id, which persona/memory revs that session has seen (so a resumed session does not
+    get them again) and the session's cost so far as the CLI last reported it (so the first turn
+    after a resume is charged with its own cost only). Without a path it only lives in memory
+    (tests)."""
 
     MAX_SEEN = 64
+    MAX_COST = 64
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path
-        self.data: dict[str, Any] = {"main": None, "seen": {}}
+        self.data: dict[str, Any] = {"main": None, "previous": None, "fresh_open": False, "seen": {}, "cost": {}}
         if path is not None and path.is_file():
             try:
                 loaded = json.loads(path.read_text())
                 if isinstance(loaded, dict):
                     main = loaded.get("main")
                     self.data["main"] = main.get("session_id") if isinstance(main, dict) else None
+                    previous = loaded.get("previous")
+                    if isinstance(previous, dict) and previous.get("session_id"):
+                        self.data["previous"] = {"session_id": str(previous["session_id"]),
+                                                 "replaced": str(previous.get("replaced") or "")}
+                    self.data["fresh_open"] = loaded.get("fresh_open") is True
                     seen = loaded.get("seen")
                     self.data["seen"] = seen if isinstance(seen, dict) else {}
+                    cost = loaded.get("cost")
+                    if isinstance(cost, dict):
+                        self.data["cost"] = {str(k): float(v) for k, v in cost.items()
+                                             if isinstance(v, (int, float)) and not isinstance(v, bool)}
             except (OSError, ValueError) as e:
                 log.warning("could not read %s (%s), starting without saved sessions", path, e)
 
@@ -486,9 +560,36 @@ class SessionStore:
     def main(self) -> str | None:
         return self.data["main"]
 
+    @property
+    def previous(self) -> str | None:
+        """The main session before the current one (replaced by a fresh session)."""
+        entry = self.data["previous"]
+        return entry["session_id"] if entry else None
+
     def set_main(self, session_id: str | None) -> None:
         if self.data["main"] != session_id:
             self.data["main"] = session_id
+            self.save()
+
+    def replace_main(self, old: str | None) -> None:
+        """A fresh main session begins: `old` (if there was one) becomes `previous`, and there
+        is no main session until the new one reports its id.
+
+        If the session being replaced is itself a fresh one whose first turn never finished
+        (interrupted or failed: the core sends `fresh_session` again), `previous` stays: it is
+        the real old conversation, not that short-lived session."""
+        if old and not (self.data.get("fresh_open") and self.data["previous"]):
+            self.data["previous"] = {"session_id": old, "replaced": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        elif old:
+            log.info("main session %s never finished its first turn, previous stays %s", old, self.previous)
+        self.data["main"] = None
+        self.data["fresh_open"] = True
+        self.save()
+
+    def fresh_done(self) -> None:
+        """The fresh main session finished a turn: the next fresh start replaces it as usual."""
+        if self.data.get("fresh_open"):
+            self.data["fresh_open"] = False
             self.save()
 
     def seen(self, session_id: str | None) -> dict[str, Any] | None:
@@ -511,13 +612,34 @@ class SessionStore:
         if session_id and self.data["seen"].pop(session_id, None) is not None:
             self.save()
 
+    def cost(self, session_id: str | None) -> float | None:
+        """What the session cost so far, as the CLI last reported it; None if not known."""
+        if not session_id:
+            return None
+        return self.data["cost"].get(session_id)
+
+    def set_cost(self, session_id: str | None, total: float) -> None:
+        if not session_id:
+            return
+        entries = self.data["cost"]
+        if entries.get(session_id) == total and next(reversed(entries), None) == session_id:
+            return
+        entries.pop(session_id, None)
+        entries[session_id] = total  # newest last
+        while len(entries) > self.MAX_COST:
+            entries.pop(next(iter(entries)))
+        self.save()
+
     def save(self) -> None:
         if self.path is None:
             return
         doc = {
             "main": {"session_id": self.data["main"], "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
             if self.data["main"] else None,
+            "previous": self.data["previous"],
+            "fresh_open": self.data["fresh_open"],
             "seen": self.data["seen"],
+            "cost": self.data["cost"],
         }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -530,11 +652,15 @@ class SessionStore:
 
 def usage_from(result: ResultMessage) -> dict[str, int | None]:
     u = result.usage or {}
-    return {
+    usage = {
         "input_tokens": u.get("input_tokens"),
         "output_tokens": u.get("output_tokens"),
         "cache_read_tokens": u.get("cache_read_input_tokens"),
     }
+    # step 7b: the core sizes the main session from input including the whole cache
+    if u.get("cache_creation_input_tokens") is not None:
+        usage["cache_write_tokens"] = u.get("cache_creation_input_tokens")
+    return usage
 
 
 async def port_open(url: str) -> bool:
@@ -576,6 +702,8 @@ class Turn:
     request_id: str | None = None
     budget_usd: float | None = None
     resume_session: str | None = None
+    # Step 7b (main lane): begin a new session for this turn, without resuming the old one.
+    fresh_session: bool = False
     # What the session has seen of persona and memory once it took this turn's prompt in.
     new_seen: dict[str, Any] | None = None
 
@@ -627,16 +755,24 @@ def result_uuids(result: ResultMessage) -> list[str]:
 class Session:
     """One Claude Code session (one `ClaudeSDKClient`) and the turn it works on.
 
-    The `main` lane keeps one session for the thinker's whole life (resumed after a restart).
-    `background` and `dream` turns each get a session of their own, opened for the turn and closed
-    after it, so they run next to `main` without touching it; a `background` turn resumes the
-    request's session if the core names it. A session's `budget_usd` goes to the CLI as
-    `--max-budget-usd`, which counts what this CLI process spends, i.e. this turn."""
+    The `main` lane keeps one session for the thinker's whole life (resumed after a restart,
+    replaced by `start_fresh`). `background` and `dream` turns each get a session of their own,
+    opened for the turn and closed after it, so they run next to `main` and next to each other
+    without touching one another; a `background` turn resumes the request's session if the core
+    names it. A session's `budget_usd` goes to the CLI as `--max-budget-usd`, which counts what
+    this CLI process spends, i.e. this turn (also after a resume).
+
+    Cost (measured 2026-12-03 with Claude Code 2.1.335, SDK 0.2.189, see README.md):
+    `ResultMessage.total_cost_usd` is the total of the *session* and goes on after a resume, while
+    `--max-budget-usd` counts only what the process spends. A turn's cost is therefore the
+    difference to the total known before, which is kept per session id in the sessions file."""
 
     def __init__(self, thinker: "Thinker", lane: str = "main", resume: str | None = None,
-                 budget_usd: float | None = None) -> None:
+                 budget_usd: float | None = None, run: Turn | None = None) -> None:
         self.thinker = thinker
         self.lane = lane
+        # The run a session of a lane run belongs to (named in its MCP URL); None for `main`.
+        self.run_ids = (run.request_id, run.turn_id) if run is not None else (None, None)
         self.session_id: str | None = resume
         self.budget_usd = budget_usd
         self.client: ClaudeSDKClient | None = None
@@ -644,8 +780,10 @@ class Session:
         self.reader: asyncio.Task[None] | None = None
         self.client_lock = asyncio.Lock()
         self.current: Turn | None = None
-        # ResultMessage.total_cost_usd adds up over the life of one CLI process; we report per turn.
-        self.cost_so_far = 0.0
+        # The session's cost so far as the CLI last reported it (see the class comment). None: a
+        # resumed session whose total is not known (from before step 7b); its first turn then has
+        # no cost rather than the whole session's.
+        self.total: float | None = thinker.store.cost(resume) if resume else 0.0
         self.turn_task_kill = asyncio.Event()     # set when the session hangs; the turn is abandoned
 
     @property
@@ -683,7 +821,8 @@ class Session:
             # alwaysLoad: the core's tools go into the prompt right away instead of being found
             # through ToolSearch first (saves a model round trip, about 1.5 s, on the first time
             # question of a session; the two tools are small).
-            mcp_servers={"archentic": {"type": "http", "url": lane_url(s.mcp_url, self.lane), "alwaysLoad": True}},
+            mcp_servers={"archentic": {"type": "http", "url": lane_url(s.mcp_url, self.lane, *self.run_ids),
+                                                  "alwaysLoad": True}},
             strict_mcp_config=s.strict_mcp,
             env=dict(s.claude_env),
             stderr=lambda line: log.debug("claude: %s", line.rstrip()),
@@ -710,6 +849,7 @@ class Session:
                         self.lane, resume, first)
             await self.close_client(client)
         self.session_id = None
+        self.total = 0.0
         if self.lane == "main":
             self.thinker.store.set_main(None)
         client = ClaudeSDKClient(options=self.options(None))
@@ -730,7 +870,6 @@ class Session:
                 client = await self.connect()
                 self.client = client
                 self.reader = asyncio.create_task(self.read_session(client))
-                self.cost_so_far = 0.0
                 log.info("%s lane: claude session open in %.2f s (model %s, cwd %s, resume %s, budget_usd %s)",
                          self.lane, time.monotonic() - t0, self.settings.model, self.settings.cwd,
                          self.session_id, self.budget_usd)
@@ -738,6 +877,18 @@ class Session:
         if stale is not None:
             await self.close_client(stale)
         return client
+
+    async def start_fresh(self) -> None:
+        """Step 7b: end this session and begin a new one with the next turn, without resume. The
+        old id is kept as `previous` in the sessions file; the new session has seen nothing, so
+        its first turn brings persona, memory and the handover."""
+        old = self.session_id
+        await self.drop_client()
+        self.session_id = None
+        self.total = 0.0
+        if self.lane == "main":
+            self.thinker.store.replace_main(old)
+        log.info("%s lane: fresh session (previous %s)", self.lane, old)
 
     async def drop_client(self) -> None:
         async with self.client_lock:
@@ -838,12 +989,28 @@ class Session:
             return turn.prompt_uuid in uuids
         return turn.taken_in
 
+    def turn_cost(self, result: ResultMessage) -> float | None:
+        """What the turn that ended with `result` cost: the session's total minus the total known
+        before. Remembers the new total, also on disk (for the first turn after a restart)."""
+        total = result.total_cost_usd
+        if total is None:
+            return None
+        known, self.total = self.total, total
+        self.thinker.store.set_cost(result.session_id or self.session_id, total)
+        if known is None:
+            log.info("%s lane: session %s resumed without a known total (now %.4f USD), this turn's cost is not known",
+                     self.lane, result.session_id, total)
+            return None
+        if total + 1e-9 < known:
+            # The CLI did not carry the session's total over (it counts from this process on).
+            log.info("%s lane: session %s reports %.4f USD, less than the %.4f known: taken as this turn's cost",
+                     self.lane, result.session_id, total, known)
+            return total
+        return max(total - known, 0.0)
+
     def unsolicited_result(self, result: ResultMessage) -> None:
         """A turn the CLI started on its own ended: keep the cost bookkeeping right, log it."""
-        cost = None
-        if result.total_cost_usd is not None:
-            cost = max(result.total_cost_usd - self.cost_so_far, 0.0)
-            self.cost_so_far = result.total_cost_usd
+        cost = self.turn_cost(result)
         self.remember_session(result.session_id)
         log.info("turn outside a question ended (origin %s, cost_usd %s): %.200s", result.origin,
                  f"{cost:.4f}" if cost is not None else "?", result.result or "")
@@ -865,6 +1032,11 @@ class Session:
     async def interrupt(self, turn: Turn) -> None:
         turn.cancelled = True
         self.thinker.deny_pending("Abgebrochen.", turn.turn_id)
+        if self.current is not turn:
+            # Not handed to the CLI yet (it waits for the tool refresh or a fresh session):
+            # think() reports it as cancelled when it gets there.
+            log.info("interrupt for turn %s (%s lane) before it started", turn.turn_id, self.lane)
+            return
         log.info("interrupting turn %s (%s lane)", turn.turn_id, self.lane)
         try:
             if self.client is not None:
@@ -898,7 +1070,8 @@ class Session:
                 await self.send("think_done", turn_id=turn.turn_id, cancelled=True, usage={},
                                 session_id=self.session_id)
             else:
-                await self.send("think_error", turn_id=turn.turn_id, message=f"{type(e).__name__}: {e}")
+                await self.send("think_error", turn_id=turn.turn_id, message=f"{type(e).__name__}: {e}",
+                                session_id=self.session_id)
             await self.drop_client()
         finally:
             self.current = None
@@ -1008,10 +1181,7 @@ class Session:
         self.remember_session(result.session_id)
         if turn.taken_in and turn.new_seen is not None and result.session_id:
             self.thinker.store.set_seen(result.session_id, turn.new_seen)
-        cost = None
-        if result.total_cost_usd is not None:
-            cost = max(result.total_cost_usd - self.cost_so_far, 0.0)
-            self.cost_so_far = result.total_cost_usd
+        cost = self.turn_cost(result)
         over_budget = result.subtype == "error_max_budget_usd"
         cancelled = turn.cancelled or over_budget or (result.terminal_reason or "").startswith("aborted")
         if over_budget:
@@ -1021,10 +1191,13 @@ class Session:
             log.warning("turn %s (%s lane) stopped: budget of %s USD used up (cost_usd %s)", turn.turn_id,
                         self.lane, turn.budget_usd if turn.budget_usd is not None else self.budget_usd,
                         f"{cost:.4f}" if cost is not None else "?")
-        elif result.is_error and not cancelled:
+        if self.lane == "main" and not cancelled and not result.is_error and result.session_id:
+            self.thinker.store.fresh_done()
+        if result.is_error and not cancelled and not over_budget:
             message = "; ".join(result.errors or []) or result.result or result.subtype
             log.warning("turn %s ended with error: %s", turn.turn_id, message)
-            await self.send("think_error", turn_id=turn.turn_id, message=message, cost_usd=cost)
+            await self.send("think_error", turn_id=turn.turn_id, message=message, cost_usd=cost,
+                            session_id=result.session_id)
         await self.send(
             "think_done",
             turn_id=turn.turn_id,
@@ -1038,27 +1211,44 @@ class Session:
         u = result.usage or {}
         log.info("turn done turn_id=%s lane=%s first_text_ms=%s total_ms=%d cost_usd=%s session_cost_usd=%s "
                  "tools=%d cancelled=%s chars=%d cache_read=%s cache_write=%s", turn.turn_id, self.lane, first_ms,
-                 total_ms, f"{cost:.4f}" if cost is not None else "?", f"{self.cost_so_far:.4f}", turn.tools,
+                 total_ms, f"{cost:.4f}" if cost is not None else "?",
+                 f"{self.total:.4f}" if self.total is not None else "?", turn.tools,
                  cancelled, len(turn.answer), u.get("cache_read_input_tokens"), u.get("cache_creation_input_tokens"))
 
 
 class LaneWorker:
-    """One lane's queue: turns run one after the other, lanes run next to each other."""
+    """One lane's turns. `main` and `dream` work on one turn after the other; `background` works
+    on several at once (step 7b), each in a session of its own, but never on two turns of the same
+    request at the same time (they would resume the same session). Lanes run next to each other."""
 
-    def __init__(self, thinker: "Thinker", lane: str) -> None:
+    def __init__(self, thinker: "Thinker", lane: str, parallel: int = 1) -> None:
         self.thinker = thinker
         self.lane = lane
+        self.parallel = max(1, parallel)
         self.queue: asyncio.Queue[Turn] = asyncio.Queue()
-        self.queued_ids: set[str] = set()         # turns waiting in self.queue
+        self.queued_ids: set[str] = set()         # turns that wait (in self.queue or for a free place)
         self.cancelled_ids: set[str] = set()      # interrupted before they started
-        self.session: Session | None = thinker.main if lane == "main" else None
+        # Turns being worked on and their sessions, by turn id.
+        self.active: dict[str, tuple[Turn, Session]] = {}
+        self.places = asyncio.Semaphore(self.parallel)
+        # request id (or turn id) -> [lock, how many turns hold or wait for it]
+        self.key_locks: dict[str, list[Any]] = {}
+        self.tasks: set[asyncio.Task[None]] = set()
 
     async def put(self, turn: Turn) -> None:
         self.queued_ids.add(turn.turn_id)
         await self.queue.put(turn)
 
-    def running(self) -> Turn | None:
-        return self.session.current if self.session is not None else None
+    def running(self) -> list[Turn]:
+        """The turns this lane works on right now."""
+        return [turn for turn, _ in self.active.values()]
+
+    def session_of(self, turn_id: str) -> Session | None:
+        entry = self.active.get(turn_id)
+        return entry[1] if entry else None
+
+    def sessions(self) -> list[Session]:
+        return [session for _, session in self.active.values()]
 
     def session_for(self, turn: Turn) -> Session:
         if self.lane == "main":
@@ -1067,27 +1257,66 @@ class LaneWorker:
             return self.thinker.main
         # background: the request's own session (resumed if the core knows it); dream: always new
         resume = turn.resume_session if self.lane == "background" else None
-        return Session(self.thinker, self.lane, resume=resume, budget_usd=turn.budget_usd)
+        return Session(self.thinker, self.lane, resume=resume, budget_usd=turn.budget_usd, run=turn)
+
+    def take(self, turn: Turn) -> bool:
+        """The turn leaves the waiting ones; False if it was interrupted meanwhile."""
+        self.queued_ids.discard(turn.turn_id)
+        if turn.turn_id in self.cancelled_ids:
+            self.cancelled_ids.discard(turn.turn_id)
+            return False
+        return True
 
     async def run(self) -> None:
-        while True:
-            turn = await self.queue.get()
-            self.queued_ids.discard(turn.turn_id)
-            if turn.turn_id in self.cancelled_ids:
-                self.cancelled_ids.discard(turn.turn_id)
-                continue
+        try:
+            while True:
+                turn = await self.queue.get()
+                if self.parallel == 1:
+                    if self.take(turn):
+                        await self.work(turn)
+                else:
+                    task = asyncio.create_task(self.work_next_to_others(turn))
+                    self.tasks.add(task)
+                    task.add_done_callback(self.tasks.discard)
+        finally:
+            for task in list(self.tasks):
+                task.cancel()
+
+    async def work_next_to_others(self, turn: Turn) -> None:
+        """One turn of a lane that works on several at once: wait for the request's earlier turn
+        and for a free place, then work on it."""
+        key = turn.request_id or turn.turn_id
+        entry = self.key_locks.setdefault(key, [asyncio.Lock(), 0])
+        entry[1] += 1
+        try:
+            async with entry[0], self.places:
+                if self.take(turn):
+                    await self.work(turn)
+        except Exception:  # noqa: BLE001 - one broken turn must not stop the lane
+            log.exception("turn %s (%s lane) failed outside its session", turn.turn_id, self.lane)
+        finally:
+            entry[1] -= 1
+            if entry[1] == 0:
+                self.key_locks.pop(key, None)
+
+    async def work(self, turn: Turn) -> None:
+        session = self.session_for(turn)
+        self.active[turn.turn_id] = (turn, session)
+        try:
             if self.lane == "main":
                 await self.thinker.wait_for_tools_refresh(turn)
-            session = self.session_for(turn)
-            self.session = session
-            try:
-                await session.run_turn(turn)
-            finally:
-                if self.lane == "main":
-                    self.thinker.schedule_tools_refresh()
-                else:
-                    self.session = None
-                    await session.drop_client()
+                if turn.fresh_session and not turn.cancelled:
+                    await session.start_fresh()
+            elif turn.fresh_session:
+                log.warning("turn %s: fresh_session only means something on the main lane, ignored (%s lane)",
+                            turn.turn_id, self.lane)
+            await session.run_turn(turn)
+        finally:
+            self.active.pop(turn.turn_id, None)
+            if self.lane == "main":
+                self.thinker.schedule_tools_refresh()
+            else:
+                await session.drop_client()
 
 
 class Thinker:
@@ -1101,7 +1330,8 @@ class Thinker:
         self.main = Session(self, "main", resume=self.store.main)
         if self.store.main:
             log.info("main lane will resume claude session %s", self.store.main)
-        self.lanes = {lane: LaneWorker(self, lane) for lane in LANES}
+        self.lanes = {lane: LaneWorker(self, lane, settings.background_parallel if lane == "background" else 1)
+                      for lane in LANES}
         # Modules whose tools the core offers, as last announced by `tools_changed` (None: never).
         self.modules: set[str] | None = None
         # Modules announced before that (to notice modules that went away).
@@ -1324,8 +1554,7 @@ class Thinker:
                     self.ws = None
                     self.deny_pending("Verbindung zum Kern verloren.")
                     for worker in self.lanes.values():
-                        turn = worker.running()
-                        if turn is not None:
+                        for turn in worker.running():
                             # The core lost this turn; stop working on it.
                             log.warning("core connection lost during turn %s (%s lane), interrupting",
                                         turn.turn_id, worker.lane)
@@ -1342,7 +1571,9 @@ class Thinker:
         return Turn(turn_id=msg["turn_id"], text=msg.get("text", ""), context=msg.get("context") or {},
                     lane=lane, request_id=msg.get("request_id"),
                     budget_usd=float(budget) if isinstance(budget, (int, float)) else None,
-                    resume_session=msg.get("resume_session") or None)
+                    resume_session=msg.get("resume_session") or None,
+                    # optional since step 7b; a core without it never asks for a fresh session
+                    fresh_session=msg.get("fresh_session") is True)
 
     async def on_message(self, raw: str | bytes) -> None:
         try:
@@ -1356,6 +1587,9 @@ class Thinker:
             if turn.lane != "main":
                 log.info("think %s for the %s lane (request %s, budget_usd %s, resume %s)", turn.turn_id,
                          turn.lane, turn.request_id, turn.budget_usd, turn.resume_session)
+            elif turn.fresh_session:
+                log.info("think %s asks for a fresh main session (handover %d chars)", turn.turn_id,
+                         len(turn.context.get("handover") or ""))
             await self.lanes[turn.lane].put(turn)
         elif kind == "interrupt":
             asyncio.create_task(self.interrupt(msg.get("turn_id")))
@@ -1373,13 +1607,13 @@ class Thinker:
     # ---- turns ----------------------------------------------------------------------------
 
     async def interrupt(self, turn_id: str | None) -> None:
-        """Stop a turn, in whichever lane it runs or waits. Without a turn id: the main lane's."""
+        """Stop a turn, in whichever lane it runs or waits, and only that one: other runs of the
+        same lane go on. Without a turn id: the main lane's."""
         for worker in self.lanes.values():
-            turn = worker.running()
-            if turn is not None and worker.session is not None and (
-                    turn.turn_id == turn_id or (not turn_id and worker.lane == "main")):
-                await worker.session.interrupt(turn)
-                return
+            for turn, session in list(worker.active.values()):
+                if turn.turn_id == turn_id or (not turn_id and worker.lane == "main"):
+                    await session.interrupt(turn)
+                    return
         for worker in self.lanes.values():
             if turn_id and turn_id in worker.queued_ids:
                 # Not started yet: drop it from the queue and report it as cancelled.
@@ -1390,8 +1624,8 @@ class Thinker:
         log.info("interrupt for %s: not running", turn_id)
 
     async def close(self) -> None:
-        sessions = [self.main] + [w.session for w in self.lanes.values() if w.session not in (None, self.main)]
-        await asyncio.gather(*(s.drop_client() for s in sessions if s is not None), return_exceptions=True)
+        sessions = [self.main] + [s for w in self.lanes.values() for s in w.sessions() if s is not self.main]
+        await asyncio.gather(*(s.drop_client() for s in sessions), return_exceptions=True)
 
     # ---- main -----------------------------------------------------------------------------
 

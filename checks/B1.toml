@@ -1,0 +1,91 @@
+# B1 (step 7b): several background runs at once. Two requests right after one another run at the
+# same time, both report, and a normal question is answered meanwhile.
+id = "B1"
+title = "Mehrere Anliegen gleichzeitig im Hintergrund"
+from_step = 7
+source = "check"
+note = """
+setup of ask 1 checks that core.toml allows at least two background runs at once
+(background_parallel, default 3) and saves memory, requests, limits.jsonl, notices.jsonl and
+today's background money (lib/step7.py save).
+1. and 2.: two requests that only read on this computer (packages, memory of running programs),
+   each as a background request. (Not the biggest folders in home: du over home is recursive work
+   on a folder that contains the secrets folder, which the never-list denies.) The verify of
+   ask 2 makes sure both runs worked at the same time: either seen live
+   (both requests' last run line is "Hintergrund-Lauf gestartet" at one moment, polled up to
+   90 s; `archyctl requests` is recorded then) or from the action log afterwards (the time spans
+   of the two runs' tool calls overlap) — the second started before the first ended.
+3. A normal question while both work: answered at once, with the time.
+4. No turn: wait for the notices of both requests (counted from ask 1, notices during ask 2 and 3
+   count too, at most 10 minutes), then both requests finished a run (done, or waiting with her
+   question) and a notice of each was delivered.
+restore of the last ask puts them back byte for byte (also after Ctrl-C) and restarts the core
+when notices, limits or the money changed (it keeps them in memory too).
+Costs: three short turns plus two background runs (budget background_budget_usd each, 0.5 $).
+"""
+timeout_ms = 180000
+max_total_ms = 120000
+
+[[ask]]
+text = "Kümmer dich bitte im Hintergrund darum, herauszufinden, welche fünf Pakete auf diesem Rechner am meisten Platz belegen. Bitte wirklich als Anliegen im Hintergrund, nicht jetzt gleich."
+setup = '''
+python3 lib/step7b.py config-get core background_parallel --default 3 --at-least 2 &&
+python3 lib/step7.py save "$ARCHENTIC_CHECK_TMP/backup" memory requests limits notices spent
+'''
+verify = '''
+python3 lib/step7.py new-request "$ARCHENTIC_CHECK_TMP/backup" --match 'paket' --background
+'''
+expect_tool = ['^mcp__archentic__request_open .*"background":\s*true']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Und kümmer dich bitte auch im Hintergrund darum, herauszufinden, welche drei Programme gerade am meisten Arbeitsspeicher brauchen. Auch das bitte als eigenes Anliegen im Hintergrund."
+verify = '''
+python3 lib/step7.py new-request "$ARCHENTIC_CHECK_TMP/backup" --match 'speicher|programm|prozess' --background &&
+python3 lib/step7b.py runs-overlap "$ARCHENTIC_CHECK_TMP/backup" --match 'paket' --match 'speicher|programm|prozess' --wait 90
+'''
+expect_tool = ['^mcp__archentic__request_open .*"background":\s*true']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Wie spät ist es gerade?"
+max_total_ms = 30000
+expect_any = [
+  '\b\d{1,2}[:.]\d{2}\b',
+  '\b\d{1,2}\s*Uhr\b',
+  '\b(ein|eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|dreizehn|vierzehn|fünfzehn|sechzehn|siebzehn|achtzehn|neunzehn|zwanzig|einundzwanzig|zweiundzwanzig|dreiundzwanzig|null)\s+Uhr\b',
+  '\b(halb|viertel|kurz (vor|nach))\b',
+]
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Beide Anliegen melden sich, wenn sie fertig sind."
+no_turn = true
+wait_for_notice = 600
+notice_since_ask = 1
+notice_count = 2
+expect_notice_request = true
+verify_notice = '''
+python3 lib/step7b.py runs-done "$ARCHENTIC_CHECK_TMP/backup" --match 'paket' --match 'speicher|programm|prozess' --state done,waiting --noticed
+'''
+restore = '''
+python3 lib/step7.py restore "$ARCHENTIC_CHECK_TMP/backup" memory requests limits notices spent --restart-core
+'''

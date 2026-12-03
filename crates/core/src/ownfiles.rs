@@ -70,16 +70,34 @@ impl Revision {
 }
 
 /// Write a file atomically (temp file in the same folder, then rename); creates the folder.
+///
+/// The temp file is hidden and unique per process and call (`.<name>.<pid>-<n>.archentic-tmp`),
+/// so two writers (the core and `archyctl`, or two machines through Syncthing) never share one
+/// and readers that look for `*.md` or `*.toml` never see a half written file.
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".archentic-tmp");
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}-{}.archentic-tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    if let Err(e) = std::fs::write(&tmp, text) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {e}", tmp.display()));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("cannot replace {}: {e}", path.display())
+    })
 }
 
 /// Read a file; a missing file is empty.
@@ -140,6 +158,20 @@ mod tests {
         std::fs::remove_file(&f).unwrap();
         let (r3, changed) = rev.observe(Fingerprint::of([f]));
         assert!(changed && r3 > r2);
+    }
+
+    #[test]
+    fn atomic_write_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("sub/a.md");
+        write_atomic(&f, "one\n").unwrap();
+        write_atomic(&f, "two\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "two\n");
+        let names: Vec<String> = std::fs::read_dir(dir.path().join("sub"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["a.md".to_string()]);
     }
 
     #[test]

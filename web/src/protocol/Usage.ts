@@ -3,4 +3,15 @@
 /**
  * Token usage reported by the thinker.
  */
-export type Usage = { input_tokens: number | null, output_tokens: number | null, cache_read_tokens: number | null, };
+export type Usage = { input_tokens: number | null, output_tokens: number | null, cache_read_tokens: number | null, 
+/**
+ * Input tokens written to the cache in this turn (step 7b). Missing from older thinkers.
+ */
+cache_write_tokens?: number, 
+/**
+ * Size of the session's context at the last model call of the turn (input including
+ * cache), if the thinker knows it (step 7b). The other fields are sums over all model
+ * calls of the turn, so with tool use they count the context several times; the core
+ * prefers this one for the size of the main session.
+ */
+context_tokens?: number, };

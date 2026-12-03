@@ -4,11 +4,15 @@
 //! The binary `archentic-core` is a thin wrapper around [`Server`]; tests start the same server on
 //! an ephemeral port.
 
+pub mod brain;
+pub mod brain_export;
 pub mod clock;
 pub mod config;
 pub mod dream;
 pub mod guardian;
 pub mod hub;
+pub mod lanes;
+pub mod limits;
 pub mod mcp;
 pub mod memory;
 pub mod modules;
@@ -17,6 +21,7 @@ pub mod ownfiles;
 pub mod persona;
 pub mod requests;
 pub mod risk;
+pub mod session;
 pub mod settings;
 pub mod snapshot;
 pub mod speech;
@@ -34,6 +39,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 pub use config::Config;
+
+/// How often the core looks whether `lanes.toml` or a persona file changed (Markdown export).
+const BRAIN_EXPORT_POLL: Duration = Duration::from_secs(10);
 
 /// A bound but not yet running core.
 pub struct Server {
@@ -68,7 +76,32 @@ impl Server {
     pub async fn serve(self, shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
         let Self { config, tcp, unix } = self;
         let store = store::Store::open(&config.data_dir)?;
+        // step 7b: where memory, requests, dreams, handovers and personas live
+        let brain = brain::Brain::of(&config);
+        let exporter = std::sync::Arc::new(brain_export::Exporter::new(
+            brain.clone(),
+            config.agenda.clone(),
+        ));
         let (handle, rx) = hub::channel();
+        // step 7b: a Syncthing conflict copy in the brain folder is a limit the person sees
+        {
+            let handle = handle.clone();
+            brain::set_conflict_hook(move |path| {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                handle.record_limit(limits::LimitHit::new(
+                    limits::BRAIN_CONFLICT,
+                    name.clone(),
+                    protocol::Lane::Main,
+                    format!(
+                        "Im gemeinsamen Ordner liegt eine Konflikt-Kopie ({name}); ich lese sie \
+                         nicht. Bitte von Hand zusammenführen."
+                    ),
+                ));
+            });
+        }
         let hub = hub::Hub::new(
             store.clone(),
             config.timezone.clone(),
@@ -77,6 +110,33 @@ impl Server {
         )?
         .with_speak_text_turns(config.speak_text_turns)
         .with_agenda_config(config.agenda.clone())
+        // step 7b: what background and dream runs may use (lanes.toml), and the core's own
+        // addresses they may never talk to
+        .with_lanes(&config.config_dir, {
+            // nothing of Archy's own settings and files, nor Claude Code's, is changed by
+            // a run nobody watches (step 7b review)
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
+            let h = std::path::Path::new(&home);
+            // and the program folders in home: a script put there under a name that
+            // `commands` lists would run instead of the real program
+            let mut dirs: Vec<std::path::PathBuf> = vec![
+                config.config_dir.clone(),
+                config.data_dir.clone(),
+                brain.root().to_path_buf(),
+                h.join(".claude"),
+                h.join(".local/bin"),
+                h.join("bin"),
+                h.join(".cargo/bin"),
+            ];
+            dirs.extend(
+                std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                    .filter(|p| p.starts_with(h) && p != h),
+            );
+            let dirs: Vec<&std::path::Path> = dirs.iter().map(|d| d.as_path()).collect();
+            lanes::Floor::of(tcp.local_addr()?.port(), &config.socket).protect(&home, &dirs)
+        })
+        .with_session_fresh_tokens(config.session_fresh_tokens)
+        .with_brain(&brain, exporter.clone())
         .with_snapshotter(if config.snapshots {
             let snapper = snapshot::Snapper::with_retention(config.snapshot_retention);
             // two pots: take older snapshots out of snapper's cleanup, prune Archy's own
@@ -94,13 +154,19 @@ impl Server {
             socket = %config.socket.display(),
             data_dir = %config.data_dir.display(),
             timezone = config.timezone,
+            brain = %brain.root().display(),
             conversation_id = hub.conversation_id(),
             version = hub::CORE_VERSION,
             "core starting"
         );
         // step 7: memory and personas, shared by the hub (context, status) and the MCP tools
-        let memory = std::sync::Arc::new(memory::Memory::new(&config.data_dir, &config.timezone));
-        let personas = std::sync::Arc::new(persona::Personas::new(&config.config_dir));
+        let memory = std::sync::Arc::new(memory::Memory::new(brain.root(), &config.timezone));
+        let personas = std::sync::Arc::new({
+            let exporter = exporter.clone();
+            persona::Personas::new(&config.config_dir)
+                .with_dir(brain.personas_dir())
+                .with_on_change(move || exporter.export_logged("persona changed"))
+        });
         let hub = hub.with_personal(memory.clone(), personas.clone());
         let stage_files = hub.stage_files();
         let hub_task = tokio::spawn(hub.run(rx));
@@ -160,6 +226,33 @@ impl Server {
                 loop {
                     tokio::select! {
                         _ = tick.tick() => handle.send(hub::HubMsg::StageTick),
+                        _ = token.cancelled() => break,
+                    }
+                }
+            });
+        }
+        // step 7b: the Markdown export at start, then whenever lanes.toml or a persona file
+        // changes by hand (the tools and the dream export by themselves)
+        {
+            let exporter = exporter.clone();
+            let token = token.child_token();
+            tokio::spawn(async move {
+                let ex = exporter.clone();
+                let _ = tokio::task::spawn_blocking(move || ex.export_logged("core start")).await;
+                let mut tick = tokio::time::interval(BRAIN_EXPORT_POLL);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                tick.tick().await;
+                loop {
+                    tokio::select! {
+                        _ = tick.tick() => {
+                            let ex = exporter.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                if let Some(Err(e)) = ex.export_if_inputs_changed() {
+                                    warn!("brain export failed: {e}");
+                                }
+                            })
+                            .await;
+                        }
                         _ = token.cancelled() => break,
                     }
                 }

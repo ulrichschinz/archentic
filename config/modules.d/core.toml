@@ -165,6 +165,41 @@ name = "dream_reject"
 description = "The person rejects a dream proposal"
 risk = "read"
 
+[[tool]]
+name = "limits"
+description = "Which limits were hit (limits.jsonl): per limit the hits, the last one and its value"
+risk = "read"
+
+[[tool]]
+name = "lanes_get"
+description = "What background and dream runs may use (lanes.toml) and the fixed floor"
+risk = "read"
+
+[[tool]]
+name = "lanes_set"
+description = "Change one key of lanes.toml (main lane only, with snapshot)"
+risk = "change"
+
+[[tool]]
+name = "session_fresh"
+description = "The person wants a fresh main session: handover note, then a new session; Archy's own state"
+risk = "read"
+
+[[tool]]
+name = "session_keep"
+description = "Keep the conversation in the current session for up to 7 days; Archy's own state"
+risk = "read"
+
+[[tool]]
+name = "handover_write"
+description = "Only in the hidden handover turn: write the note to handover/<date>-<time>.md"
+risk = "read"
+
+[[tool]]
+name = "conversation_search"
+description = "Search conversation.jsonl for words, with date and the exchanges around each hit"
+risk = "read"
+
 [paths]
 config = "~/.config/archentic/core.toml"
 data = "~/.local/share/archentic/"

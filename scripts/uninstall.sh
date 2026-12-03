@@ -9,7 +9,7 @@
 # Kept on purpose:
 #   - stt.service and tts.service (they existed before archentic and serve other clients too)
 #   - settings in ~/.config/archentic/ (except the manifests from config/modules.d/), audio.toml,
-#     shell.toml, persona.toml and the personas in personas/ too
+#     shell.toml, lanes.toml, persona.toml and the personas in personas/ too
 #   - the person's data in ~/.local/share/archentic/ (requests, memory, lessons, dreams, notices,
 #     logs, conversation)
 #   - the repo mirror home/.config/systemd/user/ (remove the files there by hand if the removal is

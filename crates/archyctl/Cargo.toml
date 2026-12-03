@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 protocol.workspace = true
+# step 7b: the brain's places and its Markdown export come from the core's own code
+archentic-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -109,6 +109,7 @@ fn answer_with(event: Event, n: &mut u32, audio_connected: bool) -> Vec<Event> {
                 name: "Agent Archy".into(),
                 ..Default::default()
             }),
+            lane_runs: vec![],
         }],
         // the fake knows two personas
         Event::PersonaSwitch { persona } => match persona.to_lowercase().as_str() {
@@ -142,6 +143,7 @@ fn answer_with(event: Event, n: &mut u32, audio_connected: bool) -> Vec<Event> {
                         color: Some("#4a6fa5".into()),
                         figure: None,
                     }),
+                    lane_runs: vec![],
                 },
             ],
             _ => vec![Event::Error {

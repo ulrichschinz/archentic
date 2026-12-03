@@ -27,6 +27,11 @@
 //! Archy's pictures for Agent Archy, otherwise the persona's pictures or a circle with its
 //! initial. A `notice` (Archy speaks up by herself) is shown like an answer, with the figure
 //! `05-fertig`, for [`NOTICE_MS`] (longer if it is still being spoken).
+//!
+//! Step 7b: a `notice` of `kind = "limit"` („Grenze erreicht: …“) is no answer: it goes into a
+//! line of its own with a brass border ([`View::limit`]) and leaves whatever the strip shows
+//! (a running turn, an answer) as it is. Low ones are not spoken by the core; the strip only
+//! shows them.
 
 use std::collections::VecDeque;
 
@@ -117,6 +122,8 @@ pub struct View {
     pub answer: String,
     /// What is going on in the background ("Sucht im Netz …").
     pub working: String,
+    /// A limit Archy ran into („Grenze erreicht: …“, step 7b), shown with a brass border.
+    pub limit: String,
     /// The open confirmation, shown with "Ja"/"Nein".
     pub confirm: Option<ConfirmView>,
     /// "Was dahinter steckt" is open.
@@ -369,6 +376,26 @@ impl Display {
                     self.on_event(&request, now);
                 }
             }
+            Event::Notice {
+                text,
+                kind: Some(kind),
+                ..
+            } if kind == protocol::NOTICE_KIND_LIMIT && !text.trim().is_empty() => {
+                // not an answer: a line of its own, the rest of the strip stays as it is
+                let busy = self.view.visible
+                    && (self.view.confirm.is_some()
+                        || (self.turn_id.is_some() && !self.turn_done)
+                        || matches!(
+                            self.audio,
+                            Some(AudioPhase::Listening | AudioPhase::Transcribing)
+                        ));
+                self.view.visible = true;
+                self.view.limit = tail_chars(text.trim(), MAX_ANSWER_CHARS);
+                self.notice_until = Some(now + NOTICE_MS);
+                if !busy {
+                    self.hide_in(now, NOTICE_MS);
+                }
+            }
             Event::Notice { text, .. } if !text.trim().is_empty() => {
                 // like a finished answer of its own: figure `05-fertig`, 12 s
                 self.turn_id = None;
@@ -488,6 +515,9 @@ impl Display {
             // a message of the audio service such as "Nichts verstanden"
             Figure::Cannot
         } else if self.turn_done {
+            Figure::Done
+        } else if self.turn_id.is_none() && v.answer.is_empty() && !v.limit.is_empty() {
+            // only a limit on the strip
             Figure::Done
         } else {
             Figure::Thinking
@@ -1029,6 +1059,7 @@ mod tests {
             uptime_s: 0,
             open_confirms: Vec::new(),
             persona,
+            lane_runs: Vec::new(),
         })
     }
 
@@ -1038,7 +1069,63 @@ mod tests {
             text: text.into(),
             priority: protocol::NoticePriority::Normal,
             request_id: None,
+            kind: None,
         })
+    }
+
+    fn limit_notice(text: &str) -> Input {
+        ev(Event::Notice {
+            notice_id: "n2".into(),
+            text: text.into(),
+            priority: protocol::NoticePriority::Low,
+            request_id: None,
+            kind: Some("limit".into()),
+        })
+    }
+
+    #[test]
+    fn a_limit_is_shown_on_its_own_line_not_as_an_answer() {
+        // on an empty strip: only the limit, calm figure, gone after the notice time
+        let mut d = Display::new();
+        let text = "Grenze erreicht: Die Arbeit an „Vier“ musste 90 Sekunden warten.";
+        assert!(d.handle(&limit_notice(text), 0));
+        let v = d.view();
+        assert!(v.visible);
+        assert_eq!(v.limit, text);
+        assert!(v.answer.is_empty() && v.status.is_empty());
+        assert_eq!(v.figure, Figure::Done);
+        assert!(!d.tick(NOTICE_MS - 1));
+        assert!(d.tick(NOTICE_MS));
+        assert!(!d.view().visible);
+
+        // during a turn: the answer stays, the turn goes on, the strip is not hidden early
+        let mut d = Display::new();
+        voice_turn(&mut d);
+        let before = d.view().clone();
+        d.handle(&limit_notice(text), 3_000);
+        let v = d.view();
+        assert_eq!(v.limit, text);
+        assert_eq!(v.answer, before.answer);
+        assert_eq!(v.question, before.question);
+        assert_eq!(v.figure, before.figure);
+        assert_eq!(
+            d.deadline(),
+            Some(3_100 + STALE_AFTER_MS),
+            "the turn decides"
+        );
+        d.handle(&done("t1", "Es ist kurz nach acht."), 3_200);
+        assert_eq!(d.view().answer, "Es ist kurz nach acht.");
+        assert_eq!(d.view().limit, text, "the limit stays with the answer");
+        // a normal notice is an answer of its own and replaces the strip, limit included
+        d.handle(
+            &notice("Übrigens: Der Wertstoffhof hat samstags offen."),
+            4_000,
+        );
+        assert!(d.view().limit.is_empty());
+        assert_eq!(
+            d.view().answer,
+            "Übrigens: Der Wertstoffhof hat samstags offen."
+        );
     }
 
     #[test]
@@ -1128,6 +1215,7 @@ mod tests {
                 uptime_s: 0,
                 open_confirms: confirms,
                 persona: None,
+                lane_runs: Vec::new(),
             })
         };
         let mut d = Display::new();

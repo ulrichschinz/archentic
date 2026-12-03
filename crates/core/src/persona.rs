@@ -273,25 +273,60 @@ pub struct Outcome {
     pub active_changed: bool,
 }
 
-/// The personas in the config folder. Shared by the hub and the MCP sessions.
+/// Called after every change of the personas (step 7b: the Markdown export).
+pub struct ChangeHook(Box<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for ChangeHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ChangeHook")
+    }
+}
+
+/// The personas in the config folder (or in the brain, step 7b). Shared by the hub and the MCP
+/// sessions.
 #[derive(Debug)]
 pub struct Personas {
     config_dir: PathBuf,
+    /// The persona files: `<config dir>/personas`, or `brain_dir/personas` ([`crate::brain`]).
+    dir: PathBuf,
     rev: Revision,
     lock: Mutex<()>,
+    on_change: Option<ChangeHook>,
 }
 
 impl Personas {
     pub fn new(config_dir: impl Into<PathBuf>) -> Self {
+        let config_dir = config_dir.into();
         Self {
-            config_dir: config_dir.into(),
+            dir: config_dir.join(PERSONAS_DIR),
+            config_dir,
             rev: Revision::default(),
             lock: Mutex::new(()),
+            on_change: None,
+        }
+    }
+
+    /// The persona files in `dir` instead of `<config dir>/personas` (the active persona and
+    /// `audio.toml` stay in the config directory).
+    pub fn with_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.dir = dir.into();
+        self
+    }
+
+    /// Call `hook` after every successful switch, create and update.
+    pub fn with_on_change(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_change = Some(ChangeHook(Box::new(hook)));
+        self
+    }
+
+    fn changed(&self) {
+        if let Some(h) = &self.on_change {
+            (h.0)();
         }
     }
 
     pub fn dir(&self) -> PathBuf {
-        self.config_dir.join(PERSONAS_DIR)
+        self.dir.clone()
     }
 
     pub fn active_path(&self) -> PathBuf {
@@ -312,6 +347,9 @@ impl Personas {
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
                     .filter_map(|e| {
+                        if crate::brain::skip_conflict(&e.path()) {
+                            return None;
+                        }
                         let name = e.file_name().into_string().ok()?;
                         let id = name.strip_suffix(".toml")?;
                         valid_id(id).then(|| id.to_string())
@@ -458,6 +496,7 @@ impl Personas {
         let new = settings::set_top_level(&text, "active", &toml::Value::String(p.id.clone()))?;
         write_atomic(&self.active_path(), &new)?;
         let audio = self.apply_audio(&p)?;
+        self.changed();
         Ok(Outcome {
             text: format!(
                 "Now active: {} (id {}){}. {audio}\nAnnounce the switch now as the new persona, \
@@ -574,6 +613,7 @@ impl Personas {
             toml::to_string(&file).map_err(|e| format!("cannot write the persona: {e}"))?
         );
         write_atomic(&self.path_of(&id), &text)?;
+        self.changed();
         let p = Persona {
             id: id.clone(),
             file,
@@ -652,6 +692,7 @@ impl Personas {
         }
         parse_file(&text)?;
         write_atomic(&path, &text)?;
+        self.changed();
         let updated = self
             .load_file(&p.id)
             .and_then(Result::ok)
@@ -879,7 +920,7 @@ mod tests {
         let archy = shipped("archy").unwrap();
         assert_eq!(archy.file.name, "Agent Archy");
         assert_eq!(archy.spoken_name(), "Eydschent Artschi");
-        assert_eq!(archy.file.voice.as_deref(), Some("vivian"));
+        assert_eq!(archy.file.voice.as_deref(), Some("serena"));
     }
 
     #[test]
@@ -949,7 +990,7 @@ mod tests {
         assert!(rev1 > rev0);
         p.switch("emma").unwrap();
         let audio = settings::read(&dir.path().join("audio.toml")).unwrap();
-        assert_eq!((audio.voice.as_str(), audio.speed), ("serena", 0.9));
+        assert_eq!((audio.voice.as_str(), audio.speed), ("vivian", 0.9));
         let text = std::fs::read_to_string(dir.path().join("audio.toml")).unwrap();
         assert!(text.contains("# mine") && text.contains("[pronounce]"));
         p.switch("archy").unwrap();

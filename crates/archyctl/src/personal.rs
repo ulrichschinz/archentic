@@ -86,11 +86,11 @@ pub fn memory_text(data_dir: &Path, topic: Option<&str>) -> String {
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .filter_map(|e| {
-                    e.file_name()
-                        .into_string()
-                        .ok()?
-                        .strip_suffix(".md")
-                        .map(String::from)
+                    let name = e.file_name().into_string().ok()?;
+                    if archentic_core::brain::is_conflict_name(&name) {
+                        return None;
+                    }
+                    name.strip_suffix(".md").map(String::from)
                 })
                 .collect()
         })
@@ -146,12 +146,11 @@ pub fn memory_entries(data_dir: &Path, topic: Option<&str>) -> Vec<serde_json::V
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .filter_map(|e| {
-                    let t = e
-                        .file_name()
-                        .into_string()
-                        .ok()?
-                        .strip_suffix(".md")?
-                        .to_string();
+                    let name = e.file_name().into_string().ok()?;
+                    if archentic_core::brain::is_conflict_name(&name) {
+                        return None;
+                    }
+                    let t = name.strip_suffix(".md")?.to_string();
                     Some((t, e.path()))
                 })
                 .collect()
@@ -204,9 +203,9 @@ pub fn active_from_file(config_dir: &Path) -> Option<String> {
 }
 
 /// `archyctl persona --json`: `{"active": id, "personas": [{"id", every key of the file}]}`.
-pub fn personas_json(config_dir: &Path, active: Option<&str>) -> serde_json::Value {
-    let dir = config_dir.join("personas");
-    let mut list: Vec<serde_json::Value> = std::fs::read_dir(&dir)
+pub fn personas_json(personas_dir: &Path, active: Option<&str>) -> serde_json::Value {
+    let dir = personas_dir;
+    let mut list: Vec<serde_json::Value> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .filter_map(|e| {
@@ -241,10 +240,11 @@ pub struct PersonaRow {
     pub voice: String,
 }
 
-/// The persona files in `<config>/personas/`, `archy` first.
-pub fn persona_rows(config_dir: &Path) -> Vec<PersonaRow> {
-    let dir = config_dir.join("personas");
-    let mut rows: Vec<PersonaRow> = std::fs::read_dir(&dir)
+/// The persona files in `personas_dir` (`<config>/personas/` or `<brain>/personas/`), `archy`
+/// first.
+pub fn persona_rows(personas_dir: &Path) -> Vec<PersonaRow> {
+    let dir = personas_dir;
+    let mut rows: Vec<PersonaRow> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .filter_map(|e| {
@@ -268,14 +268,14 @@ pub fn persona_rows(config_dir: &Path) -> Vec<PersonaRow> {
 }
 
 /// `archyctl persona` without a name: the list with the active one marked.
-pub fn personas_text(config_dir: &Path, active: Option<&ActivePersona>) -> String {
-    let rows = persona_rows(config_dir);
+pub fn personas_text(personas_dir: &Path, active: Option<&ActivePersona>) -> String {
+    let rows = persona_rows(personas_dir);
     let mut out = String::new();
     if rows.is_empty() {
         let _ = writeln!(
             out,
             "no persona files in {} (the core uses the shipped ones: archy, bruno, emma, greta, kalle, mia)",
-            config_dir.join("personas").display()
+            personas_dir.display()
         );
     }
     let active_id = active.map(|a| a.id.as_str());
@@ -392,7 +392,7 @@ mod tests {
     #[test]
     fn personas_are_listed_with_the_active_one() {
         let dir = tempfile::tempdir().unwrap();
-        let none = personas_text(dir.path(), None);
+        let none = personas_text(&dir.path().join("personas"), None);
         assert!(none.contains("no persona files"), "{none}");
         std::fs::create_dir_all(dir.path().join("personas")).unwrap();
         std::fs::write(
@@ -410,7 +410,7 @@ mod tests {
             name: "Greta".into(),
             ..Default::default()
         };
-        let t = personas_text(dir.path(), Some(&active));
+        let t = personas_text(&dir.path().join("personas"), Some(&active));
         let lines: Vec<&str> = t.lines().collect();
         assert!(lines[0].starts_with("  archy"), "{t}");
         assert!(lines[1].starts_with("* greta      Greta"), "{t}");

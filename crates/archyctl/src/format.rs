@@ -267,9 +267,13 @@ pub fn describe(event: &Event) -> String {
             text,
             priority,
             request_id,
+            kind,
         } => format!(
-            "{notice_id} ({}) {}{}",
+            "{notice_id} ({}{}) {}{}",
             format!("{priority:?}").to_lowercase(),
+            kind.as_deref()
+                .map(|k| format!(", {k}"))
+                .unwrap_or_default(),
             short(text, 200),
             request_id
                 .as_deref()
@@ -297,6 +301,22 @@ pub fn describe(event: &Event) -> String {
                 .as_deref()
                 .map(|t| format!(" {}", short_id(t)))
                 .unwrap_or_default()
+        ),
+        Event::SessionCommand { action, days } => match days {
+            Some(d) => format!("{action:?} {d}").to_lowercase(),
+            None => format!("{action:?}").to_lowercase(),
+        },
+        Event::SessionReply {
+            ok,
+            message,
+            session,
+        } => format!(
+            "{}{} tokens={}/{} due={}",
+            if *ok { "" } else { "failed: " },
+            short(message, 200),
+            session.tokens,
+            session.threshold,
+            session.due
         ),
     }
 }
@@ -383,6 +403,7 @@ pub fn status_text(event: &Event, endpoint: &str) -> Option<String> {
         uptime_s,
         open_confirms,
         persona,
+        lane_runs,
     } = event
     else {
         return None;
@@ -427,7 +448,54 @@ pub fn status_text(event: &Event, endpoint: &str) -> Option<String> {
             short(&c.question, 100)
         ));
     }
+    for r in lane_runs {
+        text.push_str(&format!(
+            "\n{:<13} {} {} since {} ({})",
+            format!("{:?} run", r.lane).to_lowercase(),
+            if r.running { "working" } else { "waiting" },
+            r.request_id.as_deref().unwrap_or("-"),
+            r.since,
+            short_id(&r.turn_id)
+        ));
+    }
     Some(text)
+}
+
+/// `archyctl session`: the main session for the person (German).
+pub fn session_text(s: &protocol::SessionInfo) -> String {
+    let mut out = format!(
+        "Haupt-Sitzung: {} Tokens (frisch ab {})\n",
+        s.tokens, s.threshold
+    );
+    let due = match &s.due_since {
+        Some(t) if s.due => format!("ja, seit {t}"),
+        _ if s.due => "ja".to_string(),
+        _ => "nein".to_string(),
+    };
+    out.push_str(&format!("Fällig:        {due}\n"));
+    if let Some(t) = &s.keep_until {
+        out.push_str(&format!("Aufgeschoben:  bis {t}\n"));
+    }
+    if s.wanted {
+        out.push_str("Gewünscht:     frisch anfangen, sobald es passt\n");
+    }
+    if s.handover_running {
+        out.push_str("Übergabe:      die alte Sitzung schreibt gerade ihre Notiz\n");
+    }
+    if s.pending_fresh {
+        out.push_str("Bereit:        die nächste Runde beginnt frisch\n");
+    }
+    if let Some(t) = &s.retry_after {
+        out.push_str(&format!("Neuer Versuch: nach {t} (zuletzt keine Notiz)\n"));
+    }
+    out.push_str(&format!(
+        "Letzte Übergabe: {}\n",
+        s.last_handover.as_deref().unwrap_or("noch keine")
+    ));
+    if let Some(t) = &s.last_switch {
+        out.push_str(&format!("Zuletzt frisch: {t}\n"));
+    }
+    out.trim_end().to_string()
 }
 
 #[cfg(test)]
@@ -448,8 +516,20 @@ mod tests {
             text: "Denk an deine Tabletten.".into(),
             priority: protocol::NoticePriority::Urgent,
             request_id: Some("r1".into()),
+            kind: None,
         };
         assert_eq!(describe(&e), "n3 (urgent) Denk an deine Tabletten. [r1]");
+        let e = Event::Notice {
+            notice_id: "n4".into(),
+            text: "Grenze erreicht: Ein Lauf musste warten.".into(),
+            priority: protocol::NoticePriority::Low,
+            request_id: None,
+            kind: Some("limit".into()),
+        };
+        assert_eq!(
+            describe(&e),
+            "n4 (low, limit) Grenze erreicht: Ein Lauf musste warten."
+        );
     }
 
     #[test]
@@ -666,10 +746,22 @@ mod tests {
                 name: "Greta".into(),
                 ..Default::default()
             }),
+            lane_runs: vec![protocol::LaneRunInfo {
+                turn_id: "abcdef0123456789".into(),
+                lane: protocol::Lane::Background,
+                request_id: Some("r3".into()),
+                running: true,
+                since: "2026-12-03T12:00:00+01:00".into(),
+                cost_usd: None,
+            }],
         };
         let t = status_text(&ev, "unix:/x").unwrap();
         assert!(
-            t.ends_with("confirm open  c1234567 Darf ich die Mail senden?"),
+            t.contains("confirm open  c1234567 Darf ich die Mail senden?\n"),
+            "{t}"
+        );
+        assert!(
+            t.ends_with("background run working r3 since 2026-12-03T12:00:00+01:00 (abcdef01)"),
             "{t}"
         );
         assert!(t.contains("\npersona       Greta (greta)\n"), "{t}");
@@ -700,6 +792,36 @@ mod tests {
                 }
             }),
             "action_logged"
+        );
+    }
+
+    #[test]
+    fn session_text_in_german() {
+        let s = protocol::SessionInfo {
+            tokens: 151_000,
+            threshold: 150_000,
+            due: true,
+            due_since: Some("2026-12-02T15:00:00+01:00".into()),
+            last_handover: Some("/d/handover/2026-12-02-2330.md".into()),
+            ..Default::default()
+        };
+        let t = session_text(&s);
+        assert!(
+            t.starts_with("Haupt-Sitzung: 151000 Tokens (frisch ab 150000)"),
+            "{t}"
+        );
+        assert!(
+            t.contains("Fällig:        ja, seit 2026-12-02T15:00:00+01:00"),
+            "{t}"
+        );
+        assert!(
+            t.ends_with("Letzte Übergabe: /d/handover/2026-12-02-2330.md"),
+            "{t}"
+        );
+        let t = session_text(&protocol::SessionInfo::default());
+        assert!(
+            t.contains("Fällig:        nein") && t.contains("noch keine"),
+            "{t}"
         );
     }
 }

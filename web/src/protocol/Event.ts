@@ -4,9 +4,12 @@ import type { ActivePersona } from "./ActivePersona";
 import type { AudioPhase } from "./AudioPhase";
 import type { Card } from "./Card";
 import type { Lane } from "./Lane";
+import type { LaneRunInfo } from "./LaneRunInfo";
 import type { NoticePriority } from "./NoticePriority";
 import type { OpenConfirm } from "./OpenConfirm";
 import type { Role } from "./Role";
+import type { SessionAction } from "./SessionAction";
+import type { SessionInfo } from "./SessionInfo";
 import type { Source } from "./Source";
 import type { TalkAction } from "./TalkAction";
 import type { ThinkContext } from "./ThinkContext";
@@ -77,7 +80,12 @@ open_confirms?: Array<OpenConfirm>,
  * The active persona (step 7). The core also sends `status` to every client when it
  * changes. Missing from cores before step 7.
  */
-persona?: ActivePersona | null, } | { "type": "action_logged", entry: ActionEntry, } | { "type": "listen", active: boolean, } | { "type": "speak", turn_id: string, seq: number, text: string, 
+persona?: ActivePersona | null, 
+/**
+ * Runs in the `background` and `dream` lanes that work or wait right now (step 7b), for
+ * `archyctl requests`. Missing from cores before step 7b and when there are none.
+ */
+lane_runs?: Array<LaneRunInfo>, } | { "type": "action_logged", entry: ActionEntry, } | { "type": "listen", active: boolean, } | { "type": "speak", turn_id: string, seq: number, text: string, 
 /**
  * Play it aloud (copied from `ask.voice.play`).
  */
@@ -114,7 +122,13 @@ via: string, } | { "type": "stage", cards: Array<Card>,
 /**
  * Counts up with every change.
  */
-seq: number, } | { "type": "stage_choose", card_id: string, index: number, } | { "type": "stage_nav", card_id: string, page: number, } | { "type": "stage_dismiss", } | { "type": "notice", notice_id: string, text: string, priority: NoticePriority, request_id?: string | null, } | { "type": "persona_switch", persona: string, } | { "type": "dream_start", 
+seq: number, } | { "type": "stage_choose", card_id: string, index: number, } | { "type": "stage_nav", card_id: string, page: number, } | { "type": "stage_dismiss", } | { "type": "notice", notice_id: string, text: string, priority: NoticePriority, request_id?: string | null, 
+/**
+ * What sort of notice it is (step 7b). `"limit"`: Archy ran into one of her limits
+ * („Grenze erreicht: …“); surfaces mark it (brass border) and do not treat it as an
+ * answer. With priority `low` the core does not speak it. Missing = an ordinary notice.
+ */
+kind?: string | null, } | { "type": "persona_switch", persona: string, } | { "type": "dream_start", 
 /**
  * Look back from this time instead of the end of the last dream: RFC 3339, `YYYY-MM-DD`,
  * `YYYY-MM-DD HH:MM` (local time) or `<n>h` / `<n>d` ago.
@@ -127,7 +141,19 @@ force: boolean, } | { "type": "dream_reply", started: boolean, turn_id?: string 
 /**
  * Plain German, e.g. „Seit dem letzten Rückblick war nichts los.“
  */
-message: string, } | { "type": "tools_changed", 
+message: string, } | { "type": "session_command", action: SessionAction, 
+/**
+ * For `keep`: how many days (0 to 7).
+ */
+days?: number | null, } | { "type": "session_reply", 
+/**
+ * False: the command was not applied (`message` says why).
+ */
+ok: boolean, 
+/**
+ * Plain German, e.g. „Ich fange frisch an, sobald die Übergabe geschrieben ist.“
+ */
+message: string, session: SessionInfo, } | { "type": "tools_changed", 
 /**
  * Names of the modules whose tools are now offered.
  */
@@ -147,7 +173,13 @@ budget_usd?: number | null,
 /**
  * Claude session to resume for this turn (a `background` request continued later).
  */
-resume_session?: string | null, } | { "type": "interrupt", turn_id: string, } | { "type": "permission_decision", request_id: string, allow: boolean, 
+resume_session?: string | null, 
+/**
+ * Only in the `main` lane (step 7b): close the main session and answer this turn in a
+ * new one (no resume; the old session id is kept as `previous`), with
+ * `context.handover` in its first turn.
+ */
+fresh_session?: boolean, } | { "type": "interrupt", turn_id: string, } | { "type": "permission_decision", request_id: string, allow: boolean, 
 /**
  * Shown to the model if denied.
  */

@@ -45,8 +45,8 @@ Errors in a turn become `think_error` (followed by `think_done` if the SDK still
 the service stays up and opens a fresh Claude session that resumes the old session id. If the
 WebSocket drops during a turn, the turn is interrupted (the core has lost it anyway).
 
-`ResultMessage.total_cost_usd` adds up over the life of the Claude Code process; the thinker
-reports the difference per turn.
+`ResultMessage.total_cost_usd` is the total of the Claude **session** and goes on after a resume
+(see step 7b below); the thinker reports the difference per turn.
 
 One task reads the session's message stream for the whole life of the Claude Code process and
 routes each message to the running turn. Every prompt is sent with its own `uuid`; the CLI echoes
@@ -62,7 +62,8 @@ the next question opens a new one that resumes the session (also when a `query` 
 Contract: `docs/plans/step7-contract.md`, section „Denker“.
 
 - **Lanes:** `think.lane` is `main` (default), `background` or `dream`. Each lane has its own queue
-  and runs one turn at a time; the lanes run next to each other. `main` is the long-lived session
+  and runs one turn at a time (`background`: several since step 7b, see below); the lanes run next
+  to each other. `main` is the long-lived session
   described above. A `background` or `dream` turn gets a Claude Code process of its own, opened for
   the turn and closed after `think_done`, so `main` is never disturbed: `background` resumes
   `think.resume_session` if the core sends it (one session per request; the core keeps
@@ -104,6 +105,48 @@ at 0.83 s, main done at 2.9 s, background at 4.5 s); the background session resu
 answered „Paris.“ about its own earlier turn, without persona and memory blocks; a dream turn with
 0.001 USD stopped as `cancelled` at 0.023 USD; after a restart the main session was resumed from
 `thinker-sessions.json` and answered „4711“ (said before the restart), without the blocks.
+
+## Several background runs, fresh session, cost after resume (step 7b)
+
+Contract: `docs/plans/step7b-contract.md`.
+
+- **Several background runs:** the `background` lane works on several turns at once, each in a
+  Claude Code process of its own (one per `request_id`). How many the core sends at once is its
+  business (`background_parallel` in `core.toml`, 1–8); `background_parallel` in
+  `thinker-claude.toml` (default 8) is only the thinker's own upper bound. Two turns of the same
+  request never run at once (they would resume the same session): the second waits for the first.
+  `interrupt` hits only the addressed run (and denies only that run's open permission requests);
+  a turn that still waits is dropped and reported as `think_done {cancelled: true}`.
+  `think_done`/`think_error` come per run, with that run's session id and cost. `main` and `dream`
+  stay one turn at a time. The MCP URL of a lane run's session names its run, so the core knows
+  which run a call of its own tools belongs to: `…/mcp?lane=background&request_id=r12&turn_id=<id>`
+  (`dream`: `?lane=dream&turn_id=<id>`; `main` stays `?lane=main`).
+- **Fresh session:** a `main` turn with `think.fresh_session = true` (optional, missing = false)
+  closes the main session and opens a new one **without** resume. The old id is kept in
+  `thinker-sessions.json` as `"previous": {"session_id", "replaced"}`; the new id becomes `main`
+  once the turn's result names it. The new session's first turn gets persona and memory as every
+  first turn and, after them, `ThinkContext.handover` (her own note plus the last exchanges, put
+  together by the core) as `<handover>…</handover>`. A session that goes on never gets the
+  handover (it has the conversation itself). `fresh_session` on another lane is ignored (WARNING).
+- **Prompt:** the main prompt says how to write the handover note in the hidden turn
+  (`handover_write`, German, at most ~1500 words, what we work on, open threads, what was agreed,
+  tone of the last days, what she is unsure about, invent nothing), to look things up with
+  `conversation_search` instead of guessing (and say so), „Fang frisch an“ → `session_fresh`,
+  „Noch nicht“/„Behalte das Gespräch“ → `session_keep(days)`, „An welche Grenzen bist du
+  gestoßen?“ → `limits`, „Lass den Nachtlauf auch im Netz nachsehen“ → `lanes_set(dream, web,
+  true)` (`lanes_get` reads). Background and dream rules say that what they may use is set by the
+  person and a denied tool is no reason for a detour.
+- **Cost after resume:** measured 2026-12-03 with Claude Code 2.1.335, SDK 0.2.189,
+  `claude-haiku-4-5` (scratch script, about 0.01 USD): `ResultMessage.total_cost_usd` is the
+  session's total and carries over a resume (two turns 0.00080 → 0.00166, new process with
+  `resume` → 0.00260 → 0.00362). `--max-budget-usd` on the other hand counts only what the process
+  spends (resumed with a limit of 0.0015 below the session's total: the first turn went through,
+  the second stopped with `error_max_budget_usd`). So the thinker reports a turn's cost as the
+  difference to the total known before and keeps the known total per session id in
+  `thinker-sessions.json` (`"cost"`, the last 64): the first turn after a restart of the thinker,
+  or of a background request resumed later, counts only itself. A resumed session whose total is
+  not known (file from before step 7b) reports no cost for its first turn rather than the whole
+  session's; a total smaller than the known one is taken as the turn's cost.
 
 ## Permissions: what reaches `can_use_tool`
 

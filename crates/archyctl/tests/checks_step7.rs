@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use protocol::{Envelope, Event, NoticePriority, Timings, Usage};
+use protocol::{Envelope, Event, Timings, Usage};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::process::Command;
@@ -127,6 +127,7 @@ fn start_fake_core(socket: &Path, dir: &Path) -> Core {
                                 uptime_s: 1,
                                 open_confirms: vec![],
                                 persona: None,
+                                lane_runs: vec![],
                             });
                         }
                         Event::Ask {
@@ -159,12 +160,16 @@ fn start_fake_core(socket: &Path, dir: &Path) -> Core {
 }
 
 fn notice(id: u32, text: &str) -> Event {
-    Event::Notice {
-        notice_id: format!("n{id}"),
-        text: text.into(),
-        priority: NoticePriority::Urgent,
-        request_id: Some("r1".into()),
-    }
+    notice_of(id, text, "r1")
+}
+
+/// Built from JSON, so the test does not depend on which optional fields `notice` has.
+fn notice_of(id: u32, text: &str, request_id: &str) -> Event {
+    let json = serde_json::json!({
+        "v": 0, "ts_ms": 0, "type": "notice", "notice_id": format!("n{id}"), "text": text,
+        "priority": "urgent", "request_id": request_id,
+    });
+    Envelope::from_json(&json.to_string()).unwrap().event
 }
 
 async fn turn(
@@ -192,7 +197,11 @@ async fn turn(
         .find(|w| !w.is_empty())
         .map(str::to_string);
     let mut later: Option<u64> = None;
-    let answer = if lower.contains("erinner") {
+    let mut background: Option<u64> = None;
+    let answer = if lower.contains("hintergrund") {
+        background = number.as_deref().and_then(|v| v.parse().ok());
+        "Ich kümmere mich darum.".to_string()
+    } else if lower.contains("erinner") {
         later = number.as_deref().and_then(|v| v.parse().ok());
         "Mach ich.".to_string()
     } else if lower.contains("lang") {
@@ -231,6 +240,18 @@ async fn turn(
         usage: Usage::default(),
         cancelled: false,
     });
+    if let Some(ms) = background {
+        // a background run of its own request reports when it is done
+        let notices = notices.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            let _ = notices.send(notice_of(
+                n * 10 + 5,
+                &format!("Fertig mit Auftrag {n}."),
+                &format!("r{n}"),
+            ));
+        });
+    }
     if let Some(ms) = later {
         tokio::time::sleep(Duration::from_millis(ms)).await;
         // one that does not match first, then the reminder
@@ -582,4 +603,96 @@ async fn the_real_r2_passes_against_the_fake_core() {
     let recs = env.records();
     let verify = recs[0]["system"]["verify"]["output"].as_str().unwrap();
     assert!(verify.contains("no new entry matches '4711'"), "{verify}");
+}
+
+/// Step 7b: two background requests one after the other, a question in between, then a step
+/// that waits for both notices, counted from the first ask (`notice_since_ask`) and from two
+/// different requests (`notice_count`); notices that came during the asks in between count.
+#[tokio::test]
+async fn waits_for_several_notices_since_an_earlier_ask() {
+    let env = setup();
+    let dir = env.check(
+        "B9",
+        r#"
+id = "B9"
+title = "Zwei im Hintergrund"
+
+[[ask]]
+text = "Kümmer dich im Hintergrund um eins, 700 ms."
+expect_all = ['kümmere']
+
+[[ask]]
+text = "Kümmer dich im Hintergrund um zwei, 150 ms."
+
+[[ask]]
+text = "Was anderes."
+expect_all = ['keine ahnung']
+
+[[ask]]
+text = "Beide melden sich."
+no_turn = true
+wait_for_notice = 5
+notice_since_ask = 1
+notice_count = 2
+expect_notice = ['fertig']
+notice_before_s = 5
+verify_notice = 'echo "last: $ARCHENTIC_CHECK_NOTICE"'
+
+[[ask]]
+text = "Drei melden sich nicht."
+no_turn = true
+wait_for_notice = 1
+notice_since_ask = 1
+notice_count = 3
+expect_notice = ['fertig']
+"#,
+    );
+    let out = archyctl(&env, &["check", "B9", "--dir", dir.to_str().unwrap()], &[]).await;
+    let stdout = text(&out.stdout);
+    assert!(!out.status.success(), "{stdout}");
+    assert!(stdout.contains("4 passed, 1 failed"), "{stdout}");
+    assert!(
+        stdout.contains("PASS  B9#4  step  Beide melden sich."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("2 notices from ask 1: ") && stdout.contains(r#""Fertig mit Auftrag"#),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(r#"2 of 3 notices matching ["fertig"] within 1 s"#),
+        "{stdout}"
+    );
+    let recs = env.records();
+    let n = &recs[3]["system"]["notice"];
+    assert_eq!(n["since_ask"], 1, "{n}");
+    let all = n["matched_all"].as_array().unwrap();
+    assert_eq!(all.len(), 2, "{n}");
+    let ids: Vec<&str> = all
+        .iter()
+        .map(|i| {
+            n["seen"][i.as_u64().unwrap() as usize]["request_id"]
+                .as_str()
+                .unwrap()
+        })
+        .collect();
+    assert_ne!(ids[0], ids[1]);
+    // the second request (150 ms) reported before the first (700 ms), both after ask 1 was sent
+    let ats: Vec<i64> = all
+        .iter()
+        .map(|i| {
+            n["seen"][i.as_u64().unwrap() as usize]["at_ms"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    assert!(ats.iter().all(|&a| (0..5000).contains(&a)), "{ats:?}");
+    assert!(
+        recs[3]["system"]["verify_notice"]["output"]
+            .as_str()
+            .unwrap()
+            .starts_with("last: Fertig mit Auftrag"),
+        "{}",
+        recs[3]
+    );
 }

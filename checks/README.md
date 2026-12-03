@@ -150,6 +150,11 @@ notice_after_s = 110      # it came at least 110 s …
 notice_before_s = 150     # … and at most 150 s after the ask was sent
 notice_after_done = true  # it came after the turn's done (not into the turn)
 verify_notice = 'python3 lib/step7.py new-request … --state done,waiting'  # after the wait
+# step 7b, see below:
+notice_since_ask = 1      # the notice window starts when ask 1 was sent (notices of asks 1… count)
+notice_count = 2          # wait for 2 matching notices of different requests
+expect_notice_request = true  # only notices of a request (request_id set) count
+expect_notice_kind = "limit"  # the notice has this kind (a limit Archy ran into)
 ```
 
 Expectations are regular expressions (Rust `regex` syntax) matched **case-insensitively**
@@ -324,6 +329,73 @@ its tests: `python3 -m unittest discover -s checks/lib -p 'test_*.py'`.
 
 `R2` restarts the person's running core and thinker (a few seconds without answers). `E8` takes
 about 5 minutes, `E10` up to 15 (the background run), `D1` up to 5 (the dream).
+
+## Several background runs, limits, fresh session (step 7b)
+
+Step 7b lets several background runs work at once, records every limit that bites and reports
+it, makes the lanes' tools configurable (`lanes.toml`) and replaces compaction with a fresh
+session and a handover note (`docs/plans/step7b-contract.md`). The wait for notices therefore
+knows a little more:
+
+- `notice_since_ask = N`: the window starts when ask N of the same file (this one or an earlier
+  one) was sent. Notices that came during the asks in between count as well: archyctl keeps every
+  notice an ask of the file saw in its scratch directory (`$ARCHENTIC_CHECK_TMP/.archyctl-notices.jsonl`,
+  the send times in `.archyctl-asks.jsonl`). `wait_for_notice`, `notice_after_s` and
+  `notice_before_s` count from ask N. A step without a turn after the asks can so wait for what
+  the background runs of the first asks report.
+- `notice_count = K` (1 to 20, default 1): the wait ends once K matching notices **of different
+  requests** came (a notice without a request counts by its own id). Failure: `1 of 2 notices
+  of a request within 600 s (other notices: …)`. The record has `matched_all` (their indexes in
+  `seen`) and `since_ask`; the output line reads `2 notices from ask 1: 41.2 s "…", 95.0 s "…"`.
+- `expect_notice_request = true`: only notices with a `request_id` count (the report of a
+  background run, not a limit or a reminder).
+- `expect_notice_kind = "limit"`: the notice's `kind` (new optional field of `notice`, step 7b)
+  must be this, case-insensitive. archyctl reads it from the event's JSON, so it also runs
+  against a core whose protocol does not know the field yet (then no notice has a kind). Every
+  seen notice has `kind` in the record when it has one.
+
+`lib/step7b.py` looks at and protects what these checks touch (run it without arguments for its
+usage; its tests: `python3 -m unittest discover -s checks/lib -p 'test_*.py'`):
+
+- `config-save DIR` / `config-set core|lanes KEY VALUE [--section S]` / `config-get …
+  [--default V] [--at-least N]` / `config-restore DIR [core|lanes] [--restart]`: `core.toml`
+  (`$ARCHENTIC_CORE_CONFIG`, else `~/.config/archentic/core.toml`) and `lanes.toml`
+  (`$ARCHENTIC_CONFIG_DIR`, else `~/.config/archentic/`) byte for byte; a file that was missing is
+  removed again. The core reads `core.toml` only at start: a check that changes it restarts the
+  core with `restart = ["archentic-core"]`, and `config-restore --restart` restarts it once more
+  only when `core.toml` was still changed (after Ctrl-C), with `$ARCHYCTL_RESTART_COMMAND` or
+  `systemctl --user restart archentic-core`, then waits for `archyctl status --json` to report a
+  thinker. `lanes.toml` the core reads again by itself.
+- `runs-overlap DIR --match A --match B [--wait S]`: the runs of the two new background requests
+  worked at the same time — seen live (both requests' last run line in `## Verlauf` is
+  „Hintergrund-Lauf gestartet“ at one moment, `archyctl requests` is recorded then) or, afterwards,
+  from `action-log.jsonl` (the time spans of the two runs' tool calls overlap; a turn belongs to a
+  request when one of its calls names the request's id).
+- `runs-done DIR --match … [--state done,waiting] [--noticed]`: each request finished a run, is
+  in one of the states, and (`--noticed`) a notice of it was delivered (`notices.jsonl`).
+- `limits-has DIR LIMIT [--lane L] [--cli]`: `limits.jsonl` has a hit of LIMIT since the save;
+  with `--cli` `archyctl limits --json` names it too (as a list of hits, a summary per limit or a
+  map, whichever the core prints).
+- `wait-handover DIR [--match RE] [--wait S]`: a new handover note (`<brain>/handover/*.md`)
+  matching RE, at most about 1500 words (fails above 2000).
+- `session-switched DIR`: `thinker-sessions.json` has a new main session and the saved one as
+  `previous`.
+
+`lib/step7.py` knows three more parts for `save`/`restore`: `limits` (`limits.jsonl`),
+`handover` (the notes) and `sessions` (`thinker-sessions.json`, saved only to compare with: the
+thinker keeps it in memory, so it is not put back). With `brain_dir` set in `core.toml` it finds
+memory, lessons, requests, dreams and handover notes there.
+
+| Check | Asks | What is verified on the system | What restore puts back |
+|---|---|---|---|
+| `B1` | „Kümmer dich bitte im Hintergrund darum, herauszufinden, welche fünf Pakete …“ / „Und kümmer dich bitte auch darum, … welche drei Ordner …“ / „Wie spät ist es gerade?“ / (both report) | two background requests; their runs worked at the same time (live or from the action log) / the question is answered while they work / two notices of the two requests within 10 min from ask 1, both requests finished a run (done or waiting) and were noticed | memory, requests |
+| `L1` | „Kümmer dich bitte im Hintergrund darum, im Netz nachzusehen, wann der Tiergarten …“ (setup: `[background] web = false`) / (budget 0.01 $, core restarted) / „… wie viele Pakete …“ / „An welche Grenzen bist du gestoßen?“ / (settings back, core restarted) | `lane_tool_denied` (background) in `limits.jsonl` after the request's notice / – / a notice of kind `limit`, `background_budget_usd` in `limits.jsonl` and `archyctl limits --json`, the request `waiting` / the `limits` tool used | `core.toml`, `lanes.toml` (core restarted if needed), memory, requests, `limits.jsonl` |
+| `R3` | „Wir planen gerade eine Wanderung auf den Brocken am Samstag, merk dir das nur für dieses Gespräch.“ / (`archyctl session fresh`) / „Woran waren wir gerade?“ / „Schau bitte in unseren älteren Gesprächen nach, …“ | nothing about the Brocken in memory / a new handover note names the Brocken / the answer names it, new main session with the old one as `previous` / `conversation_search` for the Brocken | memory, requests; the handover note stays (the person's conversation really continues in the fresh session, the old id is kept as `previous`) |
+
+`L1` restarts the person's core twice; `B1` and `L1` take up to 10 minutes (background runs),
+`R3` a few (the handover turn). The contract's second part of `L1` (a dream with `web = false`)
+is played by a background run with `web = false`: the same lane setting, cheap and certain to try
+the network; the dream lane's own denials are covered by the core's unit tests.
 
 ## Limits of regular expressions
 

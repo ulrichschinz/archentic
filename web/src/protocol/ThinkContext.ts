@@ -33,4 +33,10 @@ memory?: string | null, memory_rev: number,
 /**
  * The active persona (step 7); same rule as `memory`, with `persona_rev`.
  */
-persona?: PersonaInfo | null, persona_rev: number, };
+persona?: PersonaInfo | null, persona_rev: number, 
+/**
+ * Only with `think.fresh_session` (step 7b): what the new main session needs to go on, in
+ * German: the newest handover note of the old session and the last exchanges word for
+ * word. The thinker puts it into the first turn of the new session.
+ */
+handover?: string | null, };

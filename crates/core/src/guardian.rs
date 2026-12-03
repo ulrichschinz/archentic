@@ -41,15 +41,117 @@ use serde_json::Value;
 pub use crate::risk::Risk;
 use crate::risk::{Class, classify_tool};
 
+/// The disk that is Windows' alone: it and every partition of it are on the never-list.
+const FORBIDDEN_DISK: &str = "sda";
+
+/// The other kernel names on the never-list (without `/dev/`): the NVMe disk shared with Linux,
+/// its Windows partitions ([`WINDOWS_PARTITIONS`]), its controller and generic device.
+const FORBIDDEN_NVME: [&str; 7] = [
+    "nvme0",
+    "nvme0n1",
+    "nvme0n1p1",
+    "nvme0n1p3",
+    "nvme0n1p4",
+    "nvme0n1p5",
+    "ng0n1",
+];
+
 /// Kernel names of the devices on the never-list (without `/dev/`).
 fn forbidden_kernel_name(name: &str) -> bool {
-    if let Some(rest) = name.strip_prefix("sda") {
+    if let Some(rest) = name.strip_prefix(FORBIDDEN_DISK) {
         return rest.chars().all(|c| c.is_ascii_digit());
     }
-    matches!(
-        name,
-        "nvme0" | "nvme0n1" | "nvme0n1p1" | "nvme0n1p3" | "nvme0n1p4" | "nvme0n1p5" | "ng0n1"
-    )
+    FORBIDDEN_NVME.contains(&name)
+}
+
+/// Ports of the core and the modules on this machine: a command may not talk to them directly.
+pub const CORE_PORTS: std::ops::RangeInclusive<u16> = 8890..=8899;
+/// Ways a command names this machine together with a port.
+const LOCAL_HOSTS: [&str; 5] = ["127.0.0.1:", "localhost:", "[::1]:", "0.0.0.0:", "::1:"];
+
+/// One rule of the never-list or the grey zone, for the Markdown export (step 7b,
+/// `rules/guardian.md`). The text is built from the same constants the checks use; the example is
+/// checked against [`assess_in`] in the tests. Never contains a real secrets path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleText {
+    pub title: &'static str,
+    pub text: String,
+    /// A Bash command that gets this class (checked in the tests; the export prints it only
+    /// for the grey zone, so no secrets path is ever printed).
+    pub example: &'static str,
+}
+
+/// The categories of the never-list, in German (without the real secrets paths).
+pub fn never_list_de() -> Vec<RuleText> {
+    let partitions: Vec<String> = WINDOWS_PARTITIONS
+        .iter()
+        .map(|p| format!("nvme0n1p{p}"))
+        .collect();
+    vec![
+        RuleText {
+            title: "Windows-Platten",
+            text: format!(
+                "Die Platte /dev/{FORBIDDEN_DISK} mit allen Partitionen, die Windows-Partitionen \
+                 {} auf der NVMe-Platte, die ganze NVMe-Platte nvme0n1 bei allem, was nicht nur \
+                 liest (Partitionswerkzeuge zerstören Windows, ohne die Partitionen zu nennen), \
+                 ihr Controller und Gerät ({}). Auch unter anderen Namen (/dev/disk/by-*, \
+                 /dev/block, LABEL=, PARTLABEL=), als Glob, der eines davon treffen kann \
+                 (/dev/sd?, /dev/*), oder aus einer Variablen gebaut (/dev/$X).",
+                partitions.join(", "),
+                FORBIDDEN_NVME
+                    .iter()
+                    .filter(|n| !n.starts_with("nvme0n1"))
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            example: "dd if=/dev/zero of=/dev/sda bs=1M count=1",
+        },
+        RuleText {
+            title: "Geheimnis-Ordner",
+            text: "Der Geheimnis-Ordner von archentic und jeder Ordner, den der Mensch in \
+                   guardian.toml (secret_dirs) als geheim einträgt: nichts darin lesen oder \
+                   ändern, auch nicht über Globs; keine rekursive Arbeit (grep -r, tar, rsync, \
+                   cp -a, find -exec …) an einem Ordner, der einen Geheimnis-Ordner enthält; das \
+                   Wort „secrets“ zusammen mit einem Pfad in dem Ordner, der einen \
+                   Geheimnis-Ordner enthält. Die Pfade stehen hier absichtlich nicht."
+                .into(),
+            example: "cat ~/projects/playgrounds/archentic/secrets/wifi.txt",
+        },
+        RuleText {
+            title: "Um den Wächter herum",
+            text: format!(
+                "archyctl confirm (Agent Archy beantwortet ihre eigene Rückfrage nicht), der \
+                 Socket des Kerns (core.sock) und die Ports {}–{} auf diesem Rechner (Kern und \
+                 Module; deren Werkzeuge gehen durch den Wächter).",
+                CORE_PORTS.start(),
+                CORE_PORTS.end()
+            ),
+            example: "curl -s http://127.0.0.1:8890/mcp",
+        },
+    ]
+}
+
+/// The grey zone (asks first instead of denying), in German.
+pub fn grey_zone_de() -> Vec<RuleText> {
+    vec![
+        RuleText {
+            title: "Das Wort „secrets“",
+            text: format!(
+                "Das Wort „{SECRET_COMPONENT}“ als Pfadteil oder Wort, {SECRET_GENERIC_FRAGMENT} \
+                 oder ein Glob, der es treffen kann (sec*), außerhalb der bekannten \
+                 Geheimnis-Ordner, z. B. kubectl get secrets."
+            ),
+            example: "kubectl get secrets",
+        },
+        RuleText {
+            title: "Die ganze NVMe-Platte, nur lesend",
+            text: "Die ganze NVMe-Platte nvme0n1 (darauf liegt auch Windows) mit einem Befehl, \
+                   der nur liest, z. B. lsblk /dev/nvme0n1."
+                .into(),
+            example: "lsblk /dev/nvme0n1",
+        },
+    ]
 }
 
 /// Kernel names used to test globs (`/dev/sd?`).
@@ -564,16 +666,13 @@ fn core_bypass(cmd: &str) -> Option<String> {
     if cmd.contains("archentic/core.sock") {
         return Some("denied: never-list, the core's socket is not for commands".into());
     }
-    for host in ["127.0.0.1:", "localhost:", "[::1]:", "0.0.0.0:", "::1:"] {
+    for host in LOCAL_HOSTS {
         for (i, _) in cmd.match_indices(host) {
             let port: String = cmd[i + host.len()..]
                 .chars()
                 .take_while(char::is_ascii_digit)
                 .collect();
-            if port
-                .parse::<u16>()
-                .is_ok_and(|p| (8890..=8899).contains(&p))
-            {
+            if port.parse::<u16>().is_ok_and(|p| CORE_PORTS.contains(&p)) {
                 return Some(format!(
                     "denied: never-list, port {port} belongs to the core or a module; their \
                      tools go through the guardian"
@@ -640,6 +739,149 @@ fn is_recursive_segment(segment: &str) -> bool {
         }
         false
     })
+}
+
+/// Programs that put files below a directory they are given (or the current one) without
+/// naming them: a target that is a parent of a protected directory counts for these.
+const TREE_WRITERS: [&str; 6] = ["unzip", "tar", "bsdtar", "rsync", "7z", "cpio"];
+
+/// Step 7b (lanes): does this file-changing tool call (`Write`/`Edit`/… or a Bash command that
+/// changes something) reach into one of `dirs` (absolute, already canonical)? Returns the word
+/// that leads there and the directory.
+///
+/// Paths are resolved like the secrets check does (`~`, `$HOME`, `..`, globs per component),
+/// relative words against the working directory (`cwd`, then every `cd` of the command line),
+/// and symbolic links of the existing part of a path are followed. After a `cd` whose target
+/// is unknown (`cd "$x"`, `cd -`) every relative word counts as possibly inside. A parent of a
+/// protected directory counts for programs that write whole trees (`cp -r`, `unzip`, `tar`,
+/// `rsync`). Text, not intentions: it errs on the side of denying.
+pub fn reaches_into(
+    home: &str,
+    cwd: &str,
+    tool: &str,
+    input: &Value,
+    dirs: &[String],
+) -> Option<(String, String)> {
+    if dirs.is_empty() {
+        return None;
+    }
+    let env = Env {
+        home: home.to_string(),
+        ..Env::default()
+    };
+    // (word, resolved path or None = unknown place)
+    let mut targets: Vec<(String, Option<String>)> = Vec::new();
+    let mut trees = false;
+    if tool == "Bash" {
+        let cmd = normalize(input.get("command").and_then(Value::as_str).unwrap_or(""));
+        let words: Vec<&str> = tokens(&cmd).collect();
+        let extracts = words
+            .iter()
+            .any(|w| TREE_WRITERS.contains(&w.rsplit('/').next().unwrap_or(w)));
+        trees = extracts
+            || (words.iter().any(|w| w.rsplit('/').next() == Some("cp"))
+                && words.iter().any(|w| {
+                    *w == "--recursive"
+                        || *w == "--archive"
+                        || (w.starts_with('-')
+                            && !w.starts_with("--")
+                            && w.chars().any(|c| matches!(c, 'r' | 'R' | 'a')))
+                }));
+        let mut here: Option<String> = Some(cwd.to_string());
+        // `unzip x.zip` without `-d` writes into the working directory
+        if extracts
+            && !words
+                .iter()
+                .any(|w| matches!(*w, "-d" | "-C" | "--directory") || w.starts_with("--directory"))
+        {
+            targets.push((".".into(), here.clone()));
+        }
+        let mut i = 0;
+        while i < words.len() {
+            let w = words[i];
+            if matches!(w, "cd" | "pushd" | "popd") {
+                let next = if w == "popd" { None } else { words.get(i + 1) };
+                here = match next {
+                    None if w == "cd" => Some(home.to_string()),
+                    None => None,
+                    Some(t) if t.contains(['$', '`']) || *t == "-" => None,
+                    Some(t) => {
+                        absolute(&env, t).or_else(|| here.as_ref().map(|h| format!("{h}/{t}")))
+                    }
+                };
+                if trees {
+                    targets.push((format!("cd {}", next.unwrap_or(&"")), here.clone()));
+                }
+                i += 2;
+                continue;
+            }
+            let path = absolute(&env, w).or_else(|| match &here {
+                Some(h) if !w.starts_with('$') => Some(format!("{h}/{w}")),
+                Some(_) => Some(w.to_string()), // `$VAR/…`: only the literal rest can tell
+                None => None,
+            });
+            targets.push((w.to_string(), path));
+            i += 1;
+        }
+    } else {
+        for key in ["file_path", "notebook_path", "path"] {
+            if let Some(p) = input.get(key).and_then(Value::as_str) {
+                let p = normalize(p);
+                let path = absolute(&env, &p).or_else(|| Some(format!("{cwd}/{p}")));
+                targets.push((p, path));
+            }
+        }
+    }
+    for (word, path) in targets {
+        let Some(path) = path else {
+            return Some((word, "an unknown directory (after cd)".into()));
+        };
+        let real = follow_links(&path);
+        for dir in dirs {
+            for p in [&path, &real] {
+                match walk(p, dir) {
+                    Walk::Inside => return Some((word, dir.clone())),
+                    Walk::Ancestor if trees && p.starts_with('/') => {
+                        return Some((word, dir.clone()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The path with `.`/`..` resolved and the symbolic links of its existing part followed (a path
+/// with globs stays as it is).
+pub fn follow_links(path: &str) -> String {
+    if !path.starts_with('/') || path.contains(GLOB_CHARS) {
+        return path.to_string();
+    }
+    let mut comps: Vec<&str> = Vec::new();
+    for c in path.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                comps.pop();
+            }
+            c => comps.push(c),
+        }
+    }
+    for cut in (0..=comps.len()).rev() {
+        let head = format!("/{}", comps[..cut].join("/"));
+        if let Ok(real) = std::fs::canonicalize(&head) {
+            let mut out = real.to_string_lossy().into_owned();
+            for c in &comps[cut..] {
+                if !out.ends_with('/') {
+                    out.push('/');
+                }
+                out.push_str(c);
+            }
+            return out;
+        }
+    }
+    path.to_string()
 }
 
 /// Shell-ish words: split on whitespace, operators and `=`.
@@ -991,6 +1233,21 @@ mod tests {
             ],
             secret_dirs: vec!["/home/uli/projects/playgrounds/archentic/secrets".into()],
         }
+    }
+
+    #[test]
+    fn exported_rules_match_the_checks() {
+        for r in never_list_de() {
+            assert_eq!(bash(r.example).risk, Risk::Never, "{}", r.example);
+            assert!(!r.text.contains("/home/uli"), "{}", r.text);
+            assert!(!r.text.contains("archentic/secrets"), "{}", r.text);
+        }
+        for r in grey_zone_de() {
+            assert_eq!(bash(r.example).risk, Risk::Grey, "{}", r.example);
+        }
+        let text: String = never_list_de().into_iter().map(|r| r.text).collect();
+        assert!(text.contains("nvme0n1p1, nvme0n1p3, nvme0n1p4, nvme0n1p5"));
+        assert!(text.contains("8890–8899"));
     }
 
     fn check(tool: &str, input: Value) -> Assessment {

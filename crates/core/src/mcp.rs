@@ -29,7 +29,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     clock,
     dream::{DreamOp, ProposalIdArgs, ProposalsArgs, ReportArgs},
-    hub::{AgendaOp, HubHandle, HubMsg},
+    hub::{AgendaOp, HubHandle, HubMsg, SessionOp},
+    lanes,
     memory::{self, Memory},
     modules::Modules,
     notices::NoticeAddArgs,
@@ -42,6 +43,10 @@ use crate::{
     stage::{ShowArgs, StageOp, UpdateArgs},
     store::Store,
 };
+
+/// Told to the model when a background or dream run wants to change the lane rules.
+pub const LANES_ONLY_IN_CONVERSATION: &str = "Was Hintergrund- und Nachtläufe dürfen, ändert \
+     sich nur im Gespräch mit deinem Menschen, nicht aus einem solchen Lauf heraus.";
 
 /// Name of the MCP server as the thinker registers it (`mcp__archentic__…`).
 pub const SERVER_NAME: &str = "archentic";
@@ -95,7 +100,32 @@ pub struct SettingsArgs {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct LanesSetArgs {
+    /// `background` (requests Archy works on by herself) or `dream` (the nightly look back).
+    pub lane: String,
+    /// `web`, `write_files`, `mcp_read`, `agents` (true/false) or `commands`, `core_tools`
+    /// (lists of names; the whole new list).
+    pub key: String,
+    /// The new value: true/false, or a list of names.
+    pub value: serde_json::Value,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct NoArgs {}
+
+/// Arguments of `session_keep`.
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SessionKeepArgs {
+    /// For how many days the conversation stays in this session (1 to 7; 0 = no longer).
+    pub days: u32,
+}
+
+/// Arguments of `handover_write`.
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct HandoverWriteArgs {
+    /// The handover note: German Markdown, at most about 1500 words.
+    pub note: String,
+}
 
 #[derive(Clone)]
 pub struct CoreMcp {
@@ -252,6 +282,24 @@ impl CoreMcp {
         result
     }
 
+    /// The limits Archy ran into.
+    #[tool(
+        description = "Which of your limits you ran into (file limits.jsonl): per limit how often, when last, its value and what would have been needed. Limits are e.g. the money of a background run or of the day, how many background runs work at once, tools that are not allowed in the background or at night, the size of your memory in the context, how much fits on the stage, a confirmation nobody answered. Optional `since` (RFC 3339, YYYY-MM-DD, or e.g. 24h, 7d; default the last 24 hours). Use it for \"An welche Grenzen bist du gestoßen?\" and answer in plain German."
+    )]
+    async fn limits(
+        &self,
+        Parameters(args): Parameters<crate::limits::LimitsArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let result = crate::limits::tool_text(
+            self.store.dir(),
+            args.since.as_deref(),
+            clock::now_in(&self.timezone),
+        );
+        self.record_result("limits", input, &result);
+        result
+    }
+
     /// Snapshots of root and home, or where a file exists in them.
     #[tool(
         description = "List the snapshots of this computer (snapper configs root for / and home for /home), newest first, with number, time and description. Archy's own ones are taken automatically before the first change of every turn and are described `archentic <turn>: <tool>`. With `path`: in which snapshots that file or folder exists, with size and modification time there. Use this when the person wants something undone or a deleted or broken file back, then restore it with `restore_from_snapshot`."
@@ -300,6 +348,40 @@ impl CoreMcp {
             Err(e) => e.clone(),
         };
         self.record("settings", input, result.is_ok(), reason);
+        result
+    }
+
+    /// The lane rules: what background and dream runs may use.
+    #[tool(
+        description = "What Agent Archy may use when nobody is watching, from ~/.config/archentic/lanes.toml: per lane (`background` = requests she works on by herself, `dream` = the nightly look back) the switches `web` (WebSearch, WebFetch, curl/wget that only read), `write_files`, `mcp_read` (reading tools of other MCP servers), `agents` (sub-agents) and the lists `commands` (more shell commands) and `core_tools` (more of the core's own tools). Also says what is fixed and cannot be switched on. Use it when the person asks what the background or the night run may do."
+    )]
+    async fn lanes_get(&self, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
+        let path = lanes::path(&self.config_dir);
+        let result =
+            lanes::load(&path).map(|(config, warnings)| lanes::describe(&config, &path, &warnings));
+        let reason = match &result {
+            Ok(_) => "lane rules read".to_string(),
+            Err(e) => e.clone(),
+        };
+        self.record("lanes_get", serde_json::json!({}), result.is_ok(), reason);
+        result
+    }
+
+    /// Change one lane rule.
+    #[tool(
+        description = "Change one rule in ~/.config/archentic/lanes.toml when the person asks for it (\"Lass den Nachtlauf auch im Netz nachsehen\" → lane `dream`, key `web`, value true). `lane` = `background` or `dream`; `key` = `web`, `write_files`, `mcp_read`, `agents` (value true/false) or `commands`, `core_tools` (value = the whole new list of names). Only in a conversation with the person, never from a background or dream run. A snapshot is taken first; the core applies the change at once. Some things cannot be switched on (sudo, archyctl, anything that leaves the machine, dream_accept, dream_reject, the persona tools): say so honestly instead of trying another way."
+    )]
+    async fn lanes_set(
+        &self,
+        Parameters(args): Parameters<LanesSetArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let result = self.lanes_set_impl(&args, input.clone()).await;
+        let reason = match &result {
+            Ok(t) => t.clone(),
+            Err(e) => e.clone(),
+        };
+        self.record("lanes_set", input, result.is_ok(), reason);
         result
     }
 
@@ -596,6 +678,60 @@ impl CoreMcp {
         result
     }
 
+    /// Begin a fresh main session.
+    #[tool(
+        description = "The person wants to start fresh (\"Fang frisch an\", \"Lass uns neu beginnen\", \"Das Gespräch ist zu lang geworden\"): right after this turn the core asks you, not audible and not visible, for a handover note, and the person's next turn starts in a fresh session with that note and the last 30 exchanges word for word. Nothing is lost: older things can be looked up with conversation_search. The core does this by itself at night when the conversation has grown large; use the tool only when the person asks for it."
+    )]
+    async fn session_fresh(&self, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
+        let result = self.hub.session(SessionOp::Fresh).await;
+        self.record_result("session_fresh", serde_json::json!({}), &result);
+        result
+    }
+
+    /// Keep the conversation in this session for some days.
+    #[tool(
+        description = "The person does not want a fresh session yet (\"Noch nicht\", \"Behalte das Gespräch\", \"Fang noch nicht neu an\"): the core does not start fresh by itself for `days` days (1 to 7; 0 = no longer put off). A handover note that is already written is then not used."
+    )]
+    async fn session_keep(
+        &self,
+        Parameters(args): Parameters<SessionKeepArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let result = self.hub.session(SessionOp::Keep(args.days)).await;
+        self.record_result("session_keep", input, &result);
+        result
+    }
+
+    /// The handover note of the old session.
+    #[tool(
+        description = "Only when the core asks for it (the hidden handover turn before a fresh session): save your handover note. `note` in German Markdown, at most about 1500 words: what we are working on, open threads, what was agreed, tone and particularities of the last days, what you are unsure about. Invent nothing. It is written to handover/<date>-<time>.md in the data directory, where the person can read and correct it; calling it again in the same turn replaces the note."
+    )]
+    async fn handover_write(
+        &self,
+        Parameters(args): Parameters<HandoverWriteArgs>,
+    ) -> Result<String, String> {
+        // the note itself is in its file; the log gets its length
+        let input = serde_json::json!({"note_chars": args.note.chars().count()});
+        let result = self.hub.session(SessionOp::HandoverWrite(args.note)).await;
+        self.record_result("handover_write", input, &result);
+        result
+    }
+
+    /// Look something up in the whole conversation.
+    #[tool(
+        description = "Search everything the person and you ever said (conversation.jsonl), also from before a fresh session: `query` = words that must all occur in one exchange (case does not matter), optional `from` / `to` (YYYY-MM-DD, YYYY-MM-DD HH:MM or RFC 3339), `limit` (default 20). Returns the hits, newest first, each with its date and the exchange before and after it. When you do not remember something from an older conversation (\"Was hatten wir zu … besprochen?\", \"Wie hieß noch mal …?\"), look it up here instead of guessing, and say honestly when nothing is found."
+    )]
+    async fn conversation_search(
+        &self,
+        Parameters(args): Parameters<crate::session::SearchArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let tz = clock::parse_tz(&self.timezone).unwrap_or(chrono_tz::Europe::Berlin);
+        let result = crate::session::search(&self.store.conversation_path(), &args, tz);
+        self.record_result("conversation_search", input, &result);
+        result
+    }
+
     /// What is on the stage.
     #[tool(
         description = "What is on the stage now: the cards (with ids, items, page, chosen, version) and a short German summary (the same as in the context line)."
@@ -744,6 +880,51 @@ impl CoreMcp {
         Ok(text)
     }
 
+    async fn lanes_set_impl(
+        &self,
+        args: &LanesSetArgs,
+        input: serde_json::Value,
+    ) -> Result<String, String> {
+        // the lane rules change only in a conversation (the guardian denies it for lane runs
+        // as well: a fixed rule of `hub::lane_policy`)
+        if matches!(
+            crate::hub::mcp_lane(),
+            Some(protocol::Lane::Background | protocol::Lane::Dream)
+        ) {
+            return Err(LANES_ONLY_IN_CONVERSATION.into());
+        }
+        let lane = args.lane.trim().to_ascii_lowercase();
+        let key = args.key.trim().to_ascii_lowercase();
+        let value = lanes::validate(&lane, &key, &args.value)?;
+        let auth = self
+            .hub
+            .authorize(
+                format!("mcp__{SERVER_NAME}__lanes_set"),
+                input,
+                Some("change".into()),
+            )
+            .await;
+        if !auth.allow {
+            return Err(auth
+                .message
+                .unwrap_or_else(|| "Der Wächter hat das abgelehnt.".into()));
+        }
+        let path = lanes::path(&self.config_dir);
+        let old = lanes::set(&path, &lane, &key, &value)?;
+        let mut text = format!(
+            "[{lane}] {key} is now {value} (was {old}) in {}. The core applies it to the next tool call of that lane.",
+            path.display()
+        );
+        if !auth.snapshots.is_empty() {
+            let _ = write!(
+                text,
+                " Snapshot taken before: {}.",
+                auth.snapshots.join(", ")
+            );
+        }
+        Ok(text)
+    }
+
     async fn settings_impl(
         &self,
         args: &SettingsArgs,
@@ -803,6 +984,19 @@ fn describe(s: &SnapshotInfo) -> String {
     d
 }
 
+/// `request_id=<id>` or `turn_id=<id>` in the query of the MCP URL: which run of its lane the
+/// session works on (step 7b, several background runs at once). The request id wins.
+pub fn run_from_query(query: Option<&str>) -> Option<String> {
+    let value = |key: &str| {
+        query?
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, v)| *k == key && !v.is_empty())
+            .map(|(_, v)| v.to_string())
+    };
+    value("request_id").or_else(|| value("turn_id"))
+}
+
 /// `lane=main|background|dream` in the query of the MCP URL.
 pub fn lane_from_query(query: Option<&str>) -> Option<protocol::Lane> {
     query?.split('&').find_map(|kv| match kv.split_once('=')? {
@@ -821,10 +1015,12 @@ impl ServerHandler for CoreMcp {
     ) -> Result<CallToolResponse, ErrorData> {
         // the thinker's session says its lane in the MCP URL (`?lane=background`): every hub
         // message of this call carries it (see `hub::mcp_lane`)
-        let lane = context
+        let query = context
             .extensions
             .get::<axum::http::request::Parts>()
-            .and_then(|p| lane_from_query(p.uri.query()));
+            .and_then(|p| p.uri.query().map(str::to_string));
+        let lane = lane_from_query(query.as_deref());
+        let run = run_from_query(query.as_deref());
         let call = async move {
             // the core's own tools first, then the modules'
             if !self.tool_router.has_route(&request.name)
@@ -836,6 +1032,12 @@ impl ServerHandler for CoreMcp {
             }
             let tcc = ToolCallContext::new(self, request, context);
             self.tool_router.call(tcc).await
+        };
+        let call = async move {
+            match run {
+                Some(run) => crate::hub::MCP_RUN.scope(run, call).await,
+                None => call.await,
+            }
         };
         match lane {
             Some(lane) => crate::hub::MCP_LANE.scope(lane, call).await,
@@ -905,7 +1107,10 @@ impl ServerHandler for CoreMcp {
              colleagues the person can work with. Tools named `<module>_<tool>` come from \
              and `stage_state` for the cards in the middle of the screen, `dream_proposals`, \
              `dream_accept` and `dream_reject` for the proposals of the nightly look back \
-             (`dream_report` only in that look back). Tools named `<module>_<tool>` come from \
+             (`dream_report` only in that look back), `conversation_search` to look up what was \
+             said earlier, `session_fresh` and `session_keep` when the person wants to start a \
+             fresh session or keep the conversation (`handover_write` only when the core asks \
+             for the handover note). Tools named `<module>_<tool>` come from \
              capability modules (e.g. `desktop_…`); the list changes when modules come or go.",
         )
     }
@@ -1022,6 +1227,23 @@ mod tests {
         assert_eq!(super::lane_from_query(Some("lane=main")), Some(Lane::Main));
         assert_eq!(super::lane_from_query(Some("lane=x")), None);
         assert_eq!(super::lane_from_query(None), None);
+        assert_eq!(
+            super::run_from_query(Some("lane=background&request_id=r7")).as_deref(),
+            Some("r7")
+        );
+        assert_eq!(
+            super::run_from_query(Some("turn_id=abc&lane=background")).as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            super::run_from_query(Some("turn_id=abc&request_id=r2")).as_deref(),
+            Some("r2")
+        );
+        assert_eq!(
+            super::run_from_query(Some("lane=background&request_id=")),
+            None
+        );
+        assert_eq!(super::run_from_query(None), None);
     }
 
     use super::*;
@@ -1042,5 +1264,79 @@ mod tests {
     #[test]
     fn bad_timezone() {
         assert!(now_text("Europe/Berlin", Some("Mars/Olympus")).is_err());
+    }
+
+    #[tokio::test]
+    async fn lanes_set_only_from_the_main_lane_and_with_the_guardian() {
+        use protocol::Lane;
+        let data = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let (handle, mut rx) = crate::hub::channel();
+        // a hub that allows the change and says which snapshots it took
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        tokio::spawn(async move {
+            while let Some(m) = rx.recv().await {
+                if let HubMsg::Authorize {
+                    tool, reply, lane, ..
+                } = m
+                {
+                    seen2.lock().unwrap().push((tool, lane));
+                    let _ = reply.send(crate::hub::Authorization {
+                        allow: true,
+                        message: None,
+                        snapshots: vec!["root#1".into(), "home#1".into()],
+                    });
+                }
+            }
+        });
+        let mcp = CoreMcp::with_paths(
+            handle,
+            Store::open(data.path()).unwrap(),
+            "Europe/Berlin",
+            Layout::machine(),
+            config.path().to_path_buf(),
+        );
+        let file = lanes::path(config.path());
+        let args = LanesSetArgs {
+            lane: "dream".into(),
+            key: "web".into(),
+            value: serde_json::json!(true),
+        };
+        for lane in [Lane::Background, Lane::Dream] {
+            let r = crate::hub::MCP_LANE
+                .scope(lane, mcp.lanes_set_impl(&args, serde_json::json!({})))
+                .await;
+            assert_eq!(r.unwrap_err(), LANES_ONLY_IN_CONVERSATION);
+        }
+        assert!(!file.exists() && seen.lock().unwrap().is_empty());
+        // what can never be allowed is refused before the guardian is asked
+        let sudo = LanesSetArgs {
+            lane: "background".into(),
+            key: "commands".into(),
+            value: serde_json::json!(["sudo"]),
+        };
+        assert!(
+            mcp.lanes_set_impl(&sudo, serde_json::json!({}))
+                .await
+                .is_err()
+        );
+        assert!(!file.exists());
+        // from the main lane: through the guardian (a change, so with a snapshot), then written
+        let r = crate::hub::MCP_LANE
+            .scope(Lane::Main, mcp.lanes_set_impl(&args, serde_json::json!({})))
+            .await
+            .unwrap();
+        assert!(
+            r.contains("is now true (was false)") && r.contains("root#1"),
+            "{r}"
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [("mcp__archentic__lanes_set".to_string(), Some(Lane::Main))]
+        );
+        assert!(lanes::load(&file).unwrap().0.dream.web);
+        let got = mcp.lanes_get(Parameters(NoArgs {})).await.unwrap();
+        assert!(got.contains("[dream]\nweb = true\n"), "{got}");
     }
 }

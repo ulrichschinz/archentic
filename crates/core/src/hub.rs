@@ -35,8 +35,10 @@ use crate::{
 };
 
 pub mod agenda;
+pub mod session;
 
-pub use agenda::{AgendaConfig, AgendaOp};
+pub use agenda::{AgendaConfig, AgendaOp, LaneDenial, lane_policy};
+pub use session::SessionOp;
 
 pub type ClientId = u64;
 
@@ -99,6 +101,18 @@ pub fn mcp_lane() -> Option<Lane> {
     MCP_LANE.try_with(|l| *l).ok()
 }
 
+tokio::task_local! {
+    /// Which run of its lane the session works on whose call the core's MCP endpoint handles
+    /// right now (step 7b: several background runs at once): the request id or the turn id, from
+    /// `&request_id=` / `&turn_id=` in the session's MCP URL.
+    pub static MCP_RUN: String;
+}
+
+/// The run (request id or turn id) of the MCP call this task works on, if the thinker said it.
+pub fn mcp_run() -> Option<String> {
+    MCP_RUN.try_with(|r| r.clone()).ok()
+}
+
 /// Messages into the hub.
 #[derive(Debug)]
 pub enum HubMsg {
@@ -125,6 +139,8 @@ pub enum HubMsg {
         entry: ActionEntry,
         /// The lane of the session whose MCP call wrote it (see [`mcp_lane`]); `None` = unknown.
         lane: Option<Lane>,
+        /// Which run of that lane (see [`mcp_run`]); `None` = unknown.
+        run: Option<String>,
     },
     /// The thinker did not confirm an `interrupt` in time.
     CancelTimeout {
@@ -159,6 +175,8 @@ pub enum HubMsg {
         reply: tokio::sync::oneshot::Sender<Authorization>,
         /// The lane of the session that called the tool (see [`mcp_lane`]); `None` = unknown.
         lane: Option<Lane>,
+        /// Which run of that lane (see [`mcp_run`]); `None` = unknown.
+        run: Option<String>,
     },
     /// Step 5: the connected capability modules (from `modules.rs`). Their names show up in
     /// `status.clients` as `module:<name>`; with `tools_changed` the thinker gets
@@ -191,6 +209,18 @@ pub enum HubMsg {
     /// `dream_accept`, `dream_reject`), applied with the lane of the running turn.
     Dream {
         op: DreamOp,
+        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+        lane: Option<Lane>,
+    },
+    /// Step 7b: a limit bit somewhere outside the hub: into `limits.jsonl`, and a `notice` to
+    /// the surfaces (at most one per limit and hour). See [`crate::limits`].
+    Limit {
+        hit: crate::limits::LimitHit,
+    },
+    /// Step 7b: a session tool of the core's MCP endpoint (`session_fresh`, `session_keep`,
+    /// `handover_write`).
+    Session {
+        op: SessionOp,
         reply: tokio::sync::oneshot::Sender<Result<String, String>>,
         lane: Option<Lane>,
     },
@@ -245,7 +275,15 @@ impl HubHandle {
         let _ = self.tx.send(HubMsg::Action {
             entry,
             lane: mcp_lane(),
+            run: mcp_run(),
         });
+    }
+
+    /// A limit bit (step 7b): the hub writes it to `limits.jsonl` and tells the surfaces, at
+    /// most once per limit and hour. For every part of the core outside the hub; inside it:
+    /// `Hub::record_limit`. Names: [`crate::limits::NAMES`].
+    pub fn record_limit(&self, hit: crate::limits::LimitHit) {
+        self.send(HubMsg::Limit { hit });
     }
 
     pub fn send(&self, msg: HubMsg) {
@@ -284,6 +322,18 @@ impl HubHandle {
             .unwrap_or_else(|_| Err("Der Kern antwortet nicht.".into()))
     }
 
+    /// Apply a session tool (step 7b) and wait for the text for the model.
+    pub async fn session(&self, op: SessionOp) -> Result<String, String> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.send(HubMsg::Session {
+            op,
+            reply,
+            lane: mcp_lane(),
+        });
+        rx.await
+            .unwrap_or_else(|_| Err("Der Kern antwortet nicht.".into()))
+    }
+
     /// Ask the guardian whether a tool call may run (snapshot and confirmation included); waits
     /// until it is decided. The hub writes the decision to the action log (`kind: "mcp"`).
     pub async fn authorize(
@@ -299,6 +349,7 @@ impl HubHandle {
             declared_risk,
             reply,
             lane: mcp_lane(),
+            run: mcp_run(),
         });
         rx.await.unwrap_or(Authorization {
             allow: false,
@@ -344,6 +395,13 @@ struct Turn {
     speech: Option<Speech>,
     /// Snapshot pair of this turn (taken before its first change).
     snapshot: SnapState,
+    /// The handover turn of step 7b (see [`session`]): a turn of the main session the person
+    /// neither hears nor sees; nothing of it goes to the surfaces or into the conversation.
+    hidden: bool,
+    /// Tool uses the thinker reported in this turn (for the size of the session).
+    tools: u32,
+    /// Sent to the thinker with `fresh_session` (step 7b).
+    fresh: bool,
 }
 
 /// Snapshot pair of a turn.
@@ -521,6 +579,10 @@ pub struct Hub {
     personas: Option<Arc<Personas>>,
     /// The nightly look back (step 7).
     dream: Dream,
+    /// The size of the main session and its fresh start (step 7b), see [`session`].
+    session: session::SessionCtl,
+    /// The Markdown export of the shared brain (step 7b): after every dream run.
+    brain_export: Option<Arc<crate::brain_export::Exporter>>,
 }
 
 impl Hub {
@@ -562,9 +624,25 @@ impl Hub {
             memory: None,
             personas: None,
             dream: Dream::new(store.dir(), &timezone),
+            session: session::SessionCtl::new(store.dir()),
+            brain_export: None,
             store,
             timezone,
         })
+    }
+
+    /// The shared brain (step 7b): requests, dream reports, memory and lessons in
+    /// [`crate::brain::Brain::root`]; the Markdown export after every dream run.
+    pub fn with_brain(
+        mut self,
+        brain: &crate::brain::Brain,
+        exporter: Arc<crate::brain_export::Exporter>,
+    ) -> Self {
+        self.agenda.set_brain_root(brain.root());
+        self.dream.set_brain_root(brain.root());
+        self.session.brain_root = brain.root().to_path_buf();
+        self.brain_export = Some(exporter);
+        self
     }
 
     /// Memory and personas (step 7): into the context of every turn, the persona into `status`.
@@ -645,11 +723,24 @@ impl Hub {
                 }
                 self.on_event(id, envelope.event);
             }
-            HubMsg::Action { mut entry, lane } => {
+            HubMsg::Limit { hit } => {
+                self.record_limit(hit);
+                self.deliver_notices();
+            }
+            HubMsg::Action {
+                mut entry,
+                lane,
+                run,
+            } => {
                 if entry.turn_id.is_none() {
                     entry.turn_id = self
-                        .lane_turn_for_action(&entry.tool, lane)
-                        .or_else(|| self.running.as_ref().map(|t| t.id.clone()));
+                        .lane_turn_for_action(&entry.tool, lane, run.as_deref())
+                        .or_else(|| {
+                            // a lane run's entry never goes to the person's turn
+                            lane.is_none_or(|l| l == Lane::Main)
+                                .then(|| self.running.as_ref().map(|t| t.id.clone()))
+                                .flatten()
+                        });
                 }
                 self.log_action(entry);
             }
@@ -676,11 +767,17 @@ impl Hub {
                 declared_risk,
                 reply,
                 lane,
+                run,
             } => {
                 // a core tool granted to a background or dream run belongs to that run
-                let Err(reply) =
-                    self.authorize_for_lane(&tool, &input, declared_risk.as_deref(), reply, lane)
-                else {
+                let Err(reply) = self.authorize_for_lane(
+                    &tool,
+                    &input,
+                    declared_risk.as_deref(),
+                    reply,
+                    lane,
+                    run.as_deref(),
+                ) else {
                     return;
                 };
                 let running = self.running.as_ref();
@@ -734,6 +831,20 @@ impl Hub {
                     guardian_env: self.guardian_env.clone(),
                 };
                 let shows = matches!(op, StageOp::Show(_) | StageOp::Update(_));
+                if let Some((what, max, wanted)) = self.stage.over_limit(&op) {
+                    self.record_limit(
+                        crate::limits::LimitHit::new(
+                            crate::limits::STAGE_LIMITS,
+                            max,
+                            Lane::Main,
+                            format!(
+                                "Ich wollte {wanted} {what} zeigen, es passen aber höchstens {max}."
+                            ),
+                        )
+                        .wanted(wanted)
+                        .turn(ctx.turn_id.clone()),
+                    );
+                }
                 let out = self.stage.apply(op, &ctx);
                 if out.changed {
                     self.broadcast_stage();
@@ -760,7 +871,14 @@ impl Hub {
                 let _ = reply.send(result);
                 self.deliver_notices();
             }
-            HubMsg::AgendaTick => self.agenda_tick(),
+            HubMsg::Session { op, reply, lane } => {
+                let result = self.on_session_op(op, lane);
+                let _ = reply.send(result);
+            }
+            HubMsg::AgendaTick => {
+                self.agenda_tick();
+                self.session_tick();
+            }
             HubMsg::PersonaChanged => {
                 let status = self.status();
                 self.broadcast(status);
@@ -805,6 +923,18 @@ impl Hub {
                 );
             }
             Event::DreamStart { since, force } => self.on_dream_start(id, since, force),
+            Event::SessionCommand { .. } if is_thinker => {
+                self.send_to(
+                    id,
+                    Event::Error {
+                        turn_id: None,
+                        message: "only a surface sends session_command (the thinker uses the \
+                                  session tools)"
+                            .into(),
+                    },
+                );
+            }
+            Event::SessionCommand { action, days } => self.on_session_command(id, action, days),
             Event::Talk { action } => self.on_talk(action),
             // the thinker must not answer its own confirmations
             Event::ConfirmAnswer { .. } if is_thinker => {
@@ -910,6 +1040,9 @@ impl Hub {
                     turn.first_text_ms = Some(turn.elapsed_ms());
                 }
                 turn.answer.push_str(&text);
+                if turn.hidden {
+                    return; // the handover turn: nothing to the surfaces
+                }
                 let speaks = turn
                     .speech
                     .as_mut()
@@ -950,7 +1083,12 @@ impl Hub {
                     decision: "info".into(),
                     reason: "tool use reported by the thinker".into(),
                 });
-                if !cancelled {
+                let mut hidden = false;
+                if let Some(t) = self.running.as_mut().filter(|t| t.id == turn_id) {
+                    t.tools += 1;
+                    hidden = t.hidden;
+                }
+                if !cancelled && !hidden {
                     let speak = self
                         .running
                         .as_mut()
@@ -1168,6 +1306,7 @@ impl Hub {
             return;
         }
         self.mark_activity();
+        self.session_yield();
         let received_ts_ms = clock::now_ms();
         // spoken questions (also spoken checks, which carry voice info) are answered aloud
         let spoken = source == Source::Voice || voice.is_some();
@@ -1189,6 +1328,9 @@ impl Hub {
             cancel_requested: false,
             speech: speak.then(|| Speech::new(voice.as_ref().is_none_or(|v| v.play))),
             snapshot: SnapState::None,
+            hidden: false,
+            tools: 0,
+            fresh: false,
         };
         self.turns += 1;
         info!(turn_id = turn.id, ?source, superseded, "ask");
@@ -1262,10 +1404,11 @@ impl Hub {
         {
             return;
         }
-        let matches_running = self
-            .running
-            .as_ref()
-            .is_some_and(|t| turn_id.as_deref().is_none_or(|id| id == t.id));
+        // "whatever is running" means what the person knows of: not the hidden handover turn
+        let matches_running = self.running.as_ref().is_some_and(|t| match &turn_id {
+            Some(id) => *id == t.id,
+            None => !t.hidden,
+        });
         if matches_running {
             let turn = self.running.as_mut().expect("running");
             if turn.cancel_requested {
@@ -1417,7 +1560,23 @@ impl Hub {
             ..Default::default()
         };
         self.fill_think_context(&mut context, protocol::Lane::Main);
-        let text = self.main_think_text(&turn.text);
+        self.note_memory_limit(&context, Lane::Main, &turn.id);
+        let text = if turn.hidden {
+            // the handover turn: what Archy said by herself waits for the person's next turn
+            turn.text.clone()
+        } else {
+            // step 7b: the note is written, so this turn starts the fresh session
+            context.handover = self.session_fresh_handover();
+            turn.fresh = context.handover.is_some();
+            self.main_think_text(&turn.text)
+        };
+        if turn.fresh {
+            info!(
+                turn_id = turn.id,
+                handover_chars = context.handover.as_ref().map(|h| h.chars().count()),
+                "main turn goes out with fresh_session"
+            );
+        }
         self.send_to(
             thinker,
             Event::Think {
@@ -1428,6 +1587,7 @@ impl Hub {
                 request_id: None,
                 budget_usd: None,
                 resume_session: None,
+                fresh_session: turn.fresh,
             },
         );
         turn.to_thinker_ms = Some(turn.elapsed_ms());
@@ -1461,6 +1621,11 @@ impl Hub {
             }
         }
         self.settle_turn_auths(&turn.id);
+        if turn.hidden {
+            // step 7b: no `done`, no conversation record, no notices behind it
+            self.handover_done(&turn, &outcome);
+            return;
+        }
         let timings = Timings {
             to_thinker_ms: turn.to_thinker_ms,
             first_text_ms: turn.first_text_ms,
@@ -1529,6 +1694,7 @@ impl Hub {
             warn!("cannot write conversation: {e:#}");
         }
         self.told_after_turn(lows);
+        self.session_after_turn(&turn, &outcome);
         self.turn_ended_tact(
             !outcome.cancelled
                 && turn
@@ -1643,6 +1809,7 @@ impl Hub {
                 open
             },
             persona: self.personas.as_ref().map(|p| p.active().badge()),
+            lane_runs: self.lane_runs_info(),
         }
     }
 
@@ -1741,6 +1908,9 @@ impl Hub {
             cancel_requested: false,
             speech: (spoken || self.speak_text_turns).then(|| Speech::new(!chosen.silent)),
             snapshot: SnapState::None,
+            hidden: false,
+            tools: 0,
+            fresh: false,
         };
         self.turns += 1;
         info!(turn_id = turn.id, card_id, index, spoken, "stage choice");
@@ -1835,8 +2005,17 @@ impl Hub {
         let never = assessment.risk == Risk::Never;
         let ask = assessment.needs_confirmation();
         let reason = assessment.reason.clone();
+        let handover_deny = self.handover_policy(turn_id.as_deref(), &tool, &assessment);
         let id = self.add_auth(origin, kind, tool, input, turn_id, assessment);
-        if never {
+        if let Some(message) = handover_deny {
+            self.finish(
+                id,
+                false,
+                Vec::new(),
+                "denied: the handover turn only reads and writes its note".into(),
+                Some(message.into()),
+            );
+        } else if never {
             self.finish(id, false, Vec::new(), reason, None);
         } else if ask {
             self.start_confirm(id);
@@ -2177,6 +2356,26 @@ impl Hub {
             return true;
         }
         let class = auth.assessment.reason.clone();
+        if via == "timeout" {
+            let secs = self.confirm_timeout.as_secs();
+            let question = auth
+                .assessment
+                .question
+                .clone()
+                .unwrap_or_else(|| "Darf ich das ausführen?".into());
+            let turn_id = auth.turn_id.clone();
+            self.record_limit(
+                crate::limits::LimitHit::new(
+                    crate::limits::CONFIRM_TIMEOUT,
+                    secs,
+                    Lane::Main,
+                    format!(
+                        "Auf meine Rückfrage „{question}“ kam in {secs} Sekunden keine Antwort; das zählt als Nein."
+                    ),
+                )
+                .turn(turn_id),
+            );
+        }
         let (reason, message) = match via {
             "timeout" => (
                 format!(
@@ -3089,6 +3288,7 @@ mod tests {
                 reason: String::new(),
             },
             lane: None,
+            run: None,
         });
         let sev = drain(&mut s);
         assert!(
@@ -4027,6 +4227,7 @@ mod tests {
                 declared_risk: risk.map(String::from),
                 reply,
                 lane: None,
+                run: None,
             });
             rx
         };

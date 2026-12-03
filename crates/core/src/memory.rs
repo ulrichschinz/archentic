@@ -1,6 +1,6 @@
 //! Agent Archy's memory about her person (step 7, `docs/plans/step7-contract.md`, "Gedächtnis").
 //!
-//! Readable files in the data directory:
+//! Readable files in the brain (`brain_dir`, else the data directory; [`crate::brain`]):
 //! - `memory/<topic>.md`, one fact per line:
 //!   `- Trinkt Kaffee schwarz <!-- id=m17 since=2026-12-02 source=conversation -->`, an outdated
 //!   one carries `outdated=2026-12-10` too. Topics are free; the standard ones are `person`,
@@ -26,6 +26,13 @@ pub const MEMORY_DIR: &str = "memory";
 pub const LESSONS_FILE: &str = "lessons.md";
 /// Longest memory text in the context of a turn.
 pub const MAX_CONTEXT_CHARS: usize = 8000;
+/// How many entries [`Memory::context`] left out because the memory did not fit (it says so in
+/// its text); `None` when everything is there.
+pub fn context_left_out(context: &str) -> Option<usize> {
+    let (_, rest) = context.split_once("\n(gekürzt: ")?;
+    rest.split_whitespace().next()?.parse().ok()
+}
+
 /// At most this much of [`MAX_CONTEXT_CHARS`] goes to the lessons.
 pub const MAX_LESSON_CHARS: usize = 2500;
 pub const DEFAULT_TOPIC: &str = "person";
@@ -173,28 +180,30 @@ impl Doc {
     }
 }
 
+/// Words that keep a fact out of the memory (also in the Markdown export, `rules/memory.md`).
+pub const SECRET_WORDS: [&str; 16] = [
+    "password",
+    "passwort",
+    "passwd",
+    "kennwort",
+    "passphrase",
+    "zugangsdaten",
+    "credential",
+    "token",
+    "secret",
+    "api key",
+    "api-key",
+    "apikey",
+    "api_key",
+    "private key",
+    "privater schlüssel",
+    "-----begin",
+];
+
 /// Why a fact must not go into the memory (it looks like a password, key or token), if it does.
 pub fn looks_secret(fact: &str) -> Option<&'static str> {
     let lower = fact.to_lowercase();
-    const WORDS: [&str; 16] = [
-        "password",
-        "passwort",
-        "passwd",
-        "kennwort",
-        "passphrase",
-        "zugangsdaten",
-        "credential",
-        "token",
-        "secret",
-        "api key",
-        "api-key",
-        "apikey",
-        "api_key",
-        "private key",
-        "privater schlüssel",
-        "-----begin",
-    ];
-    if let Some(w) = WORDS.iter().find(|w| lower.contains(*w)) {
+    if let Some(w) = SECRET_WORDS.iter().find(|w| lower.contains(*w)) {
         return Some(if w.starts_with("-----") {
             "it contains a key"
         } else {
@@ -303,9 +312,11 @@ pub struct UpdateArgs {
     pub outdated: Option<bool>,
 }
 
-/// The memory in the data directory. Shared by the hub and the MCP sessions.
+/// The memory in the brain (`brain_dir`, else the data directory, see [`crate::brain`]). Shared
+/// by the hub and the MCP sessions.
 #[derive(Debug)]
 pub struct Memory {
+    /// The brain root: `memory/` and `lessons.md` are in it.
     data_dir: PathBuf,
     timezone: String,
     rev: Revision,
@@ -341,6 +352,9 @@ impl Memory {
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
                     .filter_map(|e| {
+                        if crate::brain::skip_conflict(&e.path()) {
+                            return None;
+                        }
                         let name = e.file_name().into_string().ok()?;
                         let topic = name.strip_suffix(".md")?;
                         (e.file_type().ok()?.is_file() && valid_topic(topic).is_ok())
@@ -860,6 +874,23 @@ mod tests {
             topic: Some(topic.into()),
             source: None,
         })
+    }
+
+    #[test]
+    fn syncthing_conflict_copies_are_not_read() {
+        let (dir, m) = mem();
+        add(&m, "Trinkt Kaffee schwarz", "preferences").unwrap();
+        std::fs::write(
+            dir.path()
+                .join("memory/preferences.sync-conflict-20261203-101500-ABCDEF7.md"),
+            "- Trinkt Tee <!-- id=m99 -->\n",
+        )
+        .unwrap();
+        let (text, _) = m.context();
+        let text = text.unwrap();
+        assert!(text.contains("Kaffee"));
+        assert!(!text.contains("Tee"), "{text}");
+        assert_eq!(m.topics(), vec!["preferences".to_string()]);
     }
 
     #[test]

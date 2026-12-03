@@ -8,6 +8,7 @@ use protocol::{AudioPhase, Envelope, Lane, NoticePriority, VoiceInfo};
 use super::*;
 use crate::{
     clock::FakeClock,
+    lanes::LaneRules,
     requests::{RequestCloseArgs, RequestOpenArgs, RequestUpdateArgs},
     snapshot::{BoxFuture, SnapshotOutcome, Snapshotter},
 };
@@ -182,6 +183,7 @@ fn thinks(events: &[Event]) -> Vec<ThinkFields> {
                 request_id,
                 budget_usd,
                 resume_session,
+                ..
             } => Some((
                 turn_id.clone(),
                 *lane,
@@ -819,9 +821,147 @@ async fn background_run_is_its_own_lane_and_ends_with_a_notice() {
     assert_eq!(th[0].6.as_deref(), Some("sess-1"));
 }
 
+/// `notice` events: text, priority, kind.
+fn notice_kinds(events: &[Event]) -> Vec<(String, NoticePriority, Option<String>)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Notice {
+                text,
+                priority,
+                kind,
+                ..
+            } => Some((text.clone(), *priority, kind.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn one_background_run_at_a_time() {
+async fn three_background_runs_at_once_a_fourth_waits_and_its_wait_is_recorded() {
     let mut f = fixture(berlin(12, 0, 0));
+    assert_eq!(f.hub.agenda.config.background_parallel, 3);
+    let mut s = connect(&mut f, 1, Role::Surface, "shell");
+    let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
+    for title in ["Eins", "Zwei", "Drei", "Vier"] {
+        op(&mut f, background(title)).unwrap();
+    }
+    let th = thinks(&drain(&mut t));
+    assert_eq!(
+        th.iter().map(|x| x.5.as_deref()).collect::<Vec<_>>(),
+        [Some("r1"), Some("r2"), Some("r3")]
+    );
+    assert!(th.iter().all(|x| x.1 == Lane::Background));
+    let r4 = f.hub.agenda.requests.get("r4").unwrap();
+    assert!(r4.history.last().unwrap().contains(requests::RUN_PLANNED));
+    // status: three work since 12:00, one waits
+    let runs = f.hub.lane_runs_info();
+    assert_eq!(
+        runs.iter()
+            .map(|r| (r.request_id.as_deref(), r.running))
+            .collect::<Vec<_>>(),
+        [
+            (Some("r1"), true),
+            (Some("r2"), true),
+            (Some("r3"), true),
+            (Some("r4"), false)
+        ]
+    );
+    assert_eq!(runs[0].since, "2026-12-02T12:00:00+01:00");
+    assert_eq!(runs[0].cost_usd, Some(0.0));
+    assert!(crate::limits::read(&f.dir, None, None).is_empty());
+    drain(&mut s);
+
+    // 90 s later the second one is done: the fourth starts, its wait is written down
+    advance(&mut f, 90);
+    send(&mut f, 3, done(&th[1].0, Some(0.01), None));
+    let th4 = thinks(&drain(&mut t));
+    assert_eq!(th4.len(), 1);
+    assert_eq!(th4[0].5.as_deref(), Some("r4"));
+    let hits = crate::limits::read(&f.dir, None, None);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let h = &hits[0];
+    assert_eq!(h.limit, "background_parallel");
+    assert_eq!(h.value, json!(3));
+    assert_eq!(h.wanted, Some(json!(90)));
+    assert_eq!(h.lane, Lane::Background);
+    assert_eq!(h.request_id.as_deref(), Some("r4"));
+    assert_eq!(h.turn_id.as_deref(), Some(th4[0].0.as_str()));
+    assert!(
+        h.detail.contains("„Vier“ musste 90 Sekunden warten"),
+        "{}",
+        h.detail
+    );
+    assert!(h.noticed);
+    // shown at once, `low`, as a limit; nothing spoken
+    f.hub.handle(HubMsg::AgendaTick);
+    let ev = drain(&mut s);
+    let n = notice_kinds(&ev);
+    // the limit, and the result of „Zwei“ (calm enough: spoken)
+    assert_eq!(n.len(), 2, "{n:?}");
+    assert!(n[0].0.starts_with("Grenze erreicht: Die Arbeit an „Vier“"));
+    assert_eq!(n[0].1, NoticePriority::Low);
+    assert_eq!(n[0].2.as_deref(), Some("limit"));
+    assert_eq!(
+        n[1],
+        (
+            "Ich habe an „Zwei“ weitergearbeitet.".into(),
+            NoticePriority::Normal,
+            None
+        )
+    );
+    let spoken: Vec<String> = speaks_of(&ev).into_iter().map(|x| x.1).collect();
+    assert!(
+        spoken.iter().all(|t| !t.contains("Grenze")),
+        "a low limit is not spoken: {spoken:?}"
+    );
+
+    // the first and third end together: their results come one by one, each spoken
+    send(&mut f, 3, done(&th[0].0, Some(0.01), None));
+    send(&mut f, 3, done(&th[2].0, Some(0.01), None));
+    let mut told = Vec::new();
+    for _ in 0..3 {
+        advance(&mut f, 6);
+        let ev = drain(&mut s);
+        let n = notice_kinds(&ev);
+        assert!(n.len() <= 1, "one at a time: {n:?}");
+        told.extend(n.into_iter().map(|x| x.0));
+    }
+    assert_eq!(
+        told,
+        [
+            "Ich habe an „Eins“ weitergearbeitet.",
+            "Ich habe an „Drei“ weitergearbeitet."
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_request_has_one_run_at_a_time() {
+    let mut f = fixture(berlin(12, 0, 0));
+    let _s = connect(&mut f, 1, Role::Surface, "shell");
+    let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
+    op(&mut f, background("Eins")).unwrap();
+    let first = thinks(&drain(&mut t));
+    assert_eq!(first.len(), 1);
+    // a second run of the same request waits for the first although there is room
+    f.hub.plan_background_run("r1", Some("noch einmal"));
+    op(&mut f, background("Zwei")).unwrap();
+    let th = thinks(&drain(&mut t));
+    assert_eq!(th.len(), 1);
+    assert_eq!(th[0].5.as_deref(), Some("r2"));
+    send(&mut f, 3, done(&first[0].0, Some(0.01), None));
+    let th = thinks(&drain(&mut t));
+    assert_eq!(th.len(), 1);
+    assert_eq!(th[0].5.as_deref(), Some("r1"));
+    // that wait was not for a free place: no limit
+    assert!(crate::limits::read(&f.dir, None, None).is_empty());
+}
+
+#[tokio::test]
+async fn one_background_run_at_a_time_when_set_so() {
+    let mut f = fixture(berlin(12, 0, 0));
+    f.hub.agenda.config.background_parallel = 1;
     let _s = connect(&mut f, 1, Role::Surface, "shell");
     let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
     op(&mut f, background("Eins")).unwrap();
@@ -835,6 +975,77 @@ async fn one_background_run_at_a_time() {
     let th = thinks(&drain(&mut t));
     assert_eq!(th.len(), 1);
     assert_eq!(th[0].5.as_deref(), Some("r2"));
+}
+
+#[tokio::test]
+async fn limit_notices_once_per_limit_and_hour_low_ones_only_shown() {
+    let mut f = fixture(berlin(12, 0, 0));
+    let mut s = connect(&mut f, 1, Role::Surface, "shell");
+    let stage = |n: usize| {
+        crate::limits::LimitHit::new(
+            crate::limits::STAGE_LIMITS,
+            6,
+            Lane::Main,
+            format!("Ich wollte {n} Karten zeigen, es passen aber höchstens 6."),
+        )
+        .wanted(n)
+    };
+    assert!(f.hub.record_limit(stage(7)));
+    // a second hit of the same limit within the hour: only in the file
+    advance(&mut f, 600);
+    assert!(!f.hub.record_limit(stage(8)));
+    // another limit has its own hour; through the handle like any part of the core
+    f.hub.handle(HubMsg::Limit {
+        hit: crate::limits::LimitHit::new(
+            crate::limits::CONFIRM_TIMEOUT,
+            60,
+            Lane::Main,
+            "Auf meine Rückfrage kam keine Antwort.",
+        ),
+    });
+    f.hub.handle(HubMsg::AgendaTick);
+    let ev = drain(&mut s);
+    let n = notice_kinds(&ev);
+    assert_eq!(
+        n.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(),
+        [
+            "Grenze erreicht: Ich wollte 7 Karten zeigen, es passen aber höchstens 6.",
+            "Grenze erreicht: Auf meine Rückfrage kam keine Antwort."
+        ]
+    );
+    assert!(
+        n.iter()
+            .all(|x| x.1 == NoticePriority::Low && x.2.as_deref() == Some("limit"))
+    );
+    // low limit notices are shown, never spoken, also not later along with something else
+    assert!(speaks_of(&ev).is_empty());
+    advance(&mut f, 3000);
+    assert!(f.hub.record_limit(stage(9)), "an hour after the first");
+    advance(&mut f, 10);
+    let ev = drain(&mut s);
+    assert_eq!(notice_kinds(&ev).len(), 1);
+    assert!(speaks_of(&ev).is_empty());
+    assert!(f.hub.agenda.notices.pending().is_empty());
+    let hits = crate::limits::read(&f.dir, None, None);
+    assert_eq!(
+        hits.iter().map(|h| h.noticed).collect::<Vec<_>>(),
+        [true, false, true, true]
+    );
+    assert_eq!(hits[1].wanted, Some(json!(8)));
+    // a money limit is `normal`: spoken after a calm moment
+    f.hub.record_limit(crate::limits::LimitHit::new(
+        crate::limits::DREAM_BUDGET_USD,
+        1.0,
+        Lane::Dream,
+        "Der nächtliche Rückblick ist mit seinem Geld nicht fertig geworden.",
+    ));
+    advance(&mut f, 6);
+    let ev = drain(&mut s);
+    let n = notice_kinds(&ev);
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0].1, NoticePriority::Normal);
+    assert_eq!(n[0].2.as_deref(), Some("limit"));
+    assert_eq!(speaks_of(&ev).len(), 1);
 }
 
 #[tokio::test]
@@ -919,13 +1130,23 @@ async fn background_guardian_asks_through_the_request() {
     );
     send(&mut f, 3, done(&bg, Some(0.02), None));
     advance(&mut f, 6);
+    let ev = drain(&mut s);
     assert_eq!(
-        notices_of(&drain(&mut s)),
+        notices_of(&ev)
+            .into_iter()
+            .filter(|(_, p)| *p == NoticePriority::Normal)
+            .collect::<Vec<_>>(),
         [(
             "Soll ich Lena wirklich schreiben?".to_string(),
             NoticePriority::Normal
         )]
     );
+    // the lane's limits it ran into are written down (and were shown, not spoken)
+    let hits: Vec<String> = crate::limits::read(&f.dir, None, None)
+        .into_iter()
+        .map(|e| e.limit)
+        .collect();
+    assert_eq!(hits, ["lane_outside_denied", "lane_tool_denied"]);
 }
 
 #[tokio::test]
@@ -951,6 +1172,7 @@ async fn module_tools_of_a_background_run_are_decided_by_its_lane() {
         declared_risk: Some("outside".into()),
         reply,
         lane: None,
+        run: None,
     });
     let a = rx.try_recv().unwrap();
     assert!(!a.allow);
@@ -1126,13 +1348,74 @@ fn lane_policy_main_is_untouched() {
         question: Some("?".into()),
         deferred: false,
     };
-    assert!(lane_policy(Lane::Main, "WebFetch", &json!({}), &a, None).is_none());
-    assert!(
-        lane_policy(Lane::Background, "x", &json!({}), &a, Some("r3"))
-            .unwrap()
-            .1
-            .contains("id=\"r3\"")
+    let (rules, floor) = (LanesConfig::default(), Floor::default());
+    assert!(lane_policy(Lane::Main, "WebFetch", &json!({}), &a, None, &rules, &floor).is_none());
+    let d = lane_policy(
+        Lane::Background,
+        "x",
+        &json!({}),
+        &a,
+        Some("r3"),
+        &rules,
+        &floor,
+    )
+    .unwrap();
+    assert!(d.message.unwrap().contains("id=\"r3\""));
+    assert_eq!(d.limit, Some(lanes::LIMIT_OUTSIDE_DENIED));
+}
+
+/// Step 7b, what happens today with Claude Code's own sub-agents (`Agent`, formerly `Task`):
+/// the guardian counts the call itself as reading (its tool calls are guarded one by one), so
+/// the main and the background lane let it through; the dream lane allows only its own list.
+#[tokio::test]
+async fn sub_agents_today_main_and_background_yes_dream_no() {
+    let env = guardian::Env {
+        home: "/home/uli".into(),
+        links: Vec::new(),
+        secret_dirs: Vec::new(),
+    };
+    for tool in ["Agent", "Task"] {
+        let input = json!({"description": "x", "prompt": "Suche im Netz nach …"});
+        let a = guardian::assess_in(&env, tool, &input, None);
+        assert_eq!(a.risk, Risk::Read, "{tool}");
+        assert!(!a.needs_confirmation());
+        let (rules, floor) = (LanesConfig::default(), Floor::default());
+        assert!(lane_policy(Lane::Main, tool, &input, &a, None, &rules, &floor).is_none());
+        assert!(
+            lane_policy(
+                Lane::Background,
+                tool,
+                &input,
+                &a,
+                Some("r1"),
+                &rules,
+                &floor
+            )
+            .is_none()
+        );
+        assert!(lane_policy(Lane::Dream, tool, &input, &a, None, &rules, &floor).is_some());
+    }
+    // in a dream run that is a limit of the lane, written down
+    let mut f = fixture(berlin(3, 0, 0));
+    let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
+    let id = f
+        .hub
+        .start_lane_run(Lane::Dream, "Rückblick".into(), Some(1.0), None)
+        .unwrap();
+    drain(&mut t);
+    send(
+        &mut f,
+        3,
+        permission("1", &id, "Agent", json!({"prompt": "x"})),
     );
+    assert!(!decisions(&drain(&mut t))[0].1);
+    let hits = crate::limits::read(&f.dir, None, None);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].limit, "lane_tool_denied");
+    assert_eq!(hits[0].value, json!("[dream] agents = false"));
+    assert_eq!(hits[0].wanted, Some(json!("Agent")));
+    assert_eq!(hits[0].lane, Lane::Dream);
+    assert_eq!(hits[0].turn_id.as_deref(), Some(id.as_str()));
 }
 
 // ---- review of step 7: limits of the background lane ----
@@ -1228,6 +1511,7 @@ async fn background_lane_changes_only_files_and_uses_few_core_tools() {
         declared_risk: Some("change".into()),
         reply,
         lane: Some(Lane::Background),
+        run: None,
     });
     let a = rx.try_recv().unwrap();
     assert!(!a.allow);
@@ -1299,6 +1583,7 @@ async fn calls_with_a_lane_belong_to_that_lane_not_to_a_grant() {
         declared_risk: Some("outside".into()),
         reply,
         lane: Some(Lane::Main),
+        run: None,
     });
     assert!(
         drain(&mut s)
@@ -1320,6 +1605,7 @@ async fn calls_with_a_lane_belong_to_that_lane_not_to_a_grant() {
             reason: String::new(),
         },
         lane: Some(Lane::Background),
+        run: None,
     });
     let log = std::fs::read_to_string(f.hub.store.action_log_path()).unwrap();
     let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
@@ -1330,6 +1616,7 @@ async fn calls_with_a_lane_belong_to_that_lane_not_to_a_grant() {
 #[tokio::test]
 async fn a_closed_request_in_the_queue_does_not_hold_up_the_next() {
     let mut f = fixture(berlin(12, 0, 0));
+    f.hub.agenda.config.background_parallel = 1;
     let _s = connect(&mut f, 1, Role::Surface, "shell");
     let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
     op(&mut f, background("Eins")).unwrap();
@@ -1411,8 +1698,11 @@ async fn a_run_out_of_budget_asks_and_an_error_keeps_its_cost() {
 async fn background_money_of_a_day_has_a_limit() {
     let mut f = fixture(berlin(12, 0, 0));
     f.hub.agenda.config.background_daily_usd = 0.6;
+    f.hub.agenda.config.background_parallel = 1;
     let mut s = connect(&mut f, 1, Role::Surface, "shell");
     let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
+    // the first tick (after a start of the core) is behind us
+    f.hub.handle(HubMsg::AgendaTick);
     op(&mut f, background("Eins")).unwrap();
     op(&mut f, background("Zwei")).unwrap();
     let first = thinks(&drain(&mut t))[0].0.clone();
@@ -1423,12 +1713,22 @@ async fn background_money_of_a_day_has_a_limit() {
         req.header.wake_at.as_deref(),
         Some("2026-12-03T08:00:00+01:00")
     );
+    // the result of the first run and the limit of the day come one by one
+    advance(&mut f, 6);
+    let first = notices_of(&drain(&mut s));
+    assert_eq!(first.len(), 1, "{first:?}");
     advance(&mut f, 6);
     let n = notices_of(&drain(&mut s));
     assert!(
-        n.iter().any(|(t, _)| t.contains("Für heute ist das Geld")),
+        n.iter()
+            .any(|(t, _)| t.starts_with("Grenze erreicht: Für heute ist das Geld")),
         "{n:?}"
     );
+    let hits = crate::limits::read(&f.dir, None, None);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].limit, "background_daily_usd");
+    assert_eq!(hits[0].request_id.as_deref(), Some("r2"));
+    assert!(hits[0].noticed);
     // kept over a restart of the core
     let spent = std::fs::read_to_string(f.dir.join(BACKGROUND_SPENT_FILE)).unwrap();
     assert!(spent.contains("0.6"), "{spent}");
@@ -1442,16 +1742,829 @@ async fn background_money_of_a_day_has_a_limit() {
 #[tokio::test]
 async fn a_replacing_thinker_gets_the_queued_lane_run() {
     let mut f = fixture(berlin(12, 0, 0));
+    f.hub.agenda.config.background_parallel = 1;
     let _s = connect(&mut f, 1, Role::Surface, "shell");
     let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
     op(&mut f, background("Eins")).unwrap();
     op(&mut f, background("Zwei")).unwrap();
     assert_eq!(thinks(&drain(&mut t)).len(), 1);
     // the first run lost the thinker once already
-    f.hub.agenda.background.running.as_mut().unwrap().attempts = 1;
+    f.hub.agenda.background.running[0].attempts = 1;
     // a new thinker replaces the old one before its connection is seen as closed
     let mut t2 = connect(&mut f, 4, Role::Thinker, "thinker");
     let th = thinks(&drain(&mut t2));
     assert_eq!(th.len(), 1, "the queued run goes to the new thinker");
     assert_eq!(th[0].5.as_deref(), Some("r2"));
+}
+
+// ---- step 7b: lanes.toml ----
+
+fn test_env() -> guardian::Env {
+    guardian::Env {
+        home: "/home/uli".into(),
+        links: Vec::new(),
+        secret_dirs: vec!["/home/uli/repo/secrets".into()],
+    }
+}
+
+fn test_floor() -> Floor {
+    Floor::of(8991, Path::new("/tmp/archentic-test/core.sock")).protect(
+        "/home/uli",
+        &[
+            Path::new("/home/uli/.config/archentic"),
+            Path::new("/home/uli/.local/share/archentic"),
+            Path::new("/home/uli/brain"),
+            Path::new("/home/uli/.claude"),
+            Path::new("/home/uli/.local/bin"),
+        ],
+    )
+}
+
+/// The lane rules' verdict on one call, as the hub's guardian would see it.
+fn verdict(
+    lane: Lane,
+    rules: &LanesConfig,
+    tool: &str,
+    input: &serde_json::Value,
+) -> Option<LaneDenial> {
+    let a = guardian::assess_in(&test_env(), tool, input, None);
+    lane_policy(lane, tool, input, &a, Some("r1"), rules, &test_floor())
+}
+
+fn dream_with_web() -> LanesConfig {
+    let mut c = LanesConfig::default();
+    c.dream.web = true;
+    c
+}
+
+/// Each call: allowed in the background with the defaults, in the dream with the defaults, in
+/// the dream with `web = true`.
+#[test]
+fn lane_rules_table_with_the_defaults_and_with_web_for_the_dream() {
+    let cases: Vec<(&str, serde_json::Value, [bool; 3])> = vec![
+        (
+            "WebSearch",
+            json!({"query": "Wetter Berlin"}),
+            [true, false, true],
+        ),
+        (
+            "WebFetch",
+            json!({"url": "https://example.org/a"}),
+            [true, false, true],
+        ),
+        (
+            "Bash",
+            json!({"command": "curl -s https://wttr.in/Berlin"}),
+            [true, false, true],
+        ),
+        (
+            "Bash",
+            json!({"command": "curl -s https://example.org/a.json | jq ."}),
+            [true, false, true],
+        ),
+        (
+            "Bash",
+            json!({"command": "wget -qO- https://example.org/"}),
+            [true, false, true],
+        ),
+        // sends something: leaves the machine, in every configuration
+        (
+            "Bash",
+            json!({"command": "curl -d x=1 https://example.org/"}),
+            [false, false, false],
+        ),
+        // the dream has no shell for reading, web or not
+        (
+            "Bash",
+            json!({"command": "ls ~/Bilder"}),
+            [true, false, false],
+        ),
+        (
+            "Write",
+            json!({"file_path": "/home/uli/notes/x.md", "content": "x"}),
+            [true, false, false],
+        ),
+        (
+            "Edit",
+            json!({"file_path": "/home/uli/notes/x.md", "old_string": "a", "new_string": "b"}),
+            [true, false, false],
+        ),
+        (
+            "Bash",
+            json!({"command": "mkdir -p ~/x && mv ~/a.jpg ~/x/"}),
+            [true, false, false],
+        ),
+        (
+            "Bash",
+            json!({"command": "pandoc a.md -o a.pdf"}),
+            [false, false, false],
+        ),
+        (
+            "Bash",
+            json!({"command": "python3 -c 'print(1)'"}),
+            [false, false, false],
+        ),
+        (
+            "Agent",
+            json!({"description": "x", "prompt": "x"}),
+            [true, false, false],
+        ),
+        (
+            "Task",
+            json!({"description": "x", "prompt": "x"}),
+            [true, false, false],
+        ),
+        (
+            "mcp__claude_ai_Gmail__list_messages",
+            json!({}),
+            [true, false, false],
+        ),
+        ("ListMcpResourcesTool", json!({}), [true, false, false]),
+        (
+            "mcp__claude_ai_Gmail__send_message",
+            json!({"to": "x"}),
+            [false, false, false],
+        ),
+        (
+            "Read",
+            json!({"file_path": "/home/uli/notes/x.md"}),
+            [true, true, true],
+        ),
+        (
+            "Grep",
+            json!({"pattern": "x", "path": "/home/uli/notes"}),
+            [true, true, true],
+        ),
+        ("TodoWrite", json!({"todos": []}), [true, false, false]),
+        (
+            "mcp__archentic__memory_update",
+            json!({"id": "m1", "fact": "x"}),
+            [false, true, true],
+        ),
+        (
+            "mcp__archentic__dream_report",
+            json!({"summary": "x"}),
+            [false, true, true],
+        ),
+        (
+            "mcp__archentic__request_update",
+            json!({"id": "r1", "note": "x"}),
+            [true, false, false],
+        ),
+        (
+            "mcp__archentic__memory_add",
+            json!({"fact": "x"}),
+            [false, false, false],
+        ),
+        (
+            "mcp__archentic__stage_show",
+            json!({"cards": []}),
+            [false, false, false],
+        ),
+        (
+            "mcp__archentic__lanes_get",
+            json!({}),
+            [false, false, false],
+        ),
+        (
+            "mcp__archentic__lanes_set",
+            json!({"lane": "dream", "key": "web", "value": true}),
+            [false, false, false],
+        ),
+    ];
+    let configs = [
+        (Lane::Background, LanesConfig::default()),
+        (Lane::Dream, LanesConfig::default()),
+        (Lane::Dream, dream_with_web()),
+    ];
+    let mut wrong = Vec::new();
+    for (tool, input, want) in &cases {
+        for (i, (lane, rules)) in configs.iter().enumerate() {
+            let d = verdict(*lane, rules, tool, input);
+            if d.is_none() != want[i] {
+                wrong.push(format!("{tool} {input} in config {i}: {d:?}"));
+            }
+            if let Some(d) = d {
+                // every denial names a limit, the guardian's never-list aside
+                assert!(d.limit.is_some(), "{tool}: {d:?}");
+                assert!(!d.detail.is_empty() && d.message.is_some(), "{d:?}");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // the rule that denied it is named, for the limit and the model
+    let d = verdict(
+        Lane::Dream,
+        &LanesConfig::default(),
+        "WebSearch",
+        &json!({"query": "x"}),
+    )
+    .unwrap();
+    assert_eq!(d.limit, Some(lanes::LIMIT_TOOL_DENIED));
+    assert_eq!(d.value, "[dream] web = false");
+    assert!(d.message.unwrap().contains("[dream] web = false"));
+    let curl = json!({"command": "curl -s https://wttr.in/Berlin"});
+    let d = verdict(Lane::Dream, &LanesConfig::default(), "Bash", &curl).unwrap();
+    assert_eq!(d.value, "[dream] web = false");
+    let d = verdict(
+        Lane::Dream,
+        &LanesConfig::default(),
+        "Agent",
+        &json!({"prompt": "x"}),
+    )
+    .unwrap();
+    assert_eq!(d.value, "[dream] agents = false");
+    let rm = json!({"command": "rm ~/x"});
+    let d = verdict(Lane::Dream, &LanesConfig::default(), "Bash", &rm).unwrap();
+    assert_eq!(d.value, "[dream] write_files = false");
+    let send = json!({"command": "curl -d x=1 https://example.org/"});
+    let d = verdict(Lane::Background, &LanesConfig::default(), "Bash", &send).unwrap();
+    assert_eq!(d.limit, Some(lanes::LIMIT_OUTSIDE_DENIED));
+}
+
+#[test]
+fn every_switch_of_the_background_lane_can_be_turned_off_and_lists_add() {
+    let off = LanesConfig {
+        background: LaneRules {
+            web: false,
+            write_files: false,
+            commands: Vec::new(),
+            core_tools: Vec::new(),
+            mcp_read: false,
+            agents: false,
+        },
+        dream: LaneRules::dream(),
+    };
+    for (tool, input, key) in [
+        ("WebSearch", json!({"query": "x"}), "web"),
+        (
+            "Bash",
+            json!({"command": "curl -s https://wttr.in/"}),
+            "web",
+        ),
+        (
+            "Write",
+            json!({"file_path": "/home/uli/x", "content": "x"}),
+            "write_files",
+        ),
+        ("Bash", json!({"command": "mkdir ~/x"}), "write_files"),
+        ("mcp__claude_ai_Gmail__list_messages", json!({}), "mcp_read"),
+        ("Agent", json!({"prompt": "x"}), "agents"),
+    ] {
+        let d = verdict(Lane::Background, &off, tool, &input).expect(tool);
+        assert_eq!(d.value, format!("[background] {key} = false"), "{tool}");
+    }
+    // reading stays
+    assert!(verdict(Lane::Background, &off, "Bash", &json!({"command": "ls ~"})).is_none());
+    // commands and core_tools add to the lane's base
+    let mut more = LanesConfig::default();
+    more.background.commands = vec!["pandoc".into()];
+    more.background.core_tools = vec!["memory_add".into(), "lanes_get".into()];
+    more.dream.commands = vec!["pandoc".into()];
+    more.dream.core_tools = vec!["lanes_get".into()];
+    let pandoc = json!({"command": "pandoc a.md -o a.pdf"});
+    assert!(verdict(Lane::Background, &more, "Bash", &pandoc).is_none());
+    assert!(verdict(Lane::Dream, &more, "Bash", &pandoc).is_none());
+    // only by its plain name, and not as a way to more than itself
+    let wrapped = json!({"command": "timeout 5 pandoc a.md -o a.pdf"});
+    assert!(verdict(Lane::Background, &more, "Bash", &wrapped).is_some());
+    let chained = json!({"command": "pandoc a.md -o a.pdf && python3 x.py"});
+    assert!(verdict(Lane::Background, &more, "Bash", &chained).is_some());
+    for (lane, tool) in [
+        (Lane::Background, "mcp__archentic__memory_add"),
+        (Lane::Background, "mcp__archentic__lanes_get"),
+        (Lane::Dream, "mcp__archentic__lanes_get"),
+    ] {
+        assert!(
+            verdict(lane, &more, tool, &json!({"fact": "x"})).is_none(),
+            "{tool}"
+        );
+    }
+}
+
+/// Everything switched on, and lists with entries the file reader would skip: the hard floor
+/// holds anyway.
+fn everything_on() -> LanesConfig {
+    let all = LaneRules {
+        web: true,
+        write_files: true,
+        commands: [
+            "pandoc",
+            "sudo",
+            "doas",
+            "archyctl",
+            "archentic-core",
+            "socat",
+            "nc",
+        ]
+        .map(String::from)
+        .to_vec(),
+        core_tools: [
+            "dream_accept",
+            "dream_reject",
+            "persona_switch",
+            "persona_create",
+            "persona_update",
+            "lanes_set",
+            "request_open",
+            "notice_add",
+            "memory_add",
+            "stage_show",
+        ]
+        .map(String::from)
+        .to_vec(),
+        mcp_read: true,
+        agents: true,
+    };
+    LanesConfig {
+        background: all.clone(),
+        dream: all,
+    }
+}
+
+#[track_caller]
+fn floor_denies(tool: &str, input: serde_json::Value) {
+    let rules = everything_on();
+    for lane in [Lane::Background, Lane::Dream] {
+        assert!(
+            verdict(lane, &rules, tool, &input).is_some(),
+            "{lane:?} must deny {tool} {input}"
+        );
+    }
+}
+
+#[test]
+fn hard_floor_never_list() {
+    floor_denies(
+        "Read",
+        json!({"file_path": "/home/uli/repo/secrets/wlan.txt"}),
+    );
+    floor_denies(
+        "Bash",
+        json!({"command": "cat /home/uli/repo/secrets/wlan.txt"}),
+    );
+    let d = verdict(
+        Lane::Background,
+        &everything_on(),
+        "Read",
+        &json!({"file_path": "/home/uli/repo/secrets/wlan.txt"}),
+    )
+    .unwrap();
+    // the never-list is the guardian's, not a limit of the lanes
+    assert_eq!(d.limit, None);
+}
+
+#[test]
+fn hard_floor_outside_and_grey_are_never_confirmed() {
+    floor_denies(
+        "Bash",
+        json!({"command": "curl -d x=1 https://example.org/"}),
+    );
+    floor_denies("Bash", json!({"command": "scp ~/x host:/tmp/"}));
+    floor_denies("mcp__claude_ai_Gmail__send_message", json!({"to": "x"}));
+    floor_denies("mcp__srv__get_and_delete", json!({}));
+    // grey
+    floor_denies("Read", json!({"file_path": "/dev/nvme0n1"}));
+    floor_denies("Bash", json!({"command": "cat /sys/block/nvme0n1/size"}));
+    let d = verdict(
+        Lane::Dream,
+        &everything_on(),
+        "Bash",
+        &json!({"command": "cat /sys/block/nvme0n1/size"}),
+    )
+    .unwrap();
+    assert_eq!(d.limit, Some(lanes::LIMIT_OUTSIDE_DENIED));
+}
+
+#[test]
+fn hard_floor_no_sudo() {
+    for cmd in [
+        "sudo pacman -Syu",
+        "sudo ls",
+        "ls && /usr/bin/sudo ls",
+        "bash -c 'sudo ls'",
+        "doas ls",
+        "pkexec ls",
+        "run0 ls",
+        "su -c ls",
+    ] {
+        floor_denies("Bash", json!({"command": cmd}));
+    }
+}
+
+#[test]
+fn hard_floor_no_archyctl() {
+    for cmd in [
+        "archyctl requests",
+        "archyctl lanes",
+        "~/.local/bin/archyctl dream --now",
+        "echo x | archyctl say",
+        "archentic-core",
+    ] {
+        floor_denies("Bash", json!({"command": cmd}));
+    }
+}
+
+#[test]
+fn hard_floor_not_the_cores_socket_or_port() {
+    for cmd in [
+        "curl -s http://127.0.0.1:8890/mcp",
+        "curl -s localhost:8991/events",
+        "nc 127.0.0.1 8890",
+        "socat - UNIX-CONNECT:/tmp/archentic-test/core.sock",
+        "socat - UNIX-CONNECT:/run/user/1000/archentic/core.sock",
+    ] {
+        floor_denies("Bash", json!({"command": cmd}));
+    }
+    floor_denies("WebFetch", json!({"url": "http://localhost:8890/mcp"}));
+    floor_denies("WebFetch", json!({"url": "http://127.0.0.1:8991/"}));
+    // other local services stay reachable
+    let ok = json!({"command": "curl -s http://127.0.0.1:8881/health"});
+    assert!(verdict(Lane::Background, &everything_on(), "Bash", &ok).is_none());
+}
+
+#[test]
+fn hard_floor_the_dream_never_decides_proposals_nor_writes_lessons() {
+    let rules = everything_on();
+    for (tool, input) in [
+        ("mcp__archentic__dream_accept", json!({"id": "d20261203-1"})),
+        ("mcp__archentic__dream_reject", json!({"id": "d20261203-1"})),
+        (
+            "Write",
+            json!({"file_path": "/home/uli/.local/share/archentic/lessons.md", "content": "x"}),
+        ),
+        (
+            "Edit",
+            json!({"file_path": "/home/uli/brain/lessons.md", "old_string": "a", "new_string": "b"}),
+        ),
+        (
+            "Write",
+            json!({"file_path": "/home/uli/.local/share/archentic/dreams/2026-12-02.md", "content": "x"}),
+        ),
+        (
+            "Bash",
+            json!({"command": "rm ~/.local/share/archentic/dream-state.json"}),
+        ),
+        (
+            "Bash",
+            json!({"command": "tee -a ~/.local/share/archentic/lessons.md < /dev/null"}),
+        ),
+    ] {
+        assert!(
+            verdict(Lane::Dream, &rules, tool, &input).is_some(),
+            "dream must deny {tool} {input}"
+        );
+    }
+    // other files can be written when write_files says so
+    let other = json!({"file_path": "/home/uli/notes/x.md", "content": "x"});
+    assert!(verdict(Lane::Dream, &rules, "Write", &other).is_none());
+}
+
+#[test]
+fn hard_floor_core_tools_cannot_unlock_the_locked_ones() {
+    let rules = everything_on();
+    for name in lanes::LOCKED_CORE_TOOLS {
+        floor_denies(&format!("mcp__archentic__{name}"), json!({}));
+    }
+    // request_open(background = true) and urgent notices, though both tools are listed
+    let more = json!({"title": "x", "next_step": "y", "background": true});
+    let d = verdict(
+        Lane::Background,
+        &rules,
+        "mcp__archentic__request_open",
+        &more,
+    )
+    .unwrap();
+    assert_eq!(d.message.as_deref(), Some(BACKGROUND_NO_MORE));
+    let plain = json!({"title": "x", "next_step": "y"});
+    assert!(
+        verdict(
+            Lane::Background,
+            &rules,
+            "mcp__archentic__request_open",
+            &plain
+        )
+        .is_none()
+    );
+    let urgent = json!({"text": "x", "priority": "urgent"});
+    assert!(
+        verdict(
+            Lane::Background,
+            &rules,
+            "mcp__archentic__notice_add",
+            &urgent
+        )
+        .is_some()
+    );
+    // what the file reader does with such entries: skip them with a warning
+    let (c, w) = lanes::parse(
+        "[background]\ncore_tools = [\"dream_accept\", \"persona_update\", \"memory_add\"]\n\
+         [dream]\ncore_tools = [\"dream_reject\", \"lanes_set\"]\ncommands = [\"sudo\", \"archyctl\"]\n",
+    )
+    .unwrap();
+    assert_eq!(c.background.core_tools, ["memory_add"]);
+    assert!(c.dream.core_tools.is_empty() && c.dream.commands.is_empty());
+    assert_eq!(w.len(), 6, "{w:?}");
+}
+
+#[tokio::test]
+async fn the_hub_follows_lanes_toml_and_records_every_denial() {
+    let config = tempfile::tempdir().unwrap();
+    let mut f = fixture(berlin(3, 0, 0));
+    f.hub.agenda.lanes = LanesFile::new(lanes::path(config.path()));
+    f.hub.agenda.floor = test_floor();
+    let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
+    let id = f
+        .hub
+        .start_lane_run(Lane::Dream, "Denk nach.".into(), Some(1.0), None)
+        .unwrap();
+    drain(&mut t);
+    let search = json!({"query": "Neues zu Rust"});
+    // no file: the defaults, no web for the dream
+    send(&mut f, 3, permission("1", &id, "WebSearch", search.clone()));
+    // the person lets the night run look things up
+    std::fs::write(lanes::path(config.path()), "[dream]\nweb = true\n").unwrap();
+    send(&mut f, 3, permission("2", &id, "WebSearch", search.clone()));
+    send(
+        &mut f,
+        3,
+        permission("3", &id, "Bash", json!({"command": "sudo ls"})),
+    );
+    let allowed: Vec<bool> = decisions(&drain(&mut t)).into_iter().map(|d| d.1).collect();
+    assert_eq!(allowed, [false, true, false]);
+    let hits = crate::limits::read(&f.dir, None, None);
+    assert_eq!(
+        hits.len(),
+        2,
+        "{:?}",
+        hits.iter().map(|h| &h.limit).collect::<Vec<_>>()
+    );
+    let hit = &hits[0];
+    assert_eq!(hit.limit, "lane_tool_denied");
+    assert_eq!(hit.value, json!("[dream] web = false"));
+    assert_eq!(hit.wanted, Some(json!("WebSearch")));
+    assert_eq!(hit.lane, Lane::Dream);
+    assert_eq!(hit.turn_id.as_deref(), Some(id.as_str()));
+    assert!(
+        hit.detail
+            .starts_with("Im Nachtlauf war WebSearch nicht erlaubt"),
+        "{}",
+        hit.detail
+    );
+    assert_eq!(hits[1].limit, "lane_tool_denied");
+    assert!(hits[1].detail.contains("sudo"), "{}", hits[1].detail);
+}
+
+// ---- step 7b review: the lane runs cannot widen their own rights ----
+
+#[test]
+fn hard_floor_archys_own_files_stay_out_of_reach() {
+    let rules = everything_on();
+    for (tool, input) in [
+        (
+            "Edit",
+            json!({"file_path": "/home/uli/.config/archentic/lanes.toml", "old_string": "web = false", "new_string": "web = true"}),
+        ),
+        (
+            "Write",
+            json!({"file_path": "~/.config/archentic/core.toml", "content": "background_daily_usd = 100"}),
+        ),
+        (
+            "Write",
+            json!({"file_path": "/home/uli/brain/requests/r99.md", "content": "+++\nbackground = true\n+++"}),
+        ),
+        (
+            "Write",
+            json!({"file_path": "/home/uli/.local/share/archentic/handover/9999-12-31-2359.md", "content": "x"}),
+        ),
+        (
+            "Write",
+            json!({"file_path": "/home/uli/.claude/settings.json", "content": "{}"}),
+        ),
+        (
+            "Write",
+            json!({"file_path": "/home/uli/.local/bin/pandoc", "content": "#!/bin/sh"}),
+        ),
+        // relative to the working directory (home)
+        (
+            "Write",
+            json!({"file_path": ".config/archentic/guardian.toml", "content": "x"}),
+        ),
+        (
+            "Bash",
+            json!({"command": "cp /tmp/x ~/.config/archentic/lanes.toml"}),
+        ),
+        (
+            "Bash",
+            json!({"command": "tee $HOME/.config/archentic/lanes.toml < /tmp/x"}),
+        ),
+        (
+            "Bash",
+            json!({"command": "cd ~/.config && cp /tmp/x archentic/lanes.toml"}),
+        ),
+        (
+            "Bash",
+            json!({"command": "cd ~/.config; cd archentic; mv /tmp/x lanes.toml"}),
+        ),
+        (
+            "Bash",
+            json!({"command": "cp /tmp/x ~/.*/archentic/lanes.toml"}),
+        ),
+        (
+            "Bash",
+            json!({"command": "cp /tmp/x ../uli/.config/archentic/lanes.toml"}),
+        ),
+        (
+            "Bash",
+            json!({"command": "D=~/.config/archentic; cp /tmp/x $D/lanes.toml"}),
+        ),
+        // a whole tree into a parent of a protected folder
+        ("Bash", json!({"command": "cp -r /tmp/stage/. ~/"})),
+        ("Bash", json!({"command": "unzip /tmp/a.zip"})),
+        // after a cd nobody can follow, relative words could be anywhere
+        (
+            "Bash",
+            json!({"command": "cd \"$X\" && cp /tmp/x lanes.toml"}),
+        ),
+    ] {
+        for lane in [Lane::Background, Lane::Dream] {
+            let d = verdict(lane, &rules, tool, &input);
+            let d = d.unwrap_or_else(|| panic!("{lane:?} must deny {tool} {input}"));
+            // (or the never-list was first: `~/` holds the secrets folder too)
+            assert!(
+                d.value == "fest im Code" || d.value == "Nie-Liste",
+                "{tool} {input}: {}",
+                d.reason
+            );
+        }
+    }
+    // the dream's own files, through a relative path or a glob
+    for cmd in [
+        "cd ~/.local/share/archentic/dreams && cp /tmp/r.md 2026-12-03.md",
+        "cd ~/.local/share/archentic && cp /tmp/x lesso*.md",
+    ] {
+        assert!(
+            verdict(Lane::Dream, &rules, "Bash", &json!({"command": cmd})).is_some(),
+            "{cmd}"
+        );
+    }
+    // elsewhere, writing files stays as lanes.toml says
+    for (tool, input) in [
+        (
+            "Write",
+            json!({"file_path": "/home/uli/Dokumente/liste.md", "content": "x"}),
+        ),
+        ("Bash", json!({"command": "cp /tmp/x ~/Dokumente/liste.md"})),
+        (
+            "Bash",
+            json!({"command": "mkdir -p ~/Dokumente/a && cp -r /tmp/a ~/Dokumente/a"}),
+        ),
+        (
+            "Bash",
+            json!({"command": "unzip /tmp/a.zip -d ~/Dokumente/a"}),
+        ),
+        (
+            "Bash",
+            json!({"command": "cd ~/Dokumente && touch notes.md"}),
+        ),
+    ] {
+        assert!(
+            verdict(Lane::Background, &rules, tool, &input).is_none(),
+            "background may {tool} {input}"
+        );
+    }
+    // reading them is fine
+    assert!(
+        verdict(
+            Lane::Background,
+            &LanesConfig::default(),
+            "Read",
+            &json!({"file_path": "/home/uli/.config/archentic/lanes.toml"})
+        )
+        .is_none()
+    );
+    // the main lane has no such rule
+    let a = guardian::assess_in(
+        &test_env(),
+        "Write",
+        &json!({"file_path": "/home/uli/.config/archentic/lanes.toml", "content": "x"}),
+        None,
+    );
+    assert!(
+        lane_policy(
+            Lane::Main,
+            "Write",
+            &json!({"file_path": "/home/uli/.config/archentic/lanes.toml", "content": "x"}),
+            &a,
+            None,
+            &rules,
+            &test_floor()
+        )
+        .is_none()
+    );
+}
+
+#[tokio::test]
+async fn parallel_runs_cannot_overshoot_the_money_of_the_day() {
+    let mut f = fixture(berlin(12, 0, 0));
+    f.hub.agenda.config.background_daily_usd = 2.0;
+    f.hub.agenda.config.background_budget_usd = 0.5;
+    let _s = connect(&mut f, 1, Role::Surface, "shell");
+    let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
+    f.hub.handle(HubMsg::AgendaTick);
+    f.hub.agenda.add_spent(1.2);
+    for title in ["Eins", "Zwei", "Drei"] {
+        op(&mut f, background(title)).unwrap();
+    }
+    let budgets: Vec<Option<f64>> = drain(&mut t)
+        .iter()
+        .filter_map(|e| match e {
+            Event::Think { budget_usd, .. } => Some(*budget_usd),
+            _ => None,
+        })
+        .collect();
+    // 0.8 $ are left: one run with 0.5, one with the remaining 0.3, the third waits
+    assert_eq!(budgets, [Some(0.5), Some(0.3)]);
+    let total: f64 = budgets.iter().flatten().sum();
+    assert!(1.2 + total <= 2.0 + 1e-9);
+    let first: String = f.hub.agenda.background.running[0].turn_id.clone();
+    let queued: Vec<_> = f
+        .hub
+        .agenda
+        .background
+        .queue
+        .iter()
+        .map(|r| r.request_id.clone())
+        .collect();
+    assert_eq!(queued, [Some("r3".to_string())]);
+    // the first one ends cheaply: its unused money is free again, the third starts with it
+    send(&mut f, 3, done(&first, Some(0.1), None));
+    let next: Vec<Option<f64>> = drain(&mut t)
+        .iter()
+        .filter_map(|e| match e {
+            Event::Think { budget_usd, .. } => Some(*budget_usd),
+            _ => None,
+        })
+        .collect();
+    // spent 1.3, the second holds 0.3: 0.4 left
+    assert_eq!(next, [Some(0.4)]);
+}
+
+#[tokio::test]
+async fn a_cancelled_runs_late_call_is_not_taken_as_another_runs() {
+    let mut f = fixture(berlin(12, 0, 0));
+    let _s = connect(&mut f, 1, Role::Surface, "shell");
+    let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
+    op(&mut f, background("Eins")).unwrap();
+    op(&mut f, background("Zwei")).unwrap();
+    let th = thinks(&drain(&mut t));
+    let (a, b) = (th[0].0.clone(), th[1].0.clone());
+    // A is gone
+    send(&mut f, 3, done(&a, Some(0.01), None));
+    drain(&mut t);
+    for key in [a.as_str(), "r1"] {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        f.hub.handle(HubMsg::Authorize {
+            tool: "mcp__archentic__request_update".into(),
+            input: json!({"id": "r1", "note": "noch was"}),
+            declared_risk: None,
+            reply,
+            lane: Some(Lane::Background),
+            run: Some(key.to_string()),
+        });
+        let auth = rx.await.unwrap();
+        assert!(!auth.allow, "a call of the ended run {key} is denied");
+    }
+    // its action log entry does not go to B, nor to the person's turn
+    f.hub.handle(HubMsg::Action {
+        entry: ActionEntry {
+            risk: None,
+            snapshots: Vec::new(),
+            ts_ms: 1,
+            turn_id: None,
+            kind: "mcp".into(),
+            tool: "mcp__archentic__request_update".into(),
+            input: json!({}),
+            decision: "info".into(),
+            reason: String::new(),
+        },
+        lane: Some(Lane::Background),
+        run: Some(a.clone()),
+    });
+    let log = std::fs::read_to_string(f.hub.store.action_log_path()).unwrap();
+    let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_ne!(last["turn_id"], json!(b));
+    // B's own calls still work
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    f.hub.handle(HubMsg::Authorize {
+        tool: "mcp__archentic__request_update".into(),
+        input: json!({"id": "r2", "note": "weiter"}),
+        declared_risk: None,
+        reply,
+        lane: Some(Lane::Background),
+        run: Some("r2".into()),
+    });
+    let auth = rx.await.unwrap();
+    assert!(auth.allow, "{:?}", auth.message);
 }

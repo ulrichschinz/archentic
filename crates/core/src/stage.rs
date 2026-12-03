@@ -326,6 +326,41 @@ impl Stage {
         }
     }
 
+    /// More than the stage holds (step 7b, the limit `stage_limits`): what, how many it holds,
+    /// how many were wanted. `None`: `op` is within the limits (it may still fail otherwise).
+    pub fn over_limit(&self, op: &StageOp) -> Option<(&'static str, usize, usize)> {
+        let items = |kind: CardKind, n: usize| match kind {
+            CardKind::Gallery if n > MAX_GALLERY => {
+                Some(("Bilder in einer Galerie", MAX_GALLERY, n))
+            }
+            CardKind::Choice if n > MAX_CHOICES => {
+                Some(("Möglichkeiten in einer Auswahl", MAX_CHOICES, n))
+            }
+            _ => None,
+        };
+        match op {
+            StageOp::Show(args) => {
+                let add = args.mode.as_deref().map(str::trim) == Some("add");
+                let total = args.cards.len() + if add { self.entries.len() } else { 0 };
+                if total > MAX_CARDS {
+                    return Some(("Karten auf der Bühne", MAX_CARDS, total));
+                }
+                args.cards.iter().find_map(|c| items(c.kind, c.items.len()))
+            }
+            StageOp::Update(args) => {
+                let n = args.items.as_ref()?.len();
+                let kind = self
+                    .entries
+                    .iter()
+                    .find(|e| e.card.card_id == args.card_id)?
+                    .card
+                    .kind;
+                items(kind, n)
+            }
+            _ => None,
+        }
+    }
+
     /// `stage_show`: check the cards, then replace the stage or add them. Returns the card ids.
     pub fn show(&mut self, args: ShowArgs, ctx: &OpContext) -> Result<Vec<String>, String> {
         let add = match args.mode.as_deref().map(str::trim) {

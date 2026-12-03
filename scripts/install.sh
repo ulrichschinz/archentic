@@ -16,7 +16,9 @@
 #   4b. create ~/.config/archentic/guardian.toml if missing (secrets directory of this checkout)
 #   4c. create ~/.config/archentic/audio.toml and shell.toml if missing (from the repo mirror if
 #       there is one, else from config/<name>.example.toml); the mirrors
-#       home/.config/archentic/{audio,shell}.toml follow the live files
+#       home/.config/archentic/{audio,shell}.toml follow the live files; the same for
+#       ~/.config/archentic/lanes.toml (what background and dream runs may use, step 7b; from
+#       config/lanes.example.toml), mirror home/.config/archentic/lanes.toml
 #   4d. copy the personas from config/personas/ to ~/.config/archentic/personas/ (only missing ones,
 #       from the repo mirror if it has them) and create ~/.config/archentic/persona.toml with
 #       active = "archy" if missing; the mirrors home/.config/archentic/{persona.toml,personas/}
@@ -66,6 +68,7 @@ SESSION_UNITS=(archentic-shell.service)
 GUARDIAN_TOML="$HOME/.config/archentic/guardian.toml"
 AUDIO_TOML="$HOME/.config/archentic/audio.toml"
 SHELL_TOML="$HOME/.config/archentic/shell.toml"
+LANES_TOML="$HOME/.config/archentic/lanes.toml"
 PERSONA_TOML="$HOME/.config/archentic/persona.toml"
 PERSONAS_DIR="$HOME/.config/archentic/personas"
 MIRROR_PERSONAS_DIR="$REPO/home/.config/archentic/personas"
@@ -176,6 +179,8 @@ settings_file() {
 }
 settings_file "$AUDIO_TOML" audio.example.toml archentic-audio
 settings_file "$SHELL_TOML" shell.example.toml archentic-shell
+# the lane rules (step 7b): the core reads the file again when it changes, no restart
+settings_file "$LANES_TOML" lanes.example.toml archentic-core
 
 # Personas (step 7): the shipped colleagues from config/personas/ go to ~/.config/archentic/personas/
 # only if missing (the person or Agent Archy may have changed them there, persona_update); a

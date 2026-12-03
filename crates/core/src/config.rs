@@ -45,9 +45,20 @@ pub struct FileConfig {
     /// Upper limit of all background runs of one day together in USD (default 2.0). When it is
     /// used up, no new background run starts that day; the person gets a notice.
     pub background_daily_usd: Option<f64>,
+    /// How many background runs work at the same time (default 3, 1 to 8). More wait for a free
+    /// place; that is recorded as the limit `background_parallel`.
+    pub background_parallel: Option<usize>,
     /// When Archy does not speak up by herself except for urgent things (reminders with a time),
     /// `HH:MM-HH:MM` (default `22:00-07:00`; empty = none).
     pub quiet_hours: Option<String>,
+    /// From this size on (tokens of input including cache) the main session is due for a fresh
+    /// start with a handover note (step 7b, default 150000).
+    pub session_fresh_tokens: Option<u64>,
+    /// Folder of the shared brain (step 7b): `memory/`, `lessons.md`, `requests/`, `dreams/`,
+    /// `handover/`, `personas/` and the Markdown export. Empty or missing = as before (data
+    /// directory, personas in the config directory). `~` is expanded. Takes effect at the next
+    /// start of the core; `archyctl brain move <target>` copies the files.
+    pub brain_dir: Option<PathBuf>,
 }
 
 /// Effective settings of the core.
@@ -80,6 +91,10 @@ pub struct Config {
     /// Settings folder of all archentic services (`~/.config/archentic`): `audio.toml`, the
     /// personas (step 7). Another one for test instances.
     pub config_dir: PathBuf,
+    /// See [`FileConfig::session_fresh_tokens`].
+    pub session_fresh_tokens: u64,
+    /// Folder of the shared brain, `None` = as before (see [`FileConfig::brain_dir`]).
+    pub brain_dir: Option<PathBuf>,
 }
 
 /// Values given on the command line (they win over the file).
@@ -92,12 +107,30 @@ pub struct Overrides {
     pub cache_dir: Option<PathBuf>,
     pub web_dir: Option<PathBuf>,
     pub config_dir: Option<PathBuf>,
+    /// `brain_dir`; an empty path means "none" (wins over the file too).
+    pub brain_dir: Option<PathBuf>,
 }
 
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+/// `~/x` → `$HOME/x`; an empty path → `None`.
+pub fn expand_home(p: &Path) -> Option<PathBuf> {
+    let s = p.to_string_lossy();
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s == "~" {
+        return Some(home());
+    }
+    if let Some(rest) = s.strip_prefix("~/") {
+        return Some(home().join(rest));
+    }
+    Some(PathBuf::from(s))
 }
 
 /// `$XDG_CONFIG_HOME/archentic/core.toml`
@@ -169,6 +202,8 @@ impl Config {
             web_dir: None,
             agenda: crate::hub::AgendaConfig::default(),
             config_dir: config_dir(),
+            session_fresh_tokens: crate::session::DEFAULT_FRESH_TOKENS,
+            brain_dir: None,
         }
     }
 
@@ -225,6 +260,9 @@ impl Config {
         if let Some(d) = o.config_dir {
             c.config_dir = d;
         }
+        if let Some(d) = o.brain_dir.or(fc.brain_dir) {
+            c.brain_dir = expand_home(&d);
+        }
         if let Some(on) = fc.speak_text_turns {
             c.speak_text_turns = on;
         }
@@ -252,12 +290,27 @@ impl Config {
             );
             c.agenda.background_daily_usd = b;
         }
+        if let Some(n) = fc.background_parallel {
+            anyhow::ensure!(
+                (1..=crate::hub::agenda::BACKGROUND_PARALLEL_MAX).contains(&n),
+                "background_parallel must be 1 to {}",
+                crate::hub::agenda::BACKGROUND_PARALLEL_MAX
+            );
+            c.agenda.background_parallel = n;
+        }
         if let Some(q) = fc.quiet_hours {
             c.agenda.quiet_hours = if q.trim().is_empty() {
                 None
             } else {
                 Some(q.parse().map_err(anyhow::Error::msg)?)
             };
+        }
+        if let Some(t) = fc.session_fresh_tokens {
+            anyhow::ensure!(
+                (1_000..=2_000_000).contains(&t),
+                "session_fresh_tokens must be between 1000 and 2000000"
+            );
+            c.session_fresh_tokens = t;
         }
         Ok(c)
     }
@@ -327,6 +380,54 @@ mod tests {
         assert!(Config::from_parts(fc, Overrides::default()).is_err());
         let fc: FileConfig = toml::from_str("background_budget_usd = 0.0").unwrap();
         assert!(Config::from_parts(fc, Overrides::default()).is_err());
+        assert_eq!(c.agenda.background_parallel, 3);
+        let fc: FileConfig = toml::from_str("background_parallel = 8").unwrap();
+        let c = Config::from_parts(fc, Overrides::default()).unwrap();
+        assert_eq!(c.agenda.background_parallel, 8);
+        for bad in ["0", "9"] {
+            let fc: FileConfig = toml::from_str(&format!("background_parallel = {bad}")).unwrap();
+            assert!(
+                Config::from_parts(fc, Overrides::default()).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn session_fresh_tokens_from_file() {
+        let c = Config::from_parts(FileConfig::default(), Overrides::default()).unwrap();
+        assert_eq!(c.session_fresh_tokens, 150_000);
+        let fc: FileConfig = toml::from_str("session_fresh_tokens = 90000").unwrap();
+        let c = Config::from_parts(fc, Overrides::default()).unwrap();
+        assert_eq!(c.session_fresh_tokens, 90_000);
+        let fc: FileConfig = toml::from_str("session_fresh_tokens = 10").unwrap();
+        assert!(Config::from_parts(fc, Overrides::default()).is_err());
+    }
+
+    #[test]
+    fn brain_dir_from_file() {
+        let c = Config::from_parts(FileConfig::default(), Overrides::default()).unwrap();
+        assert_eq!(c.brain_dir, None);
+        let fc: FileConfig = toml::from_str("brain_dir = \"\"").unwrap();
+        let c = Config::from_parts(fc, Overrides::default()).unwrap();
+        assert_eq!(c.brain_dir, None);
+        let fc: FileConfig = toml::from_str("brain_dir = \"/srv/brain\"").unwrap();
+        let c = Config::from_parts(fc, Overrides::default()).unwrap();
+        assert_eq!(c.brain_dir, Some(PathBuf::from("/srv/brain")));
+        let fc: FileConfig = toml::from_str("brain_dir = \"~/cockpit\"").unwrap();
+        let c = Config::from_parts(fc, Overrides::default()).unwrap();
+        assert_eq!(c.brain_dir, Some(home().join("cockpit")));
+        // an empty override switches it off
+        let fc: FileConfig = toml::from_str("brain_dir = \"/srv/brain\"").unwrap();
+        let c = Config::from_parts(
+            fc,
+            Overrides {
+                brain_dir: Some(PathBuf::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(c.brain_dir, None);
     }
 
     #[test]

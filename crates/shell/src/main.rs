@@ -105,6 +105,8 @@ struct Strip {
     question: gtk4::Label,
     answer: gtk4::Label,
     working: gtk4::Label,
+    /// A limit Archy ran into (step 7b), with a brass border.
+    limit: gtk4::Label,
     confirm_box: gtk4::Box,
     confirm_question: gtk4::Label,
     confirm_detail: gtk4::Label,
@@ -178,6 +180,7 @@ impl Strip {
         let question = label("archy-question");
         let answer = label("archy-answer");
         let working = label("archy-working");
+        let limit = label("archy-limit");
         let details_head = label("archy-details-head");
         let details = label("archy-details");
         details.set_justify(gtk4::Justification::Left);
@@ -187,6 +190,7 @@ impl Strip {
         text_box.append(&status);
         text_box.append(&answer);
         text_box.append(&working);
+        text_box.append(&limit);
         text_box.append(&details_head);
         text_box.append(&details);
 
@@ -249,6 +253,7 @@ impl Strip {
             question,
             answer,
             working,
+            limit,
             confirm_box,
             confirm_question,
             confirm_detail,
@@ -275,6 +280,7 @@ impl Strip {
         set(&self.question, &view.question);
         set(&self.answer, &view.answer);
         set(&self.working, &view.working);
+        set(&self.limit, &view.limit);
 
         match &view.confirm {
             Some(c) => {

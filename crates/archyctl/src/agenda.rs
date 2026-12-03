@@ -11,9 +11,9 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Local, TimeZone};
 use serde::Deserialize;
 
-/// `<data dir>/requests`
+/// `<brain>/requests` (`brain_dir`, else the data directory; step 7b)
 pub fn requests_dir() -> PathBuf {
-    crate::timings::data_dir().join("requests")
+    crate::brain::current().requests_dir()
 }
 
 /// `<data dir>/notices.jsonl`
@@ -70,7 +70,11 @@ pub fn requests_json(dir: &Path) -> Result<Vec<serde_json::Value>> {
     let mut out: Vec<(u64, serde_json::Value)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+        if path.extension().and_then(|e| e.to_str()) != Some("md")
+            || path
+                .file_name()
+                .is_some_and(|n| archentic_core::brain::is_conflict_name(&n.to_string_lossy()))
+        {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -122,7 +126,11 @@ pub fn read_requests(dir: &Path) -> Result<Vec<RequestHead>> {
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+        if path.extension().and_then(|e| e.to_str()) != Some("md")
+            || path
+                .file_name()
+                .is_some_and(|n| archentic_core::brain::is_conflict_name(&n.to_string_lossy()))
+        {
             continue;
         }
         let text = std::fs::read_to_string(&path)?;
@@ -168,6 +176,60 @@ pub fn requests_table(heads: &[RequestHead], all: bool) -> String {
         }
         if !extra.is_empty() {
             let _ = write!(out, "  ({})", extra.join(", "));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Mark the requests whose background run works or waits right now (from the core's
+/// `status.lane_runs`): `run = {running, since, cost_usd?}`.
+pub fn add_runs(list: &mut [serde_json::Value], runs: &[protocol::LaneRunInfo]) {
+    for r in list.iter_mut() {
+        let Some(id) = r["id"].as_str() else { continue };
+        if let Some(run) = runs.iter().find(|x| x.request_id.as_deref() == Some(id)) {
+            r["run"] = serde_json::json!({
+                "running": run.running,
+                "since": run.since,
+                "cost_usd": run.cost_usd,
+            });
+        }
+    }
+}
+
+/// The background and dream runs that work or wait right now, with their request's title;
+/// empty when there are none.
+pub fn runs_table(runs: &[protocol::LaneRunInfo], heads: &[RequestHead]) -> String {
+    if runs.is_empty() {
+        return String::new();
+    }
+    let working = runs.iter().filter(|r| r.running).count();
+    let mut out = format!(
+        "\nruns: {working} working, {} waiting\n",
+        runs.len() - working
+    );
+    for r in runs {
+        let what = match (&r.request_id, r.lane) {
+            (Some(id), _) => {
+                let title = heads
+                    .iter()
+                    .find(|h| &h.id == id)
+                    .map(|h| format!(" {}", h.title))
+                    .unwrap_or_default();
+                format!("{id}{title}")
+            }
+            (None, protocol::Lane::Dream) => "nightly look back".to_string(),
+            (None, _) => "-".to_string(),
+        };
+        let _ = write!(
+            out,
+            "  {:<8} {:<10} since {}  {what}",
+            if r.running { "working" } else { "waiting" },
+            format!("{:?}", r.lane).to_lowercase(),
+            local_short(&r.since)
+        );
+        if let Some(c) = r.cost_usd.filter(|c| *c > 0.0) {
+            let _ = write!(out, "  ({c:.2} $ before this run)");
         }
         out.push('\n');
     }
@@ -292,6 +354,50 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn running_runs() {
+        let heads = vec![RequestHead {
+            id: "r2".into(),
+            title: "Wertstoffhof".into(),
+            ..parse_head(FILE).unwrap()
+        }];
+        let runs = vec![
+            protocol::LaneRunInfo {
+                turn_id: "t1".into(),
+                lane: protocol::Lane::Background,
+                request_id: Some("r2".into()),
+                running: true,
+                since: "2026-12-02T15:00:00+01:00".into(),
+                cost_usd: Some(0.12),
+            },
+            protocol::LaneRunInfo {
+                turn_id: "t2".into(),
+                lane: protocol::Lane::Background,
+                request_id: Some("r5".into()),
+                running: false,
+                since: "2026-12-02T15:01:00+01:00".into(),
+                cost_usd: None,
+            },
+        ];
+        let t = runs_table(&runs, &heads);
+        assert!(t.contains("runs: 1 working, 1 waiting"), "{t}");
+        assert!(t.contains("working  background since "), "{t}");
+        assert!(
+            t.contains("r2 Wertstoffhof  (0.12 $ before this run)"),
+            "{t}"
+        );
+        assert!(t.contains("waiting  background"), "{t}");
+        assert!(runs_table(&[], &heads).is_empty());
+        let mut list = vec![
+            serde_json::json!({"id": "r2"}),
+            serde_json::json!({"id": "r3"}),
+        ];
+        add_runs(&mut list, &runs);
+        assert_eq!(list[0]["run"]["running"], true);
+        assert_eq!(list[0]["run"]["cost_usd"], 0.12);
+        assert!(list[1].get("run").is_none());
     }
 
     #[test]

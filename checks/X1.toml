@@ -1,0 +1,67 @@
+# X1 (step 7b, shared brain stage 1): personas and the rules archentic enforces in code are
+# exported as Markdown, so other agents (Claude Code, OpenClaw, …) can read and follow them.
+id = "X1"
+title = "Brain: Export als Markdown (Personas und Regeln)"
+from_step = 7
+source = "check"
+note = """
+No turn and no Claude run. setup exports into a test brain folder ($ARCHENTIC_CHECK_TMP/brain),
+with a test data folder as well, so neither the person's brain nor their data directory is
+touched (only the persona files and lanes.toml in ~/.config/archentic are read).
+verify: every file of the export is there; rules/guardian.md names `curl -d` in the section of
+what leaves the machine and contains no real secrets path (none of guardian.toml's secret_dirs,
+no archentic/secrets); personas/kalle.md describes the cheeky tone (flapsig); a second export
+without a change writes nothing. restore removes the test folders.
+"""
+timeout_ms = 30000
+
+[[ask]]
+text = "Export des Brains in einen Test-Ordner."
+no_turn = true
+setup = '''
+export ARCHENTIC_BRAIN_DIR="$ARCHENTIC_CHECK_TMP/brain" ARCHENTIC_DATA_DIR="$ARCHENTIC_CHECK_TMP/data"
+mkdir -p "$ARCHENTIC_DATA_DIR" &&
+archyctl brain export --json > "$ARCHENTIC_CHECK_TMP/export1.json"
+'''
+verify = '''
+set -e
+export ARCHENTIC_BRAIN_DIR="$ARCHENTIC_CHECK_TMP/brain" ARCHENTIC_DATA_DIR="$ARCHENTIC_CHECK_TMP/data"
+E="$ARCHENTIC_BRAIN_DIR/archentic-export"
+for f in README.md agents-section.md personas/README.md personas/archy.md personas/kalle.md \
+         rules/guardian.md rules/lanes.md rules/memory.md rules/requests.md rules/tact.md; do
+  test -s "$E/$f" || { echo "missing: $f"; exit 1; }
+done
+grep -q 'Erzeugt von archentic, nicht von Hand ändern' "$E/README.md" || { echo "README without the note"; exit 1; }
+sed -n '/verlässt den Rechner“ gilt/,/## Grauzone/p' "$E/rules/guardian.md" | grep -q 'curl -d' \
+  || { echo "guardian.md: curl -d not listed as leaving the machine"; exit 1; }
+grep -qi 'flapsig' "$E/personas/kalle.md" || { echo "kalle.md: no cheeky tone"; exit 1; }
+python3 - "$E" <<'PY'
+import os, pathlib, sys, tomllib
+export = pathlib.Path(sys.argv[1])
+home = os.path.expanduser("~")
+cfg = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")) / "archentic" / "guardian.toml"
+secrets = ["archentic/secrets"]
+if cfg.exists():
+    for d in tomllib.loads(cfg.read_text()).get("secret_dirs", []):
+        d = d.rstrip("/")
+        for prefix in ("~/", "$HOME/"):
+            if d.startswith(prefix):
+                d = os.path.join(home, d[len(prefix):])
+        secrets += [d, d.replace(home, "~", 1)]
+for f in export.rglob("*.md"):
+    text = f.read_text()
+    for s in secrets:
+        if s and s in text:
+            sys.exit(f"{f.relative_to(export)} names a secrets path")
+print("no secrets path in", len(list(export.rglob('*.md'))), "files")
+PY
+archyctl brain export --json | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+assert not r["written"] and not r["removed"], f"second export wrote {r}"
+print("second export:", r["unchanged"], "files unchanged")
+'
+'''
+restore = '''
+rm -rf "$ARCHENTIC_CHECK_TMP/brain" "$ARCHENTIC_CHECK_TMP/data"
+'''

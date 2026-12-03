@@ -345,6 +345,13 @@
         "core_version": {
           "type": "string"
         },
+        "lane_runs": {
+          "description": "Runs in the `background` and `dream` lanes that work or wait right now (step 7b), for\n`archyctl requests`. Missing from cores before step 7b and when there are none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LaneRunInfo"
+          }
+        },
         "open_confirms": {
           "description": "Confirmations waiting for an answer (step 5), so `archyctl confirm yes|no` without an\nid can answer the only open one. Missing from cores before step 5.",
           "type": "array",
@@ -736,6 +743,13 @@
       "description": "Archy speaks up by herself (a reminder, a request is done, a question from the\nbackground). Sent when the core delivers it, which follows the rules of tact; the core\nalso sends the text as `speak`.",
       "type": "object",
       "properties": {
+        "kind": {
+          "description": "What sort of notice it is (step 7b). `\"limit\"`: Archy ran into one of her limits\n(„Grenze erreicht: …“); surfaces mark it (brass border) and do not treat it as an\nanswer. With priority `low` the core does not speak it. Missing = an ordinary notice.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "notice_id": {
           "type": "string"
         },
@@ -834,6 +848,59 @@
       ]
     },
     {
+      "description": "`archyctl session [fresh|keep <days>]`: show the state of the main session, begin a\nfresh one, or keep the conversation for some days. The core answers the sender with\n`session_reply`.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/SessionAction",
+          "default": "show"
+        },
+        "days": {
+          "description": "For `keep`: how many days (0 to 7).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "session_command"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "Answer to `session_command`.",
+      "type": "object",
+      "properties": {
+        "message": {
+          "description": "Plain German, e.g. „Ich fange frisch an, sobald die Übergabe geschrieben ist.“",
+          "type": "string"
+        },
+        "ok": {
+          "description": "False: the command was not applied (`message` says why).",
+          "type": "boolean"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo"
+        },
+        "type": {
+          "type": "string",
+          "const": "session_reply"
+        }
+      },
+      "required": [
+        "type",
+        "ok",
+        "message",
+        "session"
+      ]
+    },
+    {
       "description": "The set of tools behind the core's MCP endpoint changed (a module came or went). The\nthinker should refresh its tool list (reconnect the `archentic` MCP server).",
       "type": "object",
       "properties": {
@@ -868,6 +935,10 @@
         },
         "context": {
           "$ref": "#/$defs/ThinkContext"
+        },
+        "fresh_session": {
+          "description": "Only in the `main` lane (step 7b): close the main session and answer this turn in a\nnew one (no resume; the old session id is kept as `previous`), with\n`context.handover` in its first turn.",
+          "type": "boolean"
         },
         "lane": {
           "description": "Which session works on it (step 7). Missing = `main`.",
@@ -1349,6 +1420,47 @@
         }
       ]
     },
+    "LaneRunInfo": {
+      "description": "A run in the `background` or `dream` lane (listed in `status`, step 7b).",
+      "type": "object",
+      "properties": {
+        "cost_usd": {
+          "description": "What the request cost so far in USD, as far as known (earlier runs; the running one is\nadded when it ends).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "lane": {
+          "$ref": "#/$defs/Lane"
+        },
+        "request_id": {
+          "description": "The request a `background` run works on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "running": {
+          "description": "False: it waits for a free place (`background_parallel`) or for the thinker.",
+          "type": "boolean"
+        },
+        "since": {
+          "description": "Since when it works (or waits), RFC 3339 with the machine's offset.",
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "turn_id",
+        "lane",
+        "running",
+        "since"
+      ]
+    },
     "NoticePriority": {
       "description": "How soon a notice should reach the person (step 7, principle 7 \"Takt\").",
       "oneOf": [
@@ -1434,6 +1546,102 @@
         }
       ]
     },
+    "SessionAction": {
+      "description": "What `archyctl session` asks of the core (step 7b).",
+      "oneOf": [
+        {
+          "description": "Only show the state.",
+          "type": "string",
+          "const": "show"
+        },
+        {
+          "description": "Begin a fresh main session now (after the handover note is written).",
+          "type": "string",
+          "const": "fresh"
+        },
+        {
+          "description": "Keep the conversation for `days` more days (0 = no longer put off).",
+          "type": "string",
+          "const": "keep"
+        }
+      ]
+    },
+    "SessionInfo": {
+      "description": "The main session as the core sees it (step 7b, `archyctl session`). Times are RFC 3339 in\nlocal time.",
+      "type": "object",
+      "properties": {
+        "due": {
+          "description": "The session is due for a fresh start.",
+          "type": "boolean"
+        },
+        "due_since": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "handover_running": {
+          "description": "The old session is writing its handover note right now.",
+          "type": "boolean",
+          "default": false
+        },
+        "keep_until": {
+          "description": "The person asked to keep the conversation until then.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_handover": {
+          "description": "Path of the newest handover note.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_switch": {
+          "description": "When the main session last started fresh.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pending_fresh": {
+          "description": "The note is written: the next turn of the person starts the fresh session.",
+          "type": "boolean",
+          "default": false
+        },
+        "retry_after": {
+          "description": "The last attempt gave no note; the core tries again after this time.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threshold": {
+          "description": "`session_fresh_tokens` from `core.toml`: from this size on the session is due.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tokens": {
+          "description": "Size of the main session in tokens (input including cache) after its last turn.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "wanted": {
+          "description": "A fresh start was asked for and waits for a calm moment.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "tokens",
+        "threshold",
+        "due"
+      ]
+    },
     "Source": {
       "description": "How a request reached the core.",
       "oneOf": [
@@ -1475,6 +1683,13 @@
       "description": "Context the core hands to the thinker with every turn.",
       "type": "object",
       "properties": {
+        "handover": {
+          "description": "Only with `think.fresh_session` (step 7b): what the new main session needs to go on, in\nGerman: the newest handover note of the old session and the last exchanges word for\nword. The thinker puts it into the first turn of the new session.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "memory": {
           "description": "What Archy knows about the person and her confirmed lessons (step 7), as Markdown, at most\n8000 characters. Always sent; the thinker puts it into a turn only when `memory_rev`\nchanged since the last turn of that session.",
           "type": [
@@ -1569,6 +1784,24 @@
       "type": "object",
       "properties": {
         "cache_read_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cache_write_tokens": {
+          "description": "Input tokens written to the cache in this turn (step 7b). Missing from older thinkers.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "context_tokens": {
+          "description": "Size of the session's context at the last model call of the turn (input including\ncache), if the thinker knows it (step 7b). The other fields are sums over all model\ncalls of the turn, so with tool use they count the context several times; the core\nprefers this one for the size of the main session.",
           "type": [
             "integer",
             "null"

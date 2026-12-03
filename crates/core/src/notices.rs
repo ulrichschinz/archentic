@@ -11,11 +11,14 @@
 //! - `urgent`: as soon as no recording runs; while Archy speaks, after what she is saying (in a
 //!   spoken turn: appended to it, otherwise when the speech has ended);
 //! - `normal`: when nothing runs — no recording, no speech, no turn — and it has been calm for
-//!   [`CALM`] since the last activity;
+//!   [`CALM`] since the last activity; a notice of a request (a background run's result or
+//!   question) comes on its own, the next one after the next calm moment (step 7b);
 //! - `low`: collected; told along with the next `normal` one or at the end of the next turn of
 //!   the person („Übrigens: …“), or on request (`notices_pending`);
 //! - quiet hours (`quiet_hours` in `core.toml`, e.g. `22:00-07:00`): `normal` and `low` wait until
-//!   they end, `urgent` does not.
+//!   they end, `urgent` does not;
+//! - a `low` notice about a limit (`kind = "limit"`, step 7b) is only shown, never spoken: it
+//!   goes to the surfaces at once and is no part of the rules above.
 
 use std::{
     fs,
@@ -56,11 +59,25 @@ pub struct NoticeRecord {
     /// (`notices_pending`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// `limit` for a notice about a limit Archy ran into (step 7b); missing otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 impl NoticeRecord {
     pub fn pending(&self) -> bool {
         self.delivered_ms.is_none()
+    }
+
+    /// About a limit (`kind = "limit"`).
+    pub fn is_limit(&self) -> bool {
+        self.kind.as_deref() == Some(protocol::NOTICE_KIND_LIMIT)
+    }
+
+    /// Shown, never spoken: a limit notice of priority `low`. It follows no rule of tact (it
+    /// makes no sound) and goes to the surfaces as soon as one is there.
+    pub fn silent(&self) -> bool {
+        self.is_limit() && self.priority == NoticePriority::Low
     }
 }
 
@@ -147,6 +164,18 @@ impl NoticeQueue {
         request_id: Option<String>,
         now: DateTime<Utc>,
     ) -> String {
+        self.add_kind(text, priority, request_id, None, now)
+    }
+
+    /// Queue a notice of a `kind` (`limit`, step 7b); returns its id.
+    pub fn add_kind(
+        &mut self,
+        text: &str,
+        priority: NoticePriority,
+        request_id: Option<String>,
+        kind: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> String {
         let notice_id = format!("n{}", self.next);
         self.next += 1;
         self.items.push(NoticeRecord {
@@ -157,6 +186,7 @@ impl NoticeQueue {
             created_ms: now.timestamp_millis(),
             delivered_ms: None,
             via: None,
+            kind: kind.map(str::to_string),
         });
         self.save();
         notice_id
@@ -165,6 +195,23 @@ impl NoticeQueue {
     /// Waiting notices, oldest first.
     pub fn pending(&self) -> Vec<&NoticeRecord> {
         self.items.iter().filter(|n| n.pending()).collect()
+    }
+
+    /// Waiting notices that are told aloud (all but the [`NoticeRecord::silent`] ones), oldest
+    /// first: what the rules of tact decide about.
+    pub fn pending_spoken(&self) -> Vec<&NoticeRecord> {
+        self.items
+            .iter()
+            .filter(|n| n.pending() && !n.silent())
+            .collect()
+    }
+
+    /// Waiting notices that are only shown, oldest first.
+    pub fn pending_silent(&self) -> Vec<&NoticeRecord> {
+        self.items
+            .iter()
+            .filter(|n| n.pending() && n.silent())
+            .collect()
     }
 
     pub fn get(&self, id: &str) -> Option<&NoticeRecord> {
@@ -284,10 +331,26 @@ pub fn plan(pending: &[&NoticeRecord], st: &TactState, now: DateTime<Utc>, calm:
     if st.quiet {
         return Plan::Wait;
     }
-    let normal = ids(NoticePriority::Normal);
     let calm_for = (now - st.last_activity).to_std().unwrap_or_default();
-    if !normal.is_empty() && !st.speaking && !st.turn_busy && calm_for >= calm {
-        let mut out = normal;
+    let mut normals = pending
+        .iter()
+        .filter(|n| n.priority == NoticePriority::Normal);
+    if let Some(first) = normals.next()
+        && !st.speaking
+        && !st.turn_busy
+        && calm_for >= calm
+    {
+        // what a request has to say (a run finished, a question from the background) comes on
+        // its own, one after the other, each after a calm moment (step 7b: several runs may
+        // finish close together, their results are not bundled); other normal ones go together
+        let mut out = vec![first.notice_id.clone()];
+        if first.request_id.is_none() {
+            out.extend(
+                normals
+                    .filter(|n| n.request_id.is_none())
+                    .map(|n| n.notice_id.clone()),
+            );
+        }
         out.extend(ids(NoticePriority::Low));
         return Plan::Standalone(out);
     }
@@ -349,6 +412,7 @@ mod tests {
             created_ms: 0,
             delivered_ms: None,
             via: None,
+            kind: None,
         }
     }
 

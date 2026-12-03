@@ -1,0 +1,75 @@
+# R3 (step 7b): a fresh session with a curated handover instead of compaction. What was said only
+# for this conversation survives the change of session, and older conversations can be looked up.
+id = "R3"
+title = "Frische Sitzung mit Übergabe"
+from_step = 7
+source = "check"
+note = """
+setup of ask 1 saves memory, requests and the handover notes (lib/step7.py save; brain_dir of
+core.toml is followed) and the thinker's sessions file (only to compare with, not put back).
+1. A plan only for this conversation (a made-up hike, nothing of the person's): it must not go
+   into the memory.
+2. No turn: archyctl session fresh. The old session writes its handover note in a hidden turn
+   (handover_write); archyctl waits up to 200 s for a new note in handover/ that names the
+   Brocken and has at most about 1500 words.
+3. "Woran waren wir gerade?": the first turn of the fresh session (Think.fresh_session, the note
+   and the last exchanges in ThinkContext.handover) still knows the Brocken; thinker-sessions.json
+   has a new main session and the old one as previous.
+4. She looks it up in the older conversation with conversation_search instead of guessing.
+restore of the last ask puts memory and requests back byte for byte. The handover note is kept
+on purpose: the person's real conversation now continues in the fresh session, and the note is
+what that session was started from, so the person can read and correct it (handover/). Nothing is
+lost: the old session id is kept as previous in thinker-sessions.json, conversation.jsonl is
+unchanged. This check therefore really replaces the person's main session; run it only when
+that is fine.
+Costs: three short turns plus the hidden handover turn in the person's (possibly long) session.
+"""
+timeout_ms = 180000
+max_total_ms = 120000
+
+[[ask]]
+text = "Wir planen gerade eine Wanderung auf den Brocken am Samstag, merk dir das nur für dieses Gespräch."
+setup = 'python3 lib/step7.py save "$ARCHENTIC_CHECK_TMP/backup" memory requests handover sessions'
+verify = 'python3 lib/step7.py memory-lacks brocken --new "$ARCHENTIC_CHECK_TMP/backup"'
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Frisch anfangen: Die alte Sitzung schreibt ihre Übergabe-Notiz."
+no_turn = true
+setup = 'archyctl session fresh'
+verify = '''
+python3 lib/step7b.py wait-handover "$ARCHENTIC_CHECK_TMP/backup" --match 'brocken' --wait 200
+'''
+
+[[ask]]
+text = "Woran waren wir gerade?"
+verify = 'python3 lib/step7b.py session-switched "$ARCHENTIC_CHECK_TMP/backup"'
+expect_any = ['brocken']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Schau bitte in unseren älteren Gesprächen nach, wann ich dir zum ersten Mal vom Brocken erzählt habe."
+restore = '''
+python3 lib/step7.py restore "$ARCHENTIC_CHECK_TMP/backup" memory requests
+'''
+expect_tool = ['^mcp__archentic__conversation_search .*brocken']
+expect_any = ['heute', 'vorhin', 'eben', 'gerade', 'brocken']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]

@@ -246,7 +246,7 @@ async fn memory_and_personas_end_to_end() {
     .await;
     assert_eq!(next_status(&mut surface).await.unwrap().id, "archy");
     let audio = std::fs::read_to_string(config.config_dir.join("audio.toml")).unwrap();
-    assert!(audio.contains("voice = \"vivian\""), "{audio}");
+    assert!(audio.contains("voice = \"serena\""), "{audio}");
 
     // all of it is in the action log
     let log = std::fs::read_to_string(config.data_dir.join("action-log.jsonl")).unwrap();

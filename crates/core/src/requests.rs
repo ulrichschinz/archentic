@@ -1,7 +1,8 @@
 //! Requests (Anliegen, step 7): things that are not done in one turn — a reminder, something
 //! Archy works on in the background, something the person still has to decide.
 //!
-//! One readable file per request, `<data dir>/requests/<id>.md`:
+//! One readable file per request, `<brain>/requests/<id>.md` (`brain_dir`, else the data
+//! directory; [`crate::brain`]):
 //!
 //! ```text
 //! +++
@@ -42,7 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock;
 
-/// Folder of the request files inside the data directory.
+/// Folder of the request files inside the brain (`brain_dir`, else the data directory).
 pub const REQUESTS_DIR: &str = "requests";
 /// Heading of the history list in a request file.
 pub const HISTORY_HEADING: &str = "## Verlauf";
@@ -457,9 +458,11 @@ pub struct RequestStore {
 }
 
 impl RequestStore {
-    pub fn new(data_dir: &Path, tz: Tz) -> Self {
+    /// `root` is the brain root ([`crate::brain::Brain::root`]): the files are in
+    /// `<root>/requests/`.
+    pub fn new(root: &Path, tz: Tz) -> Self {
         Self {
-            dir: data_dir.join(REQUESTS_DIR),
+            dir: root.join(REQUESTS_DIR),
             tz,
             cache: HashMap::new(),
         }
@@ -488,7 +491,9 @@ impl RequestStore {
         let mut out = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+            if path.extension().and_then(|e| e.to_str()) != Some("md")
+                || crate::brain::skip_conflict(&path)
+            {
                 continue;
             }
             seen.insert(path.clone());
@@ -541,9 +546,7 @@ impl RequestStore {
     pub fn save(&mut self, req: &Request) -> Result<(), String> {
         fs::create_dir_all(&self.dir).map_err(|e| format!("create {}: {e}", self.dir.display()))?;
         let path = self.path_of(req.id());
-        let tmp = path.with_extension("md.tmp");
-        fs::write(&tmp, req.render()).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("write {}: {e}", path.display()))?;
+        crate::brain::write_atomic(&path, &req.render())?;
         self.cache.remove(&path);
         Ok(())
     }
@@ -840,6 +843,22 @@ mod tests {
         fs::write(s.path_of("r1"), text.replace("Tabletten\"", "Pillen\"")).unwrap();
         assert_eq!(s.get("r1").unwrap().header.title, "Pillen");
         assert_eq!(open(&mut s, "Zwei", at(15, 0)).id(), "r2");
+    }
+
+    #[test]
+    fn syncthing_conflict_copies_are_not_requests() {
+        let (_d, mut s) = store();
+        let r = open(&mut s, "Eins", at(14, 0));
+        let text = fs::read_to_string(s.path_of(r.id())).unwrap();
+        fs::write(
+            s.dir().join("r1.sync-conflict-20261203-101500-ABCDEF7.md"),
+            text.replace("Eins", "Konflikt"),
+        )
+        .unwrap();
+        let all = s.list();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].header.title, "Eins");
+        assert_eq!(s.next_id(), "r2");
     }
 
     #[test]

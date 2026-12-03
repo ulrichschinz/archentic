@@ -165,6 +165,22 @@ pub struct AskSpec {
     /// request after its background run. `$ARCHENTIC_CHECK_NOTICE` is the notice's text.
     #[serde(default)]
     pub verify_notice: Option<String>,
+    /// Step 7b: the notice must have this `kind` (e.g. `limit`, a limit Archy ran into).
+    #[serde(default)]
+    pub expect_notice_kind: Option<String>,
+    /// Step 7b: only notices of a request count (`request_id` set), e.g. the reports of
+    /// background runs, not a limit or a reminder of nothing in particular.
+    #[serde(default)]
+    pub expect_notice_request: bool,
+    /// Step 7b: wait until this many notices match (default 1), from different requests (notices
+    /// without a request count by their id), e.g. 2 for two background runs that each report.
+    #[serde(default)]
+    pub notice_count: Option<u32>,
+    /// Step 7b: the notice window starts when ask N (1-based, this one or an earlier one of the
+    /// same file) was sent, not this ask: notices that came during the asks in between count too,
+    /// and `wait_for_notice`, `notice_after_s` and `notice_before_s` count from there.
+    #[serde(default)]
+    pub notice_since_ask: Option<usize>,
 }
 
 /// `confirm = "yes"` or `"no"` in a check file.
@@ -217,10 +233,22 @@ pub struct NoticeSpec {
     pub before_s: Option<f64>,
     pub after_done: bool,
     pub verify: Option<String>,
+    /// The `kind` the notice must have (step 7b).
+    pub kind: Option<String>,
+    /// Only notices with a `request_id` count (step 7b).
+    pub of_request: bool,
+    /// How many matching notices (of different requests) end the wait (step 7b, default 1).
+    pub count: usize,
+    /// The window starts when this ask (1-based) was sent (step 7b); `None`: this ask.
+    pub since_ask: Option<usize>,
 }
 
 /// Most possibilities a `choice` card has (step 6 contract), so the most a `click` can choose.
 pub const MAX_CHOICES: u32 = 6;
+
+/// Most notices an ask can wait for (`notice_count`, step 7b; the core runs at most 8 background
+/// runs at once).
+pub const MAX_NOTICE_COUNT: u32 = 20;
 
 /// A parsed and validated check file.
 #[derive(Debug, Clone)]
@@ -258,10 +286,16 @@ fn notice_spec(a: &AskSpec, n: usize) -> Result<Option<NoticeSpec>> {
             || a.notice_before_s.is_some()
             || a.notice_after_done
             || a.verify_notice.is_some()
+            || a.expect_notice_kind.is_some()
+            || a.expect_notice_request
+            || a.notice_count.is_some()
+            || a.notice_since_ask.is_some()
         {
             bail!(
-                "ask #{n}: expect_notice, notice_after_s, notice_before_s, notice_after_done and \
-                 verify_notice need wait_for_notice"
+                "ask #{n}: expect_notice, expect_notice_kind, expect_notice_request, notice_count, \
+                 notice_since_ask, \
+                 notice_after_s, notice_before_s, notice_after_done and verify_notice need \
+                 wait_for_notice"
             );
         }
         return Ok(None);
@@ -284,6 +318,20 @@ fn notice_spec(a: &AskSpec, n: usize) -> Result<Option<NoticeSpec>> {
     {
         bail!("ask #{n}: notice_after_s {lo} is later than notice_before_s {hi}");
     }
+    let count = a.notice_count.unwrap_or(1);
+    if !(1..=MAX_NOTICE_COUNT).contains(&count) {
+        bail!("ask #{n}: notice_count {count} is not between 1 and {MAX_NOTICE_COUNT}");
+    }
+    if let Some(k) = a.notice_since_ask
+        && !(1..=n).contains(&k)
+    {
+        bail!("ask #{n}: notice_since_ask {k} is not this ask or an earlier one (1 to {n})");
+    }
+    if let Some(kind) = &a.expect_notice_kind
+        && kind.trim().is_empty()
+    {
+        bail!("ask #{n}: expect_notice_kind is empty");
+    }
     Ok(Some(NoticeSpec {
         wait: Duration::from_secs_f64(wait),
         expect: compile(&a.expect_notice, "expect_notice", n)?,
@@ -291,6 +339,10 @@ fn notice_spec(a: &AskSpec, n: usize) -> Result<Option<NoticeSpec>> {
         before_s: a.notice_before_s,
         after_done: a.notice_after_done,
         verify: non_empty(&a.verify_notice),
+        kind: a.expect_notice_kind.as_ref().map(|k| k.trim().to_string()),
+        of_request: a.expect_notice_request,
+        count: count as usize,
+        since_ask: a.notice_since_ask,
     }))
 }
 
@@ -701,7 +753,11 @@ pub struct NoticeSeen {
     pub priority: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
-    /// When the core sent it, in ms after the ask was sent.
+    /// `limit` for a limit Archy ran into (step 7b), else none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// When the core sent it, in ms after the ask was sent (with `notice_since_ask`: after that
+    /// ask was sent).
     pub at_ms: i64,
 }
 
@@ -713,6 +769,13 @@ pub struct NoticeReport {
     /// Index into `seen` of the first one that matched `expect_notice`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched: Option<usize>,
+    /// With `notice_count` above 1: indexes into `seen` of every matching notice of a request of
+    /// its own, in order (the first is `matched`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_all: Vec<usize>,
+    /// With `notice_since_ask`: the ask the window starts at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ask: Option<usize>,
     /// When the core sent the turn's `done`, in ms after the ask was sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_at_ms: Option<i64>,
@@ -739,12 +802,27 @@ impl NoticeReport {
         if let Some(e) = &self.error {
             failures.push(format!("waiting for the notice: {e}"));
         }
-        let Some(n) = self.matched() else {
-            let what = if spec.expect.is_empty() {
-                "no notice".to_string()
-            } else {
+        let wanted = spec.count.max(1);
+        let found = self
+            .matched_all
+            .len()
+            .max(usize::from(self.matched.is_some()));
+        if self.matched().is_none() || found < wanted {
+            let mut which = String::new();
+            if !spec.expect.is_empty() {
                 let list: Vec<&str> = spec.expect.iter().map(|r| r.as_str()).collect();
-                format!("no notice matching {list:?}")
+                which.push_str(&format!(" matching {list:?}"));
+            }
+            if let Some(kind) = &spec.kind {
+                which.push_str(&format!(" of kind {kind:?}"));
+            }
+            if spec.of_request {
+                which.push_str(" of a request");
+            }
+            let what = if wanted > 1 {
+                format!("{found} of {wanted} notices{which}")
+            } else {
+                format!("no notice{which}")
             };
             let seen: Vec<String> = self
                 .seen
@@ -761,7 +839,24 @@ impl NoticeReport {
                 }
             ));
             return failures;
+        }
+        let matched: Vec<&NoticeSeen> = if self.matched_all.is_empty() {
+            self.matched().into_iter().collect()
+        } else {
+            self.matched_all
+                .iter()
+                .filter_map(|&i| self.seen.get(i))
+                .collect()
         };
+        for n in matched {
+            failures.extend(self.timing_failures(spec, n));
+        }
+        failures
+    }
+
+    /// When `n` came, against the window of `spec`.
+    fn timing_failures(&self, spec: &NoticeSpec, n: &NoticeSeen) -> Vec<String> {
+        let mut failures = Vec::new();
         if let Some(lo) = spec.after_s
             && (n.at_ms as f64) < lo * 1000.0
         {
@@ -839,9 +934,22 @@ impl SystemReport {
         parts.extend(command("click", &self.click));
         parts.extend(command("verify", &self.verify));
         if let Some(n) = &self.notice {
+            let from = n
+                .since_ask
+                .map(|k| format!(" from ask {k}"))
+                .unwrap_or_default();
             parts.push(match n.matched() {
-                Some(m) => format!("notice after {} {:?}", secs(m.at_ms), m.text),
-                None => format!("no matching notice within {:.0} s", n.wait_s),
+                Some(_) if n.matched_all.len() > 1 => {
+                    let list: Vec<String> = n
+                        .matched_all
+                        .iter()
+                        .filter_map(|&i| n.seen.get(i))
+                        .map(|m| format!("{} {:?}", secs(m.at_ms), m.text))
+                        .collect();
+                    format!("{} notices{from}: {}", list.len(), list.join(", "))
+                }
+                Some(m) => format!("notice{from} after {} {:?}", secs(m.at_ms), m.text),
+                None => format!("no matching notice within {:.0} s{from}", n.wait_s),
             });
         }
         parts.extend(command("verify_notice", &self.verify_notice));
@@ -1049,13 +1157,32 @@ pub async fn run_ask(
     if !system.setup_failed() && !ask.restart.is_empty() {
         system.restart = Some(restart_units(&ask.restart, env, conn, answers).await);
     }
-    // the clock of the notice window starts when the ask is sent (or clicked)
-    let started_wall_ms = wall_ms();
-    let started = tokio::time::Instant::now();
+    // the clock of the notice window starts when the ask is sent (or clicked), or with
+    // `notice_since_ask` when that ask was sent (step 7b)
+    let own_wall_ms = wall_ms();
+    append_line(
+        &env.tmp.join(ASKS_LOG),
+        &serde_json::json!({"ask": env.ask, "started_ms": own_wall_ms}),
+    );
+    let since_ask = ask.notice.as_ref().and_then(|n| n.since_ask);
+    let started_wall_ms = since_ask
+        .filter(|&k| k != env.ask)
+        .and_then(|k| ask_started_ms(&env.tmp, k))
+        .unwrap_or(own_wall_ms)
+        .min(own_wall_ms);
+    let started = tokio::time::Instant::now()
+        .checked_sub(Duration::from_millis(own_wall_ms - started_wall_ms))
+        .unwrap_or_else(tokio::time::Instant::now);
     let mut notices = NoticeReport {
         wait_s: ask.notice.as_ref().map_or(0.0, |n| n.wait.as_secs_f64()),
+        since_ask: since_ask.filter(|&k| k != env.ask),
         ..Default::default()
     };
+    if notices.since_ask.is_some() {
+        for n in earlier_notices(&env.tmp, started_wall_ms) {
+            notices.add(n);
+        }
+    }
     let mut outcome = TurnOutcome::default();
     let adopt_opts;
     let mut opts = opts;
@@ -1152,8 +1279,20 @@ pub async fn run_ask(
                 system.verify_notice =
                     Some(run_command(cmd, &env, Some(&outcome), COMMAND_TIMEOUT).await);
             }
-            system.notice = Some(notices);
         }
+    }
+    // keep this ask's notices for later asks of the file (`notice_since_ask`)
+    for n in &notices.seen {
+        let abs = NoticeSeen {
+            at_ms: n.at_ms + started_wall_ms as i64,
+            ..n.clone()
+        };
+        if let Ok(v) = serde_json::to_value(&abs) {
+            append_line(&env.tmp.join(NOTICES_LOG), &v);
+        }
+    }
+    if ask.notice.is_some() {
+        system.notice = Some(notices);
     }
     let env = &env;
     if let Some(cmd) = &ask.restore {
@@ -1185,38 +1324,123 @@ impl NoticeReport {
     /// Record a `notice` envelope; its time is the core's `ts_ms`, so a notice that waited in
     /// the connection while a command ran still counts from when the core sent it.
     fn push(&mut self, env: &protocol::Envelope, started_wall_ms: u64) {
-        let Event::Notice {
-            notice_id,
-            text,
-            priority,
-            request_id,
-        } = &env.event
-        else {
-            return;
-        };
-        let priority = serde_json::to_value(priority)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_default();
-        self.seen.push(NoticeSeen {
-            notice_id: notice_id.clone(),
-            text: text.clone(),
-            priority,
-            request_id: request_id.clone(),
-            at_ms: env.ts_ms as i64 - started_wall_ms as i64,
-        });
+        if let Some(n) = notice_seen(env, started_wall_ms) {
+            self.add(n);
+        }
     }
 
-    /// Mark the first notice that matches `spec` (if none is marked yet); `true` once one is.
-    fn find_match(&mut self, spec: &NoticeSpec) -> bool {
-        if self.matched.is_none() {
-            self.matched = self
-                .seen
-                .iter()
-                .position(|n| spec.expect.iter().all(|r| r.is_match(&n.text)));
+    /// Add a notice unless it is there already (the same notice from the file's log and the
+    /// connection).
+    fn add(&mut self, n: NoticeSeen) {
+        if !self.seen.iter().any(|s| s.notice_id == n.notice_id) {
+            self.seen.push(n);
         }
-        self.matched.is_some()
     }
+
+    /// Mark the notices that match `spec`: the first one in `matched`, with a `count` above 1
+    /// every one of a request of its own in `matched_all`. `true` once enough are there.
+    fn find_match(&mut self, spec: &NoticeSpec) -> bool {
+        let fits = |n: &NoticeSeen| {
+            spec.expect.iter().all(|r| r.is_match(&n.text))
+                && (!spec.of_request || n.request_id.is_some())
+                && spec.kind.as_deref().is_none_or(|k| {
+                    n.kind
+                        .as_deref()
+                        .is_some_and(|nk| nk.eq_ignore_ascii_case(k))
+                })
+        };
+        let mut keys: Vec<&str> = Vec::new();
+        let mut all = Vec::new();
+        for (i, n) in self.seen.iter().enumerate() {
+            if !fits(n) {
+                continue;
+            }
+            let key = n.request_id.as_deref().unwrap_or(&n.notice_id);
+            if !keys.contains(&key) {
+                keys.push(key);
+                all.push(i);
+            }
+        }
+        self.matched = all.first().copied();
+        let enough = all.len() >= spec.count.max(1);
+        self.matched_all = if spec.count > 1 { all } else { Vec::new() };
+        enough
+    }
+}
+
+/// A `notice` envelope as seen by a check, its time relative to `base_wall_ms`. The `kind` is
+/// read from the envelope's JSON, so this works with and without the field in the protocol.
+fn notice_seen(env: &protocol::Envelope, base_wall_ms: u64) -> Option<NoticeSeen> {
+    let Event::Notice {
+        notice_id,
+        text,
+        priority,
+        request_id,
+        kind,
+    } = &env.event
+    else {
+        return None;
+    };
+    let priority = serde_json::to_value(priority)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    Some(NoticeSeen {
+        notice_id: notice_id.clone(),
+        text: text.clone(),
+        priority,
+        request_id: request_id.clone(),
+        kind: kind.clone(),
+        at_ms: env.ts_ms as i64 - base_wall_ms as i64,
+    })
+}
+
+// The notices of one check file, kept in its scratch directory (`$ARCHENTIC_CHECK_TMP`), so an
+// ask can wait for notices that came during earlier asks (`notice_since_ask`, step 7b).
+
+/// When each ask of the file was sent: one `{"ask": n, "started_ms": …}` per line.
+const ASKS_LOG: &str = ".archyctl-asks.jsonl";
+/// Every notice an ask of the file saw: one `NoticeSeen` per line, `at_ms` = wall clock.
+const NOTICES_LOG: &str = ".archyctl-notices.jsonl";
+
+fn append_line(path: &Path, value: &serde_json::Value) {
+    use std::io::Write as _;
+    let line = format!("{value}\n");
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(line.as_bytes()));
+}
+
+fn read_lines(path: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// When ask `ask` of this file was sent (the last time, if it ran more than once).
+fn ask_started_ms(tmp: &Path, ask: usize) -> Option<u64> {
+    read_lines(&tmp.join(ASKS_LOG))
+        .iter()
+        .filter(|v| v["ask"].as_u64() == Some(ask as u64))
+        .filter_map(|v| v["started_ms"].as_u64())
+        .next_back()
+}
+
+/// The notices earlier asks of this file saw from `base_wall_ms` on, relative to it.
+fn earlier_notices(tmp: &Path, base_wall_ms: u64) -> Vec<NoticeSeen> {
+    read_lines(&tmp.join(NOTICES_LOG))
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<NoticeSeen>(v).ok())
+        .filter(|n| n.at_ms >= base_wall_ms as i64)
+        .map(|n| NoticeSeen {
+            at_ms: n.at_ms - base_wall_ms as i64,
+            ..n
+        })
+        .collect()
 }
 
 /// Read events until a notice matching `spec` came or `deadline` passed. Returns `true` if the
@@ -2543,6 +2767,7 @@ restart = ["archentic-core", "archentic-thinker-claude.service"]
             text: text.into(),
             priority: "normal".into(),
             request_id: None,
+            kind: None,
             at_ms,
         }
     }
@@ -2587,6 +2812,279 @@ restart = ["archentic-core", "archentic-thinker-claude.service"]
         let f = none.evaluate(spec);
         assert_eq!(f.len(), 1);
         assert!(f[0].starts_with(r#"no notice matching ["tablette"] within 150 s (other notices: "Übrigens: Regen." after 30.0 s)"#), "{f:?}");
+    }
+
+    // ---- step 7b ----
+
+    const STEP7B: &str = r#"
+id = "S7B"
+title = "t"
+
+[[ask]]
+text = "Kümmer dich im Hintergrund um A."
+
+[[ask]]
+text = "Kümmer dich im Hintergrund um B."
+
+[[ask]]
+text = "Beide melden sich."
+no_turn = true
+wait_for_notice = 600
+notice_since_ask = 1
+notice_count = 2
+notice_before_s = 600
+expect_notice_request = true
+
+[[ask]]
+text = "Grenze"
+wait_for_notice = 60
+expect_notice_kind = "limit"
+"#;
+
+    fn seen_of(
+        at_ms: i64,
+        text: &str,
+        id: &str,
+        request: Option<&str>,
+        kind: Option<&str>,
+    ) -> NoticeSeen {
+        NoticeSeen {
+            notice_id: id.into(),
+            text: text.into(),
+            priority: "normal".into(),
+            request_id: request.map(str::to_string),
+            kind: kind.map(str::to_string),
+            at_ms,
+        }
+    }
+
+    #[test]
+    fn parses_step7b_fields() {
+        let c = Check::parse(STEP7B, None).unwrap();
+        assert!(c.asks[0].notice.is_none());
+        let n = c.asks[2].notice.as_ref().unwrap();
+        assert_eq!(
+            (n.count, n.since_ask, n.kind.as_deref()),
+            (2, Some(1), None)
+        );
+        let n = c.asks[3].notice.as_ref().unwrap();
+        assert_eq!(
+            (n.count, n.since_ask, n.kind.as_deref()),
+            (1, None, Some("limit"))
+        );
+        for (ask, why) in [
+            ("text='a'\nnotice_count=2", "need wait_for_notice"),
+            (
+                "text='a'\nexpect_notice_kind='limit'",
+                "need wait_for_notice",
+            ),
+            ("text='a'\nnotice_since_ask=1", "need wait_for_notice"),
+            (
+                "text='a'\nexpect_notice_request=true",
+                "need wait_for_notice",
+            ),
+            (
+                "text='a'\nwait_for_notice=5\nnotice_count=0",
+                "not between 1 and",
+            ),
+            (
+                "text='a'\nwait_for_notice=5\nnotice_count=21",
+                "not between 1 and",
+            ),
+            (
+                "text='a'\nwait_for_notice=5\nnotice_since_ask=2",
+                "not this ask or an earlier one",
+            ),
+            (
+                "text='a'\nwait_for_notice=5\nnotice_since_ask=0",
+                "not this ask or an earlier one",
+            ),
+            (
+                "text='a'\nwait_for_notice=5\nexpect_notice_kind=' '",
+                "is empty",
+            ),
+        ] {
+            let err = format!("{:#}", parse_one(ask).unwrap_err());
+            assert!(err.contains(why), "{ask:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn notice_count_counts_requests_and_kind_filters() {
+        let c = Check::parse(STEP7B, None).unwrap();
+        let two = c.asks[2].notice.as_ref().unwrap();
+        let mut r = NoticeReport {
+            seen: vec![
+                seen_of(20_000, "A ist fertig.", "n1", Some("r1"), None),
+                seen_of(25_000, "Noch was zu A.", "n2", Some("r1"), None),
+                seen_of(30_000, "Übrigens: Regen.", "n3", None, Some("limit")),
+            ],
+            wait_s: 600.0,
+            since_ask: Some(1),
+            ..Default::default()
+        };
+        // two different requests are needed; the limit has none (expect_notice_request)
+        assert!(!r.find_match(two));
+        assert_eq!(r.matched_all, [0]);
+        let f = r.evaluate(two);
+        assert!(
+            f[0].starts_with(
+                "1 of 2 notices of a request within 600 s (other notices: \"A ist fertig.\""
+            ),
+            "{f:?}"
+        );
+        // without it, a notice without a request counts by its id
+        let any = NoticeSpec {
+            of_request: false,
+            ..two.clone()
+        };
+        assert!(r.find_match(&any));
+        assert_eq!(r.matched_all, [0, 2]);
+        r.seen.pop();
+        r.seen
+            .push(seen_of(700_000, "B ist fertig.", "n4", Some("r2"), None));
+        assert!(r.find_match(two));
+        let f = r.evaluate(two);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!(f[0].contains("too late (notice_before_s 600)"), "{f:?}");
+        r.seen[2].at_ms = 500_000;
+        assert!(r.evaluate(two).is_empty());
+        let line = SystemReport {
+            notice: Some(r.clone()),
+            ..Default::default()
+        }
+        .summary_line()
+        .unwrap();
+        assert_eq!(
+            line,
+            r#"2 notices from ask 1: 20.0 s "A ist fertig.", 500.0 s "B ist fertig.""#
+        );
+
+        let limit = c.asks[3].notice.as_ref().unwrap();
+        let mut r = NoticeReport {
+            seen: vec![seen_of(
+                1_000,
+                "Grenze erreicht: Budget.",
+                "n1",
+                Some("r1"),
+                None,
+            )],
+            wait_s: 60.0,
+            ..Default::default()
+        };
+        assert!(!r.find_match(limit));
+        assert!(r.evaluate(limit)[0].starts_with(r#"no notice of kind "limit" within 60 s"#));
+        r.seen.push(seen_of(
+            2_000,
+            "Grenze erreicht: Werkzeug.",
+            "n2",
+            None,
+            Some("LIMIT"),
+        ));
+        assert!(r.find_match(limit));
+        assert_eq!(r.matched, Some(1));
+        assert!(r.matched_all.is_empty());
+        assert!(r.evaluate(limit).is_empty());
+    }
+
+    #[test]
+    fn notice_envelopes_and_the_file_log() {
+        let json = r#"{"v":0,"ts_ms":10500,"type":"notice","notice_id":"n7","text":"Grenze erreicht: x",
+            "priority":"low","request_id":"r3","kind":"limit"}"#;
+        let env = protocol::Envelope::from_json(&json.replace('\n', " ")).unwrap();
+        let n = notice_seen(&env, 10_000).unwrap();
+        assert_eq!(
+            (n.notice_id.as_str(), n.priority.as_str(), n.at_ms),
+            ("n7", "low", 500)
+        );
+        assert_eq!(n.request_id.as_deref(), Some("r3"));
+        // the kind comes through as far as the protocol knows the field (step 7b)
+        let protocol_has_kind = serde_json::to_value(&env).unwrap().get("kind").is_some();
+        assert_eq!(n.kind.as_deref(), protocol_has_kind.then_some("limit"));
+        assert!(notice_seen(&protocol::Envelope::new(Event::StatusRequest {}), 0).is_none());
+
+        let tmp = tempfile::tempdir().unwrap();
+        append_line(
+            &tmp.path().join(ASKS_LOG),
+            &serde_json::json!({"ask": 1, "started_ms": 1000}),
+        );
+        append_line(
+            &tmp.path().join(ASKS_LOG),
+            &serde_json::json!({"ask": 2, "started_ms": 2000}),
+        );
+        append_line(
+            &tmp.path().join(ASKS_LOG),
+            &serde_json::json!({"ask": 1, "started_ms": 5000}),
+        );
+        assert_eq!(ask_started_ms(tmp.path(), 1), Some(5000));
+        assert_eq!(ask_started_ms(tmp.path(), 2), Some(2000));
+        assert_eq!(ask_started_ms(tmp.path(), 3), None);
+        for (at, id) in [(1500, "early"), (6000, "late")] {
+            let v = serde_json::to_value(seen_of(at, id, id, None, None)).unwrap();
+            append_line(&tmp.path().join(NOTICES_LOG), &v);
+        }
+        let earlier = earlier_notices(tmp.path(), 5000);
+        assert_eq!(earlier.len(), 1);
+        assert_eq!(
+            (earlier[0].notice_id.as_str(), earlier[0].at_ms),
+            ("late", 1000)
+        );
+        // the same notice from the log and the connection is counted once
+        let mut r = NoticeReport::default();
+        r.add(earlier[0].clone());
+        r.add(earlier[0].clone());
+        assert_eq!(r.seen.len(), 1);
+    }
+
+    #[test]
+    fn the_real_step7b_files_parse() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../checks");
+        let b1 = Check::load(&dir.join("B1.toml")).unwrap();
+        let wait = b1.asks[3].notice.as_ref().unwrap();
+        assert!(b1.asks[3].no_turn);
+        assert_eq!(
+            (wait.count, wait.since_ask, wait.of_request),
+            (2, Some(1), true)
+        );
+        assert!(
+            b1.asks[1]
+                .verify
+                .as_deref()
+                .unwrap()
+                .contains("runs-overlap")
+        );
+        let l1 = Check::load(&dir.join("L1.toml")).unwrap();
+        assert_eq!(l1.asks[1].restart, ["archentic-core"]);
+        assert_eq!(l1.asks[4].restart, ["archentic-core"]);
+        assert_eq!(
+            l1.asks[2].notice.as_ref().unwrap().kind.as_deref(),
+            Some("limit")
+        );
+        // the settings are put back in the last ask's restore (also after Ctrl-C)
+        assert!(
+            l1.asks[4]
+                .restore
+                .as_deref()
+                .unwrap()
+                .contains("config-restore")
+        );
+        let r3 = Check::load(&dir.join("R3.toml")).unwrap();
+        assert!(r3.asks[1].no_turn);
+        assert_eq!(r3.asks[1].setup.as_deref(), Some("archyctl session fresh"));
+        // the handover note stays after R3: the real conversation goes on in the fresh session
+        assert!(!r3.asks[3].restore.as_deref().unwrap().contains("handover"));
+        // B1 and L1 put notices and today's money back and let the core read them again
+        for c in [&b1, &l1] {
+            let restore = c.asks.last().unwrap().restore.as_deref().unwrap();
+            assert!(
+                restore.contains("notices spent --restart-core"),
+                "{}: {restore}",
+                c.id
+            );
+        }
+        for c in [&b1, &l1, &r3] {
+            assert_eq!(c.from_step, Some(7), "{}", c.id);
+        }
     }
 
     #[test]

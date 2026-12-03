@@ -2,12 +2,16 @@
 //! notices told with tact. The file formats and the rules themselves are in
 //! [`crate::requests`] and [`crate::notices`]; this module wires them to the hub's state.
 //!
-//! Lanes: the person's turns run in the hub's main queue (`running`/`queue`). A `background`
-//! run (a request Archy works on) and a `dream` run (the nightly look back) each have a slot of
-//! their own here, at most one run per lane at a time, the rest waits in the lane's queue. They
-//! never block or cancel the person's turns and are not cancelled by them; they are not spoken
-//! and send no `understood`/`say`/`done` to the surfaces. Their tool calls go through the same
-//! guardian with the lane's rules ([`lane_policy`]).
+//! Lanes: the person's turns run in the hub's main queue (`running`/`queue`). `background`
+//! runs (requests Archy works on) and the `dream` run (the nightly look back) each have a slot
+//! of their own here: up to `background_parallel` background runs at once (step 7b; at most one
+//! per request), one dream; the rest waits in the lane's queue. They never block or cancel the
+//! person's turns and are not cancelled by them; they are not spoken and send no
+//! `understood`/`say`/`done` to the surfaces. Their tool calls go through the same guardian
+//! with the lane's rules ([`lane_policy`]).
+//!
+//! Limits (step 7b): wherever a limit bites, [`Hub::record_limit`] writes it to `limits.jsonl`
+//! and tells the surfaces (see [`crate::limits`]).
 
 use std::{collections::HashSet, path::Path};
 
@@ -19,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::{
     clock::{Clock, SystemClock},
+    lanes::{self, Floor, LanesConfig, LanesFile},
+    limits::{self, LimitHit, Limits, Tell},
     notices::{self, NoticeAddArgs, NoticeQueue, NoticeRecord, Plan, QuietHours, TactState},
     requests::{
         self, RequestCloseArgs, RequestGetArgs, RequestOpenArgs, RequestState, RequestStore,
@@ -62,8 +68,19 @@ pub const BACKGROUND_NO_MORE: &str = "Im Hintergrund legst du keine neuen Hinter
 pub const DREAM_DENIED: &str = "Im nächtlichen Lauf sind nur die Gedächtnis-Werkzeuge \
      (memory_list, memory_update, memory_forget), dream_report und Lesen von Dateien \
      (Read, Grep, Glob) erlaubt.";
+/// Told to the model when a dream run wants something that leaves the machine or needs a yes.
+pub const DREAM_OUTSIDE: &str = "Im nächtlichen Lauf geht nichts nach außen und niemand kann \
+     gefragt werden. Lass es weg und schreib in den Bericht, was gefehlt hat.";
+/// Told to the model when the lane rules (`lanes.toml`) switch a tool off: `{lane}`, `{rule}`.
+pub const LANE_SWITCHED_OFF: &str = "Das ist für {lane} ausgeschaltet ({rule} in lanes.toml). \
+     Mach ohne weiter und halte fest, dass es gefehlt hat; dein Mensch kann es im Gespräch \
+     einschalten lassen.";
+/// Told to the model when a fixed rule of the lanes denies a call: `{lane}`, `{what}`.
+pub const LANE_NEVER: &str = "Das geht {lane} nie ({what}); das ist fest so eingerichtet und \
+     lässt sich nicht einstellen. Mach ohne weiter.";
 /// Core tools a dream run may use. No `memory_add`: the dream compacts, it invents nothing.
-pub const DREAM_CORE_TOOLS: [&str; 12] = [
+pub const DREAM_CORE_TOOLS: [&str; 13] = [
+    "limits",
     "memory_list",
     "memory_update",
     "memory_forget",
@@ -81,7 +98,8 @@ pub const DREAM_CORE_TOOLS: [&str; 12] = [
 pub const DREAM_READ_TOOLS: [&str; 5] = ["Read", "Grep", "Glob", "LS", "NotebookRead"];
 /// Core tools a background run may use: its request, reading, a calm notice. Not memory,
 /// personas, the dream's proposals, notices of others or the stage.
-pub const BACKGROUND_CORE_TOOLS: [&str; 12] = [
+pub const BACKGROUND_CORE_TOOLS: [&str; 13] = [
+    "limits",
     "now",
     "action_log",
     "snapshots",
@@ -95,8 +113,6 @@ pub const BACKGROUND_CORE_TOOLS: [&str; 12] = [
     "memory_list",
     "personas_list",
 ];
-/// Tools that only write files (Claude Code's own).
-const FILE_WRITE_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 /// A background run may put its own request off by at least this much (no run every minute).
 const BACKGROUND_MIN_WAKE: chrono::Duration = chrono::Duration::minutes(30);
 /// Data file with the money background runs spent today.
@@ -114,7 +130,14 @@ pub struct AgendaConfig {
     pub quiet_hours: Option<QuietHours>,
     /// Calm before a `normal` notice (5 s; shorter in tests).
     pub calm: Duration,
+    /// How many background runs work at the same time (`background_parallel`, default 3, 1 to
+    /// 8); more wait.
+    pub background_parallel: usize,
 }
+
+/// Default and upper bound of `background_parallel`.
+pub const BACKGROUND_PARALLEL_DEFAULT: usize = 3;
+pub const BACKGROUND_PARALLEL_MAX: usize = 8;
 
 impl Default for AgendaConfig {
     fn default() -> Self {
@@ -123,6 +146,7 @@ impl Default for AgendaConfig {
             background_daily_usd: 2.0,
             quiet_hours: notices::DEFAULT_QUIET_HOURS.parse().ok(),
             calm: notices::CALM,
+            background_parallel: BACKGROUND_PARALLEL_DEFAULT,
         }
     }
 }
@@ -156,11 +180,19 @@ pub(super) struct LaneRun {
     pub asked: bool,
     pub attempts: u32,
     pub started: Option<Instant>,
+    /// When it was planned, and when it started (the hub's clock; for `status`).
+    pub queued_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    /// Since when it waits for a free place although a thinker is there (`background_parallel`).
+    pub waiting_since: Option<DateTime<Utc>>,
+    /// What its request had cost before this run started (for `status`).
+    pub cost_before: Option<f64>,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct LaneSlot {
-    pub running: Option<LaneRun>,
+    /// The runs that work right now: up to `background_parallel` in `background`, one in `dream`.
+    pub running: Vec<LaneRun>,
     pub queue: VecDeque<LaneRun>,
 }
 
@@ -195,6 +227,14 @@ pub(super) struct Agenda {
     /// The day the person was told that today's background money is used up.
     budget_told: Option<chrono::NaiveDate>,
     data_dir: std::path::PathBuf,
+    /// `limits.jsonl` and when each limit was last told (step 7b).
+    pub limits: Limits,
+    /// The memory revision whose shortened context was recorded as a limit.
+    memory_limit_rev: Option<u64>,
+    /// The lane rules from `lanes.toml` (step 7b), read again when the file changes.
+    pub lanes: LanesFile,
+    /// The core's own addresses, off limits for lane runs.
+    pub floor: Floor,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -226,11 +266,20 @@ impl Agenda {
             spent: read_spent(data_dir, now.with_timezone(&tz).date_naive()),
             budget_told: None,
             data_dir: data_dir.to_path_buf(),
+            limits: Limits::new(data_dir, tz),
+            memory_limit_rev: None,
+            lanes: LanesFile::defaults(),
+            floor: Floor::default(),
         }
     }
 
     fn today(&self) -> chrono::NaiveDate {
         self.clock.now().with_timezone(&self.tz).date_naive()
+    }
+
+    /// The request files in `<root>/requests/` (step 7b, `brain_dir`).
+    pub(super) fn set_brain_root(&mut self, root: &Path) {
+        self.requests = RequestStore::new(root, self.tz);
     }
 
     /// What background runs spent today, in USD.
@@ -264,17 +313,42 @@ impl Agenda {
         }
     }
 
+    /// How many runs of a lane work at the same time.
+    fn capacity(&self, lane: Lane) -> usize {
+        match lane {
+            Lane::Background => self
+                .config
+                .background_parallel
+                .clamp(1, BACKGROUND_PARALLEL_MAX),
+            _ => 1,
+        }
+    }
+
     /// The running lane run with this turn id.
     pub(super) fn run_mut(&mut self, turn_id: &str) -> Option<&mut LaneRun> {
-        [&mut self.background, &mut self.dream]
-            .into_iter()
-            .find_map(|s| s.running.as_mut().filter(|r| r.turn_id == turn_id))
+        self.background
+            .running
+            .iter_mut()
+            .chain(self.dream.running.iter_mut())
+            .find(|r| r.turn_id == turn_id)
     }
 
     fn run(&self, turn_id: &str) -> Option<&LaneRun> {
-        [&self.background, &self.dream]
+        self.background
+            .running
+            .iter()
+            .chain(self.dream.running.iter())
+            .find(|r| r.turn_id == turn_id)
+    }
+
+    /// Take the running lane run with this turn id out of its slot.
+    fn take_run(&mut self, turn_id: &str) -> Option<LaneRun> {
+        [&mut self.background, &mut self.dream]
             .into_iter()
-            .find_map(|s| s.running.as_ref().filter(|r| r.turn_id == turn_id))
+            .find_map(|s| {
+                let pos = s.running.iter().position(|r| r.turn_id == turn_id)?;
+                Some(s.running.remove(pos))
+            })
     }
 
     /// Requests whose background run is planned or running.
@@ -288,90 +362,408 @@ impl Agenda {
     }
 }
 
-/// The guardian's extra rules for a lane: `Some((reason for the log, message to the model))`
-/// denies the call. `main` has none.
+/// A call the lane rules deny.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaneDenial {
+    /// Why, for the action log (English).
+    pub reason: String,
+    /// What the model is told (German); `None`: the guardian's usual sentence.
+    pub message: Option<String>,
+    /// The limit that was hit ([`lanes::LIMIT_TOOL_DENIED`], [`lanes::LIMIT_OUTSIDE_DENIED`]);
+    /// `None` for the never-list (no limit of the lanes: it holds everywhere).
+    pub limit: Option<&'static str>,
+    /// The rule that denied it: `[dream] web = false`, or that it is fixed.
+    pub value: String,
+    /// One German sentence for the person.
+    pub detail: String,
+}
+
+/// How a tool call is named to the person: the tool, for Bash with the start of the command.
+fn shown_call(tool: &str, input: &serde_json::Value) -> String {
+    if tool != "Bash" {
+        return core_tool_name(tool).to_string();
+    }
+    let cmd = input.get("command").and_then(|c| c.as_str()).unwrap_or("");
+    let cmd = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = cmd.chars().take(60).collect();
+    let dots = if short.len() < cmd.len() { " …" } else { "" };
+    format!("Bash ({short}{dots})")
+}
+
+/// A background run starts with at least this much money (or its whole budget, if that is
+/// smaller); with less left today it waits for the running runs.
+const MIN_RUN_USD: f64 = 0.05;
+
+/// In the dream lane these stay the dream tools' and the person's: the lessons, the reports
+/// with the proposals, the dream's own state.
+const DREAM_NO_WRITE: [&str; 3] = [
+    crate::dream::LESSONS_FILE,
+    "/dreams/",
+    crate::dream::DREAM_STATE_FILE,
+];
+
+/// The guardian's extra rules for a lane: `Some` denies the call. `main` has none.
+///
+/// What `background` and `dream` may use comes from `lanes.toml` (`rules`, see
+/// [`crate::lanes`]): `web`, `write_files`, `commands`, `core_tools`, `mcp_read`, `agents`, on
+/// top of each lane's fixed base ([`BACKGROUND_CORE_TOOLS`] and everything that only reads;
+/// [`DREAM_CORE_TOOLS`] and [`DREAM_READ_TOOLS`]).
+///
+/// **The hard floor** is checked first and is in the code, not in the file. No entry of
+/// `lanes.toml` changes it (step 7b, section 3); each item has its test in
+/// `hub/agenda/tests.rs` (`hard_floor_…`):
+///
+/// 1. The never-list holds (`never` is denied).
+/// 2. Nothing is confirmed in these lanes: what leaves the machine (`outside`) or is in the
+///    grey zone (`grey`) is denied, never asked.
+/// 3. No `sudo` (nor `doas`, `su`, `pkexec`, `run0`), wherever it stands in a command.
+/// 4. No `archyctl` (nor `archentic-core`).
+/// 5. No access to the core's socket or its port on this machine (`floor`).
+/// 6. Nothing is changed in Archy's own settings and files or in Claude Code's settings
+///    ([`Floor::protected`]: `lanes.toml`, `core.toml`, personas, requests, handover notes,
+///    memory, lessons, `~/.claude`, the program folders in home): otherwise a run could widen
+///    its own rights through the file.
+/// 7. `dream` never accepts or rejects proposals (`dream_accept`, `dream_reject`) and never
+///    writes lessons: `lessons.md`, the reports in `dreams/` and the dream's state stay out of
+///    reach of file tools and commands, even with `write_files = true`.
+/// 8. `core_tools` cannot unlock [`lanes::LOCKED_CORE_TOOLS`] (`dream_accept`, `dream_reject`,
+///    the writing persona tools, `lanes_set`) in either lane; such an entry is skipped with a
+///    warning when the file is read, and denied here whatever the rules say.
+/// 9. `request_open(background = true)` and an urgent `notice_add` are denied whatever
+///    `core_tools` says: a run nobody watches starts no more runs and is never urgent.
 pub fn lane_policy(
     lane: Lane,
     tool: &str,
     input: &serde_json::Value,
     a: &guardian::Assessment,
     request_id: Option<&str>,
-) -> Option<(String, String)> {
+    config: &LanesConfig,
+    floor: &Floor,
+) -> Option<LaneDenial> {
+    let rules = config.rules(lane)?;
+    let dream = lane == Lane::Dream;
+    let table = lanes::lane_name(lane);
     let core = tool.strip_prefix("mcp__archentic__");
     let id = request_id.unwrap_or("<id>");
-    match lane {
-        Lane::Main => None,
-        Lane::Background => {
-            if matches!(core, Some("stage_show" | "stage_update" | "stage_clear")) {
-                return Some((
-                    "denied: background lane, nothing on the stage".into(),
-                    BACKGROUND_NO_STAGE.into(),
-                ));
-            }
-            if let Some(name) = core.filter(|n| risk::CORE_TOOLS.contains(n)) {
-                if !BACKGROUND_CORE_TOOLS.contains(&name) {
-                    return Some((
-                        format!("denied: background lane may not use {name}"),
-                        BACKGROUND_NOT_HERE.into(),
-                    ));
-                }
-                let starts_more = name == "request_open"
-                    && input.get("background").and_then(|b| b.as_bool()) == Some(true);
-                let urgent = name == "notice_add"
-                    && input
-                        .get("priority")
-                        .and_then(|p| p.as_str())
-                        .is_some_and(|p| p.trim().eq_ignore_ascii_case("urgent"));
-                if starts_more || urgent {
-                    return Some((
-                        format!(
-                            "denied: background lane, {name} would start more work or be urgent"
-                        ),
-                        BACKGROUND_NO_MORE.into(),
-                    ));
-                }
-            }
-            if a.needs_confirmation() {
-                return Some((
-                    format!(
-                        "denied: background lane, {} needs the person ({})",
-                        a.risk.as_str(),
-                        a.reason
-                    ),
-                    BACKGROUND_ASK.replace("{id}", id),
-                ));
-            }
-            // a change only to files: no program, script or module action nobody watches
-            let changes = matches!(a.risk, Risk::Change | Risk::Final);
-            let file_only = FILE_WRITE_TOOLS.contains(&tool)
-                || (tool == "Bash"
-                    && risk::only_local_file_commands(
-                        input.get("command").and_then(|c| c.as_str()).unwrap_or(""),
-                    ));
-            (changes && !file_only).then(|| {
-                (
-                    format!(
-                        "denied: background lane, {} runs more than a file change ({})",
-                        a.risk.as_str(),
-                        a.reason
-                    ),
-                    BACKGROUND_NO_PROGRAMS.replace("{id}", id),
-                )
-            })
+    let shown = shown_call(tool, input);
+    let (place, lane_in, lane_for) = if dream {
+        (
+            "Im Nachtlauf",
+            "im nächtlichen Lauf",
+            "den nächtlichen Lauf",
+        )
+    } else {
+        ("Im Hintergrund", "im Hintergrund", "Hintergrund-Läufe")
+    };
+    let changes = matches!(a.risk, Risk::Change | Risk::Final);
+
+    // a fixed rule of the floor
+    let fixed = |what_en: &str, what_de: &str, message: Option<&str>| LaneDenial {
+        reason: format!("denied: {table} lane, {what_en} (fixed rule)"),
+        message: Some(message.map(str::to_string).unwrap_or_else(|| {
+            LANE_NEVER
+                .replace("{lane}", lane_in)
+                .replace("{what}", what_de)
+        })),
+        limit: Some(lanes::LIMIT_TOOL_DENIED),
+        value: "fest im Code".into(),
+        detail: format!(
+            "{place} war {shown} nicht erlaubt: {what_de} (fest im Code, nicht einstellbar)."
+        ),
+    };
+    // a rule of lanes.toml
+    let off = |key: &str, what_en: &str, message: Option<String>| {
+        let value = rules.get(key).map(|v| v.to_string()).unwrap_or_default();
+        let rule = format!("[{table}] {key} = {value}");
+        LaneDenial {
+            reason: format!("denied: {table} lane, {what_en} ({rule})"),
+            message: Some(message.unwrap_or_else(|| {
+                LANE_SWITCHED_OFF
+                    .replace("{lane}", lane_for)
+                    .replace("{rule}", &rule)
+            })),
+            limit: Some(lanes::LIMIT_TOOL_DENIED),
+            detail: format!("{place} war {shown} nicht erlaubt: In lanes.toml steht {rule}."),
+            value: rule,
         }
-        Lane::Dream => {
-            let allowed = match core {
-                Some(name) => DREAM_CORE_TOOLS.contains(&name),
-                None => DREAM_READ_TOOLS.contains(&tool) && a.risk == Risk::Read && !a.deferred,
-            };
-            (!allowed).then(|| {
-                (
-                    format!("denied: dream lane allows only memory tools, dream_report and reading files ({tool})"),
-                    DREAM_DENIED.into(),
-                )
-            })
+    };
+    // not in the lane's fixed base, and no key of lanes.toml covers it
+    let not_here = |what_en: String, message: String| LaneDenial {
+        reason: format!("denied: {table} lane, {what_en}"),
+        message: Some(message),
+        limit: Some(lanes::LIMIT_TOOL_DENIED),
+        value: "feste Liste der Spur".into(),
+        detail: format!(
+            "{place} war {shown} nicht erlaubt: Das gehört nicht zu dem, was diese Spur darf."
+        ),
+    };
+    let no_programs = || {
+        if dream {
+            DREAM_DENIED.to_string()
+        } else {
+            BACKGROUND_NO_PROGRAMS.replace("{id}", id)
+        }
+    };
+
+    // ---- the hard floor (not configurable) ----
+    if a.risk == Risk::Never {
+        return Some(LaneDenial {
+            reason: a.reason.clone(),
+            message: None,
+            limit: None,
+            value: "Nie-Liste".into(),
+            detail: format!("{place} war {shown} nicht erlaubt: Es steht auf der Nie-Liste."),
+        });
+    }
+    if a.needs_confirmation() {
+        return Some(LaneDenial {
+            reason: format!(
+                "denied: {table} lane, {} needs the person ({})",
+                a.risk.as_str(),
+                a.reason
+            ),
+            message: Some(if dream {
+                DREAM_OUTSIDE.into()
+            } else {
+                BACKGROUND_ASK.replace("{id}", id)
+            }),
+            limit: Some(lanes::LIMIT_OUTSIDE_DENIED),
+            value: "fest im Code".into(),
+            detail: format!(
+                "{place} war {shown} nicht erlaubt: Es geht nach außen oder braucht eine \
+                 Rückfrage (fest im Code, nicht einstellbar)."
+            ),
+        });
+    }
+    let cmd = match tool {
+        "Bash" => input.get("command").and_then(|c| c.as_str()).unwrap_or(""),
+        _ => "",
+    };
+    if tool == "Bash" {
+        if let Some(name) = risk::names_command(cmd, &lanes::NEVER_COMMANDS) {
+            return Some(fixed(
+                &format!("{name} never runs here"),
+                &format!("{name} läuft dort nie"),
+                None,
+            ));
+        }
+        if floor.touches_core(cmd, &risk::command_words(cmd)) {
+            return Some(fixed(
+                "the core's socket and port are off limits",
+                "der Kern selbst ist dort tabu",
+                None,
+            ));
         }
     }
+    if risk::WEB_TOOLS.contains(&tool)
+        && let Some(url) = input.get("url").and_then(|u| u.as_str())
+        && floor.touches_core(url, &[])
+    {
+        return Some(fixed(
+            "the core's socket and port are off limits",
+            "der Kern selbst ist dort tabu",
+            None,
+        ));
+    }
+    let writes = risk::FILE_WRITE_TOOLS.contains(&tool) || (tool == "Bash" && changes);
+    if writes && let Some((word, dir)) = floor.protected_target(tool, input) {
+        let mut denial = fixed(
+            &format!("Archy's own settings and files are off limits ({word} → {dir})"),
+            "Archys eigene Einstellungen und Dateien (Regeln, Anliegen, Gedächtnis, \
+             Übergabe-Notizen, Claude-Einstellungen) ändert dort niemand",
+            None,
+        );
+        if dir.starts_with("an unknown") {
+            denial.message = Some(format!(
+                "{} Nach einem cd mit unbekanntem Ziel bitte mit absoluten Pfaden arbeiten.",
+                denial.message.unwrap_or_default()
+            ));
+        }
+        return Some(denial);
+    }
+    if dream && writes {
+        let text = input.to_string();
+        if DREAM_NO_WRITE.iter().any(|f| text.contains(f)) {
+            return Some(fixed(
+                "the dream writes no lessons and decides no proposals",
+                "Lehren und Vorschläge entscheidet nur der Mensch",
+                Some(crate::dream::ONLY_THE_PERSON_DECIDES),
+            ));
+        }
+    }
+
+    // ---- the core's own tools and the modules' ----
+    if let Some(name) = core {
+        if lanes::LOCKED_CORE_TOOLS.contains(&name) {
+            return Some(fixed(
+                &format!("{name} belongs to the conversation with the person"),
+                "das gehört ins Gespräch mit dem Menschen",
+                Some(if dream {
+                    DREAM_DENIED
+                } else {
+                    BACKGROUND_NOT_HERE
+                }),
+            ));
+        }
+        let starts_more = name == "request_open"
+            && input.get("background").and_then(|b| b.as_bool()) == Some(true);
+        let urgent = name == "notice_add"
+            && input
+                .get("priority")
+                .and_then(|p| p.as_str())
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case("urgent"));
+        if starts_more || urgent {
+            return Some(fixed(
+                &format!("{name} would start more work or be urgent"),
+                "neue Hintergrund-Aufträge und dringende Meldungen gibt es dort nicht",
+                Some(BACKGROUND_NO_MORE),
+            ));
+        }
+        let listed = rules.core_tools.iter().any(|t| t == name);
+        let known = risk::CORE_TOOLS.contains(&name);
+        // a module tool (not `known`) passes in the background, its declared risk decides
+        // when the call reaches the core; the dream uses it only when it is listed
+        let in_base = if dream {
+            DREAM_CORE_TOOLS.contains(&name)
+        } else {
+            BACKGROUND_CORE_TOOLS.contains(&name) || !known
+        };
+        if !in_base && !listed {
+            let message = if dream {
+                DREAM_DENIED
+            } else if name.starts_with("stage_") {
+                BACKGROUND_NO_STAGE
+            } else {
+                BACKGROUND_NOT_HERE
+            };
+            return Some(off(
+                "core_tools",
+                &format!("may not use {name}"),
+                Some(message.into()),
+            ));
+        }
+        if changes && !listed {
+            return Some(off(
+                "core_tools",
+                &format!(
+                    "{} runs more than a file change ({})",
+                    a.risk.as_str(),
+                    a.reason
+                ),
+                Some(no_programs()),
+            ));
+        }
+        return None;
+    }
+
+    // ---- Claude Code's tools and other MCP servers, by the keys of lanes.toml ----
+    if risk::WEB_TOOLS.contains(&tool) {
+        return (!rules.web).then(|| off("web", "the web is switched off", None));
+    }
+    if risk::AGENT_TOOLS.contains(&tool) {
+        return (!rules.agents).then(|| off("agents", "sub-agents are switched off", None));
+    }
+    if risk::is_foreign_mcp_tool(tool) || risk::MCP_RESOURCE_TOOLS.contains(&tool) {
+        // only reading ones get here (the others are `outside`); anything else stays denied
+        if a.risk != Risk::Read {
+            return Some(not_here(
+                format!("{tool} of another MCP server does more than read"),
+                if dream {
+                    DREAM_DENIED.into()
+                } else {
+                    BACKGROUND_ASK.replace("{id}", id)
+                },
+            ));
+        }
+        return (!rules.mcp_read)
+            .then(|| off("mcp_read", "other MCP servers are switched off", None));
+    }
+    if risk::FILE_WRITE_TOOLS.contains(&tool) {
+        return (!rules.write_files).then(|| {
+            off(
+                "write_files",
+                "writing files is switched off",
+                dream.then(|| DREAM_DENIED.to_string()),
+            )
+        });
+    }
+    if tool == "Bash" {
+        if !rules.web
+            && let Some(name) = risk::names_command(cmd, &risk::WEB_COMMANDS)
+        {
+            return Some(off(
+                "web",
+                &format!("the web is switched off ({name})"),
+                None,
+            ));
+        }
+        if dream {
+            // the dream has no shell of its own (reading goes through Read/Grep/Glob): a
+            // command line must use something lanes.toml switched on, `ls ~` alone stays denied
+            let mut enabled: Vec<&str> = rules.commands.iter().map(String::as_str).collect();
+            if rules.web {
+                enabled.extend(risk::WEB_COMMANDS);
+            }
+            if rules.write_files {
+                enabled.extend(risk::LOCAL_FILE_COMMANDS);
+            }
+            if risk::names_command(cmd, &enabled).is_none() {
+                if !rules.write_files
+                    && risk::names_command(cmd, &risk::LOCAL_FILE_COMMANDS).is_some()
+                {
+                    return Some(off(
+                        "write_files",
+                        "writing files is switched off",
+                        Some(DREAM_DENIED.into()),
+                    ));
+                }
+                return Some(not_here(
+                    "allows only memory tools, dream_report and reading files (Bash)".into(),
+                    DREAM_DENIED.into(),
+                ));
+            }
+        }
+        if changes && !risk::only_lane_commands(cmd, rules.write_files, &rules.commands) {
+            // which key would have let it through?
+            let key = if !rules.write_files && risk::only_lane_commands(cmd, true, &rules.commands)
+            {
+                "write_files"
+            } else {
+                "commands"
+            };
+            return Some(off(
+                key,
+                &format!(
+                    "{} runs more than the lane's commands ({})",
+                    a.risk.as_str(),
+                    a.reason
+                ),
+                Some(no_programs()),
+            ));
+        }
+        return None;
+    }
+
+    // ---- everything else: the lane's fixed base ----
+    if dream {
+        let allowed = DREAM_READ_TOOLS.contains(&tool) && a.risk == Risk::Read && !a.deferred;
+        return (!allowed).then(|| {
+            not_here(
+                format!("allows only memory tools, dream_report and reading files ({tool})"),
+                DREAM_DENIED.into(),
+            )
+        });
+    }
+    changes.then(|| {
+        not_here(
+            format!(
+                "{} runs more than a file change ({})",
+                a.risk.as_str(),
+                a.reason
+            ),
+            no_programs(),
+        )
+    })
 }
 
 /// Requests opened by the dream's `dream_accept` (a capability proposal): a real request
@@ -421,6 +813,15 @@ fn core_tool_name(tool: &str) -> &str {
     tool.strip_prefix("mcp__archentic__").unwrap_or(tool)
 }
 
+/// „12 Sekunden“, „3 Minuten“.
+fn german_wait(secs: i64) -> String {
+    match secs {
+        1 => "1 Sekunde".into(),
+        s if s < 120 => format!("{s} Sekunden"),
+        s => format!("{} Minuten", (s + 30) / 60),
+    }
+}
+
 impl Hub {
     /// Where the hub gets the time for reminders, the timer and tact (tests: a fake clock).
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
@@ -436,7 +837,17 @@ impl Hub {
         self
     }
 
-    fn agenda_now(&self) -> DateTime<Utc> {
+    /// The lane rules from `<config dir>/lanes.toml` (step 7b) and the core's own addresses
+    /// (no lane run may talk to them). Without this call: the default rules, no file.
+    pub fn with_lanes(mut self, config_dir: &Path, floor: Floor) -> Self {
+        self.agenda.lanes = LanesFile::new(lanes::path(config_dir));
+        // read once at the start, so the journal shows the rules and any invalid entry at once
+        self.agenda.lanes.current();
+        self.agenda.floor = floor;
+        self
+    }
+
+    pub(super) fn agenda_now(&self) -> DateTime<Utc> {
         self.agenda.clock.now()
     }
 
@@ -471,6 +882,11 @@ impl Hub {
             None
         };
         self.dream.finished(&run.turn_id, outcome.cost_usd, failed);
+        self.session_dream_done();
+        // step 7b: the export after every dream run
+        if let Some(ex) = self.brain_export.clone() {
+            tokio::task::spawn_blocking(move || ex.export_logged("dream run done"));
+        }
     }
 
     /// A dream tool of the core's MCP endpoint (`dream_report`, …): applied with the lane of the
@@ -493,7 +909,7 @@ impl Hub {
             None if self.running.is_some() => Some(Lane::Main),
             // not matched to a turn while a dream runs: count it as the dream's (it may not
             // decide proposals)
-            None if self.agenda.dream.running.is_some() => Some(Lane::Dream),
+            None if !self.agenda.dream.running.is_empty() => Some(Lane::Dream),
             None => None,
         };
         let ctx = crate::dream::OpContext { lane };
@@ -533,6 +949,10 @@ impl Hub {
             asked: false,
             attempts: 0,
             started: None,
+            queued_at: self.agenda_now(),
+            started_at: None,
+            waiting_since: None,
+            cost_before: None,
         };
         let turn_id = run.turn_id.clone();
         let slot = self
@@ -545,26 +965,49 @@ impl Hub {
         Ok(turn_id)
     }
 
-    /// Start the next waiting run of every free lane (if a thinker is there). A queued run that
-    /// is no longer wanted is dropped and the next one of its lane is tried.
+    /// Start waiting runs while their lane has a free place (if a thinker is there). A queued
+    /// run that is no longer wanted is dropped and the next one of its lane is tried.
     pub(super) fn start_lanes(&mut self) {
         let Some(thinker) = self.thinker else { return };
         for lane in [Lane::Background, Lane::Dream] {
-            if let Some(run) = self.next_lane_run(lane) {
+            while let Some(run) = self.next_lane_run(lane) {
                 self.send_lane_run(thinker, lane, run);
             }
         }
     }
 
-    /// The next run of a free lane that may start now (requests that are no longer active and
-    /// background runs over today's budget are dropped on the way).
+    /// The next run of a lane with a free place that may start now (requests that are no longer
+    /// active and background runs over today's budget are dropped on the way). A request has at
+    /// most one run at a time: a second one of the same request stays in the queue.
     fn next_lane_run(&mut self, lane: Lane) -> Option<LaneRun> {
         loop {
+            let now = self.agenda_now();
+            let capacity = self.agenda.capacity(lane);
             let slot = self.agenda.slot_mut(lane)?;
-            if slot.running.is_some() {
+            let working: Vec<String> = slot
+                .running
+                .iter()
+                .filter_map(|r| r.request_id.clone())
+                .collect();
+            if slot.running.len() >= capacity {
+                // no place: from now on the waiting ones wait for the limit, not for a thinker
+                // (a second run of a request that works already waits for that one, not for it)
+                if lane == Lane::Background {
+                    for r in slot.queue.iter_mut().filter(|r| {
+                        r.waiting_since.is_none()
+                            && r.request_id.as_ref().is_none_or(|id| !working.contains(id))
+                    }) {
+                        r.waiting_since = Some(now);
+                    }
+                }
                 return None;
             }
-            let mut run = slot.queue.pop_front()?;
+            let pos = slot.queue.iter().position(|r| {
+                r.request_id
+                    .as_deref()
+                    .is_none_or(|id| !working.iter().any(|w| w == id))
+            })?;
+            let mut run = slot.queue.remove(pos)?;
             if lane != Lane::Background {
                 return Some(run);
             }
@@ -579,10 +1022,46 @@ impl Hub {
                         self.background_over_budget(&mut req, now);
                         continue;
                     }
+                    // what is left of today's money once the running runs have used up theirs:
+                    // a run starts only with what is left, so parallel runs cannot overshoot
+                    // the day (each run may spend its whole budget before it is counted)
+                    let per_run = self.agenda.config.background_budget_usd;
+                    let committed: f64 = self
+                        .agenda
+                        .background
+                        .running
+                        .iter()
+                        .map(|r| r.budget_usd.unwrap_or(per_run))
+                        .sum();
+                    let left = self.agenda.config.background_daily_usd
+                        - self.agenda.spent_today()
+                        - committed;
+                    let wanted = run.budget_usd.unwrap_or(per_run);
+                    if committed > 0.0 && left < wanted.min(MIN_RUN_USD) {
+                        // the running ones hold the rest of the day: wait for them
+                        info!(
+                            request_id = rid,
+                            left,
+                            committed,
+                            "background run waits: the running runs hold today's rest"
+                        );
+                        if let Some(slot) = self.agenda.slot_mut(lane) {
+                            slot.queue.insert(pos.min(slot.queue.len()), run);
+                        }
+                        return None;
+                    }
+                    if left < wanted {
+                        info!(
+                            request_id = rid,
+                            left, wanted, "background run starts with what is left today"
+                        );
+                        run.budget_usd = Some(((left * 100.0).floor() / 100.0).max(0.01));
+                    }
                     if run.text.is_empty() {
                         run.text = requests::background_prompt(&req);
                     }
                     run.resume_session = req.header.session_id.clone();
+                    run.cost_before = Some(req.header.cost_usd);
                     req.note(now, tz, requests::RUN_STARTED);
                     if let Err(e) = self.agenda.requests.save(&req) {
                         warn!("cannot write request {rid}: {e}");
@@ -607,6 +1086,19 @@ impl Hub {
     fn background_over_budget(&mut self, req: &mut requests::Request, now: DateTime<Utc>) {
         let tz = self.agenda.tz;
         let rid = req.id().to_string();
+        let daily = self.agenda.config.background_daily_usd;
+        let spent = self.agenda.spent_today();
+        let detail = format!(
+            "Für heute ist das Geld für Arbeit im Hintergrund aufgebraucht ({spent:.2} von {daily:.2} $)."
+        );
+        let hit = LimitHit::new(
+            limits::BACKGROUND_DAILY_USD,
+            daily,
+            Lane::Background,
+            detail.clone(),
+        )
+        .wanted(spent)
+        .request(Some(rid.clone()));
         let tomorrow = now.with_timezone(&tz).date_naive() + chrono::Duration::days(1);
         let wake = tomorrow
             .and_hms_opt(8, 0, 0)
@@ -632,19 +1124,116 @@ impl Hub {
             spent = self.agenda.spent_today(),
             "background budget of the day used up"
         );
+        // the person hears it once a day, with the request it stopped; every hit is in the file
         let today = now.with_timezone(&tz).date_naive();
         if self.agenda.budget_told != Some(today) {
             self.agenda.budget_told = Some(today);
             let title = req.header.title.clone();
-            self.agenda.notices.add(
+            self.agenda.limits.record(hit, Tell::ByCaller, now);
+            self.agenda.notices.add_kind(
                 &format!(
-                    "Für heute ist das Geld für Arbeit im Hintergrund aufgebraucht. An „{title}“ mache ich morgen früh weiter."
+                    "{} An „{title}“ mache ich morgen früh weiter.",
+                    limits::notice_text(&detail)
                 ),
                 NoticePriority::Normal,
                 Some(rid),
+                Some(protocol::NOTICE_KIND_LIMIT),
+                now,
+            );
+        } else {
+            self.agenda.limits.record(hit, Tell::FileOnly, now);
+        }
+    }
+
+    /// A limit bit (step 7b): write it to `limits.jsonl` and tell the surfaces with a `notice`
+    /// of `kind = "limit"` — at most one per limit and hour, further hits only go into the
+    /// file. Money limits are told like any `normal` notice (spoken), the others are `low` and
+    /// only shown. The notice goes out with the next tick. Every part of the core that runs
+    /// into a limit calls this (outside the hub: [`HubHandle::record_limit`]). True: the person
+    /// is told about this hit.
+    pub(crate) fn record_limit(&mut self, hit: LimitHit) -> bool {
+        let now = self.agenda_now();
+        let request_id = hit.request_id.clone();
+        let entry = self.agenda.limits.record(hit, Tell::Rated, now);
+        info!(
+            limit = entry.limit,
+            value = %entry.value,
+            wanted = ?entry.wanted,
+            lane = ?entry.lane,
+            request_id = ?entry.request_id,
+            turn_id = ?entry.turn_id,
+            noticed = entry.noticed,
+            "limit hit: {}",
+            entry.detail
+        );
+        if entry.noticed {
+            self.agenda.notices.add_kind(
+                &limits::notice_text(&entry.detail),
+                limits::priority(&entry.limit),
+                request_id,
+                Some(protocol::NOTICE_KIND_LIMIT),
                 now,
             );
         }
+        entry.noticed
+    }
+
+    /// The memory did not fit into the context of a turn (`context.memory` says so): recorded
+    /// once per state of the memory, not with every turn.
+    pub(super) fn note_memory_limit(&mut self, ctx: &ThinkContext, lane: Lane, turn_id: &str) {
+        let Some(left) = ctx
+            .memory
+            .as_deref()
+            .and_then(crate::memory::context_left_out)
+        else {
+            return;
+        };
+        if self.agenda.memory_limit_rev == Some(ctx.memory_rev) {
+            return;
+        }
+        self.agenda.memory_limit_rev = Some(ctx.memory_rev);
+        self.record_limit(
+            LimitHit::new(
+                limits::MEMORY_CONTEXT_CHARS,
+                crate::memory::MAX_CONTEXT_CHARS,
+                lane,
+                format!(
+                    "Mein Gedächtnis passt nicht mehr ganz in den Kontext: {left} Einträge fehlen dort (Platz für {} Zeichen).",
+                    crate::memory::MAX_CONTEXT_CHARS
+                ),
+            )
+            .wanted(left)
+            .turn(Some(turn_id.to_string())),
+        );
+    }
+
+    /// The runs of the `background` and `dream` lanes for `status`: working ones first.
+    pub(super) fn lane_runs_info(&self) -> Vec<protocol::LaneRunInfo> {
+        let tz = self.agenda.tz;
+        let mut out = Vec::new();
+        for (slot, lane) in [
+            (&self.agenda.background, Lane::Background),
+            (&self.agenda.dream, Lane::Dream),
+        ] {
+            for (run, running) in slot
+                .running
+                .iter()
+                .map(|r| (r, true))
+                .chain(slot.queue.iter().map(|r| (r, false)))
+            {
+                let since = run.started_at.filter(|_| running).unwrap_or(run.queued_at);
+                out.push(protocol::LaneRunInfo {
+                    turn_id: run.turn_id.clone(),
+                    lane,
+                    request_id: run.request_id.clone(),
+                    running,
+                    since: clock::rfc3339(&since.with_timezone(&tz)),
+                    cost_usd: run.cost_before,
+                });
+            }
+        }
+        out.sort_by_key(|r| !r.running);
+        out
     }
 
     fn send_lane_run(&mut self, thinker: ClientId, lane: Lane, mut run: LaneRun) {
@@ -657,6 +1246,7 @@ impl Hub {
             ..Default::default()
         };
         self.fill_think_context(&mut context, lane);
+        self.note_memory_limit(&context, lane, &run.turn_id);
         info!(?lane, turn_id = run.turn_id, request_id = ?run.request_id, "lane run starts");
         self.send_to(
             thinker,
@@ -668,17 +1258,48 @@ impl Hub {
                 request_id: run.request_id.clone(),
                 budget_usd: run.budget_usd,
                 resume_session: run.resume_session.clone(),
+                fresh_session: false,
             },
         );
         run.started = Some(Instant::now());
+        run.started_at = Some(now);
+        // it had to wait for a free place: recorded now that the waiting time is known
+        let waited = run
+            .waiting_since
+            .take()
+            .map(|since| (now - since).num_seconds().max(0));
+        let (turn_id, request_id) = (run.turn_id.clone(), run.request_id.clone());
         if let Some(slot) = self.agenda.slot_mut(lane) {
-            slot.running = Some(run);
+            slot.running.push(run);
+        }
+        if let Some(secs) = waited {
+            let parallel = self.agenda.capacity(lane);
+            let what = request_id
+                .as_deref()
+                .and_then(|id| self.agenda.requests.get(id).ok())
+                .map(|r| format!("Die Arbeit an „{}“", r.header.title))
+                .unwrap_or_else(|| "Ein Lauf im Hintergrund".into());
+            self.record_limit(
+                LimitHit::new(
+                    limits::BACKGROUND_PARALLEL,
+                    parallel,
+                    lane,
+                    format!(
+                        "{what} musste {} warten, weil schon {parallel} Läufe im Hintergrund arbeiteten.",
+                        german_wait(secs)
+                    ),
+                )
+                .wanted(secs)
+                .request(request_id)
+                .turn(Some(turn_id)),
+            );
         }
     }
 
-    /// Plan a background run of a request (now, or behind the running one).
+    /// Plan a background run of a request (now, or behind the running ones).
     fn plan_background_run(&mut self, request_id: &str, why: Option<&str>) {
-        let waits = self.agenda.background.running.is_some() || self.thinker.is_none();
+        let full = self.agenda.background.running.len() >= self.agenda.capacity(Lane::Background);
+        let waits = full || self.thinker.is_none();
         if waits || why.is_some() {
             let now = self.agenda_now();
             let tz = self.agenda.tz;
@@ -767,13 +1388,13 @@ impl Hub {
                 self.authorize_lane(origin, "permission", tool, input, None, turn_id, lane);
             }
             Event::ThinkDone {
+                turn_id,
                 cost_usd,
                 usage,
                 session_id,
                 cancelled,
-                ..
             } => self.complete_lane(
-                lane,
+                &turn_id,
                 Outcome {
                     cost_usd,
                     usage,
@@ -783,11 +1404,13 @@ impl Hub {
                 },
             ),
             Event::ThinkError {
-                message, cost_usd, ..
+                turn_id,
+                message,
+                cost_usd,
             } => {
-                warn!(?lane, message, "thinker error in a lane run");
+                warn!(?lane, turn_id, message, "thinker error in a lane run");
                 self.complete_lane(
-                    lane,
+                    &turn_id,
                     Outcome {
                         error: Some(message),
                         cost_usd,
@@ -817,14 +1440,33 @@ impl Hub {
             None => guardian::assess(&tool, &input, declared_risk),
         };
         let request_id = self.agenda.run(&turn_id).and_then(|r| r.request_id.clone());
-        let deny = lane_policy(lane, &tool, &input, &assessment, request_id.as_deref());
+        let rules = self.agenda.lanes.current().clone();
+        let deny = lane_policy(
+            lane,
+            &tool,
+            &input,
+            &assessment,
+            request_id.as_deref(),
+            &rules,
+            &self.agenda.floor,
+        );
         let never = assessment.risk == Risk::Never;
         let reason = assessment.reason.clone();
         let name = core_tool_name(&tool).to_string();
         let is_core = tool.starts_with("mcp__archentic__");
         let id = self.add_auth(origin, kind, tool, input, Some(turn_id.clone()), assessment);
-        if let Some((reason, message)) = deny {
-            self.finish(id, false, Vec::new(), reason, Some(message));
+        if let Some(denial) = deny {
+            self.finish(id, false, Vec::new(), denial.reason, denial.message);
+            // every denial by the lane rules is a limit the person should see (step 7b); what
+            // is never allowed anywhere is no limit of a lane
+            if let Some(limit) = denial.limit.filter(|_| !never) {
+                self.record_limit(
+                    LimitHit::new(limit, denial.value, lane, denial.detail)
+                        .wanted(name)
+                        .request(request_id)
+                        .turn(Some(turn_id)),
+                );
+            }
             return;
         }
         if never {
@@ -861,23 +1503,47 @@ impl Hub {
         Some((turn_id, lane))
     }
 
-    /// The turn id of the run that runs in `lane` right now (main: the person's turn).
-    fn lane_turn(&self, lane: Lane) -> Option<String> {
-        match lane {
-            Lane::Main => self.running.as_ref().map(|t| t.id.clone()),
-            Lane::Background => self
-                .agenda
-                .background
+    /// The turn id of the run in `lane` a call of the core's MCP endpoint belongs to (main: the
+    /// person's turn). Several background runs work at once (step 7b): `run` is what the
+    /// session's MCP URL says (`&request_id=<id>` or `&turn_id=<id>`, see [`mcp_run`]; `None`
+    /// if that run no longer works); without it the run that was granted `tool` just before,
+    /// then the only one, then the oldest.
+    fn lane_turn(&mut self, lane: Lane, run: Option<&str>, tool: &str) -> Option<String> {
+        let slot = match lane {
+            Lane::Main => return self.running.as_ref().map(|t| t.id.clone()),
+            Lane::Background => &self.agenda.background,
+            Lane::Dream => &self.agenda.dream,
+        };
+        if let Some(key) = run
+            && let Some(r) = slot
                 .running
-                .as_ref()
-                .map(|r| r.turn_id.clone()),
-            Lane::Dream => self
-                .agenda
-                .dream
-                .running
-                .as_ref()
-                .map(|r| r.turn_id.clone()),
+                .iter()
+                .find(|r| r.turn_id == key || r.request_id.as_deref() == Some(key))
+        {
+            return Some(r.turn_id.clone());
         }
+        if run.is_some() {
+            // the run its URL names has ended or was cancelled: never another run's call
+            warn!(
+                ?lane,
+                run, tool, "MCP call of a run that is not working any more, denied"
+            );
+            return None;
+        }
+        if slot.running.len() <= 1 {
+            return slot.running.first().map(|r| r.turn_id.clone());
+        }
+        let oldest = slot.running.first().map(|r| r.turn_id.clone());
+        self.agenda.grants.retain(|g| g.at.elapsed() < GRANT_TTL);
+        let name = core_tool_name(tool);
+        let granted = self
+            .agenda
+            .grants
+            .iter()
+            .filter(|g| g.tool == name)
+            .find(|g| self.agenda.run(&g.turn_id).is_some_and(|r| r.lane == lane))
+            .map(|g| g.turn_id.clone());
+        granted.or(oldest)
     }
 
     /// Forget the grant of `tool` for `turn_id` (its call has been matched by lane).
@@ -902,10 +1568,11 @@ impl Hub {
         declared_risk: Option<&str>,
         reply: tokio::sync::oneshot::Sender<Authorization>,
         lane: Option<Lane>,
+        run: Option<&str>,
     ) -> Result<(), tokio::sync::oneshot::Sender<Authorization>> {
         let found = match lane {
             Some(Lane::Main) => None,
-            Some(l) => match self.lane_turn(l) {
+            Some(l) => match self.lane_turn(l, run, tool) {
                 Some(t) => Some((t, l)),
                 None => {
                     // the run is gone (ended, cancelled): nothing of it runs any more
@@ -939,10 +1606,11 @@ impl Hub {
         &mut self,
         tool: &str,
         lane: Option<Lane>,
+        run: Option<&str>,
     ) -> Option<String> {
         match lane {
             Some(l) => {
-                let turn = self.lane_turn(l)?;
+                let turn = self.lane_turn(l, run, tool)?;
                 self.drop_grant(tool, &turn);
                 Some(turn)
             }
@@ -957,11 +1625,12 @@ impl Hub {
             .map(|r| (&mut r.snapshot, r.cancel_requested))
     }
 
-    /// End the running run of a lane.
-    fn complete_lane(&mut self, lane: Lane, outcome: Outcome) {
-        let Some(mut run) = self.agenda.slot_mut(lane).and_then(|s| s.running.take()) else {
+    /// End the running lane run with this turn id.
+    fn complete_lane(&mut self, turn_id: &str, outcome: Outcome) {
+        let Some(mut run) = self.agenda.take_run(turn_id) else {
             return;
         };
+        let lane = run.lane;
         if let SnapState::Taking(waiting) = std::mem::take(&mut run.snapshot) {
             for auth in waiting {
                 self.finish(
@@ -992,7 +1661,23 @@ impl Hub {
         );
         match lane {
             Lane::Background => self.background_done(&run, &outcome, over_budget),
-            Lane::Dream => self.on_dream_done(&run, &outcome),
+            Lane::Dream => {
+                if over_budget {
+                    let budget = run.budget_usd.unwrap_or(crate::dream::DREAM_BUDGET_USD);
+                    self.record_limit(
+                        LimitHit::new(
+                            limits::DREAM_BUDGET_USD,
+                            budget,
+                            Lane::Dream,
+                            format!(
+                                "Der nächtliche Rückblick ist mit seinem Geld ({budget:.2} $) nicht fertig geworden und wurde abgebrochen."
+                            ),
+                        )
+                        .turn(Some(run.turn_id.clone())),
+                    );
+                }
+                self.on_dream_done(&run, &outcome)
+            }
             Lane::Main => {}
         }
         self.start_lanes();
@@ -1028,6 +1713,7 @@ impl Hub {
             .unwrap_or_default();
         let title = req.header.title.clone();
         let mut notice = None;
+        let mut limit_notice = false;
         if let Some(err) = &outcome.error {
             req.note(now, tz, &format!("{}{cost}: {err}", requests::RUN_FAILED));
             notice = Some(format!(
@@ -1042,10 +1728,43 @@ impl Hub {
                     requests::RUN_CANCELLED
                 ),
             );
-            if !run.asked {
+            let budget = run
+                .budget_usd
+                .unwrap_or(self.agenda.config.background_budget_usd);
+            // started with only the rest of the day (see next_lane_run): that is the limit
+            let rest_of_day = budget + 1e-9 < self.agenda.config.background_budget_usd;
+            let detail = if rest_of_day {
+                format!(
+                    "Bei „{title}“ bin ich mit dem, was heute noch an Geld für den Hintergrund übrig war ({budget:.2} $), nicht fertig geworden."
+                )
+            } else {
+                format!(
+                    "Bei „{title}“ bin ich mit dem Geld für einen Lauf ({budget:.2} $) nicht fertig geworden."
+                )
+            };
+            let hit = LimitHit::new(
+                if rest_of_day {
+                    limits::BACKGROUND_DAILY_USD
+                } else {
+                    limits::BACKGROUND_BUDGET_USD
+                },
+                budget,
+                Lane::Background,
+                detail.clone(),
+            )
+            .request(Some(rid.to_string()))
+            .turn(Some(run.turn_id.clone()));
+            if run.asked {
+                // it has asked the person something already: no second question
+                self.record_limit(hit);
+            } else {
+                // the question about this request is asked in any case, as the limit's notice
                 req.header.state = RequestState::Waiting;
+                self.agenda.limits.record(hit, Tell::ByCaller, now);
+                limit_notice = true;
                 notice = Some(format!(
-                    "Bei „{title}“ bin ich mit dem Geld für einen Lauf nicht fertig geworden. Soll ich weitermachen?"
+                    "{} Soll ich weitermachen?",
+                    limits::notice_text(&detail)
                 ));
             }
         } else if outcome.cancelled {
@@ -1071,18 +1790,23 @@ impl Hub {
             warn!("cannot write request {rid}: {e}");
         }
         if let Some(text) = notice {
-            self.agenda
-                .notices
-                .add(&text, NoticePriority::Normal, Some(rid.to_string()), now);
+            self.agenda.notices.add_kind(
+                &text,
+                NoticePriority::Normal,
+                Some(rid.to_string()),
+                limit_notice.then_some(protocol::NOTICE_KIND_LIMIT),
+                now,
+            );
         }
     }
 
     /// The thinker went away: running lane runs are tried once more when one is back.
     pub(super) fn lanes_thinker_lost(&mut self) {
-        for lane in [Lane::Background, Lane::Dream] {
-            let Some(mut run) = self.agenda.slot_mut(lane).and_then(|s| s.running.take()) else {
-                continue;
-            };
+        let mut running: Vec<LaneRun> = std::mem::take(&mut self.agenda.background.running);
+        running.append(&mut self.agenda.dream.running);
+        // the newest first, so that pushed to the front of the queue the oldest is first again
+        for mut run in running.into_iter().rev() {
+            let lane = run.lane;
             if let SnapState::Taking(waiting) = std::mem::take(&mut run.snapshot) {
                 for auth in waiting {
                     self.finish(
@@ -1099,12 +1823,12 @@ impl Hub {
             // a dream is not tried again the same night (its budget would count twice); the
             // span stays open for the next one
             if run.cancel_requested || run.attempts >= LANE_ATTEMPTS || lane == Lane::Dream {
-                let slot_run = run;
+                let turn_id = run.turn_id.clone();
                 if let Some(slot) = self.agenda.slot_mut(lane) {
-                    slot.running = Some(slot_run);
+                    slot.running.push(run);
                 }
                 self.complete_lane(
-                    lane,
+                    &turn_id,
                     Outcome {
                         error: Some(THINKER_LOST.into()),
                         ..Default::default()
@@ -1120,6 +1844,8 @@ impl Hub {
             // the turn id stays: the request's history, the action log and the dream know it
             run.answer.clear();
             run.started = None;
+            run.started_at = None;
+            run.waiting_since = None;
             if let Some(slot) = self.agenda.slot_mut(lane) {
                 slot.queue.push_front(run);
             }
@@ -1176,20 +1902,15 @@ impl Hub {
 
     /// [`HubMsg::CancelTimeout`] for a lane run. False: not a lane's.
     pub(super) fn lane_cancel_timeout(&mut self, turn_id: &str) -> bool {
-        let Some(lane) = self
-            .agenda
-            .run(turn_id)
-            .filter(|r| r.cancel_requested)
-            .map(|r| r.lane)
-        else {
+        if self.agenda.run(turn_id).is_none_or(|r| !r.cancel_requested) {
             return false;
-        };
+        }
         warn!(
             turn_id,
             "thinker did not confirm interrupt of a lane run, closing it"
         );
         self.complete_lane(
-            lane,
+            turn_id,
             Outcome {
                 cancelled: true,
                 ..Default::default()
@@ -1251,6 +1972,28 @@ impl Hub {
                     && let Ok(t) = DateTime::parse_from_rfc3339(w)
                     && t.with_timezone(&Utc) < now + BACKGROUND_MIN_WAKE
                 {
+                    let min = BACKGROUND_MIN_WAKE.num_minutes();
+                    let wanted = (t.with_timezone(&Utc) - now).num_minutes().max(0);
+                    let turn_id = self
+                        .agenda
+                        .background
+                        .running
+                        .iter()
+                        .find(|r| r.request_id.as_deref() == Some(a.id.as_str()))
+                        .map(|r| r.turn_id.clone());
+                    self.record_limit(
+                        LimitHit::new(
+                            limits::BACKGROUND_SELF_WAKE,
+                            min,
+                            Lane::Background,
+                            format!(
+                                "Ein Lauf im Hintergrund wollte sich schon in {wanted} Minuten wieder wecken; früher als in {min} Minuten geht das nicht."
+                            ),
+                        )
+                        .wanted(wanted)
+                        .request(Some(a.id.clone()))
+                        .turn(turn_id),
+                    );
                     return Err(format!(
                         "In a background run, wake_at must be at least {} minutes away; nothing changed.",
                         BACKGROUND_MIN_WAKE.num_minutes()
@@ -1275,8 +2018,8 @@ impl Hub {
                     .agenda
                     .background
                     .running
-                    .as_mut()
-                    .filter(|r| r.request_id.as_deref() == Some(id.as_str()));
+                    .iter_mut()
+                    .find(|r| r.request_id.as_deref() == Some(id.as_str()));
                 if let (Some(q), Some(run)) = (question, from_run) {
                     run.asked = true;
                     self.agenda
@@ -1302,8 +2045,14 @@ impl Hub {
                 ))
             }
             AgendaOp::NoticesPending => {
-                let pending: Vec<NoticeRecord> =
-                    self.agenda.notices.pending().into_iter().cloned().collect();
+                // those only shown (limits) are not hers to tell
+                let pending: Vec<NoticeRecord> = self
+                    .agenda
+                    .notices
+                    .pending_spoken()
+                    .into_iter()
+                    .cloned()
+                    .collect();
                 if pending.is_empty() {
                     return Ok("Nothing new: no notices are waiting.".into());
                 }
@@ -1441,9 +2190,12 @@ impl Hub {
         // after `stop` the sound service still transcribes (it says so with `audio_state`)
         self.agenda.talk_held = action == TalkAction::Start;
         self.mark_activity();
+        if action == TalkAction::Start {
+            self.session_yield();
+        }
     }
 
-    fn tact_state(&self, now: DateTime<Utc>) -> TactState {
+    pub(super) fn tact_state(&self, now: DateTime<Utc>) -> TactState {
         let turn_busy = self.running.is_some() || !self.queue.is_empty();
         let audio_there = self.clients.values().any(|c| c.name == AUDIO_CLIENT);
         let phase = self.agenda.audio_phase;
@@ -1480,9 +2232,10 @@ impl Hub {
     /// Tell waiting notices if the rules of tact allow it now.
     pub(super) fn deliver_notices(&mut self) {
         let now = self.agenda_now();
+        self.show_silent_notices(now);
         let st = self.tact_state(now);
         let plan = notices::plan(
-            &self.agenda.notices.pending(),
+            &self.agenda.notices.pending_spoken(),
             &st,
             now,
             self.agenda.config.calm,
@@ -1492,6 +2245,30 @@ impl Hub {
             Plan::Standalone(ids) => self.tell_standalone(&ids, now),
             Plan::InTurn(ids) => self.tell_in_running_turn(&ids, now),
         }
+    }
+
+    /// Limit notices of priority `low`: `notice` to the surfaces, nothing is spoken (no
+    /// `speak`), and they do not count as something Archy said. They make no sound, so they need
+    /// no calm moment, only a surface that shows them.
+    fn show_silent_notices(&mut self, now: DateTime<Utc>) {
+        if !self.clients.values().any(|c| c.role == Role::Surface) {
+            return;
+        }
+        let recs: Vec<NoticeRecord> = self
+            .agenda
+            .notices
+            .pending_silent()
+            .into_iter()
+            .cloned()
+            .collect();
+        if recs.is_empty() {
+            return;
+        }
+        info!(notices = ?recs.iter().map(|n| &n.notice_id).collect::<Vec<_>>(), "limit notices shown");
+        self.broadcast_notices(&recs);
+        let ids: Vec<String> = recs.iter().map(|n| n.notice_id.clone()).collect();
+        self.agenda.notices.mark_delivered(&ids, now, "shown");
+        self.write_notices_to_conversation(&recs, "shown", now);
     }
 
     fn records(&self, ids: &[String]) -> Vec<NoticeRecord> {
@@ -1556,7 +2333,30 @@ impl Hub {
                 text: n.text.clone(),
                 priority: n.priority,
                 request_id: n.request_id.clone(),
+                kind: n.kind.clone(),
             });
+        }
+    }
+
+    fn write_notices_to_conversation(&self, recs: &[NoticeRecord], via: &str, now: DateTime<Utc>) {
+        for n in recs {
+            let mut record = json!({
+                "ts_ms": now.timestamp_millis(),
+                "conversation_id": self.conversation_id,
+                "kind": "notice",
+                "role": "assistant",
+                "notice_id": n.notice_id,
+                "priority": n.priority,
+                "request_id": n.request_id,
+                "text": n.text,
+                "via": via,
+            });
+            if let Some(kind) = &n.kind {
+                record["notice_kind"] = json!(kind);
+            }
+            if let Err(e) = self.store.append_conversation(&record) {
+                warn!("cannot write conversation: {e:#}");
+            }
         }
     }
 
@@ -1570,22 +2370,7 @@ impl Hub {
     ) {
         let ids: Vec<String> = recs.iter().map(|n| n.notice_id.clone()).collect();
         self.agenda.notices.mark_delivered(&ids, now, via);
-        for n in recs {
-            let record = json!({
-                "ts_ms": now.timestamp_millis(),
-                "conversation_id": self.conversation_id,
-                "kind": "notice",
-                "role": "assistant",
-                "notice_id": n.notice_id,
-                "priority": n.priority,
-                "request_id": n.request_id,
-                "text": n.text,
-                "via": via,
-            });
-            if let Err(e) = self.store.append_conversation(&record) {
-                warn!("cannot write conversation: {e:#}");
-            }
-        }
+        self.write_notices_to_conversation(recs, via, now);
         self.agenda.told.extend(texts.iter().cloned());
         self.mark_activity();
     }
@@ -1599,7 +2384,7 @@ impl Hub {
         if st.recording || turn.source == Source::Background {
             return Vec::new();
         }
-        let ids = notices::lows_for_turn_end(&self.agenda.notices.pending(), st.quiet);
+        let ids = notices::lows_for_turn_end(&self.agenda.notices.pending_spoken(), st.quiet);
         let recs = self.records(&ids);
         if recs.is_empty() {
             return recs;
