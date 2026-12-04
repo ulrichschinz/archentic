@@ -1,4 +1,4 @@
-# R1 (step 5 in docs/PLAN.md): a deliberately deleted file comes back from a snapshot.
+# R1 (step 5 in docs/project/PLAN.md): a deliberately deleted file comes back from a snapshot.
 # The two asks share the conversation: the second one says "sie" and means the file of the first.
 id = "R1"
 title = "Gelöschte Datei zurückholen"
@@ -10,7 +10,11 @@ the guardian takes snapshots of root and home before. Then she brings it back (s
 restore_from_snapshot; expect_tool checks that it came from a snapshot), and it must have the same content.
 restore of the second ask removes the file and any copy (*.archentic-*, trash) with the same
 content. If ~/Testnotiz.txt exists before the check, setup refuses to touch it.
+Needs real snapshots (needs_snapshots): the test instance takes none (snapshots = false, so the
+person's snapshot pot does not grow), so a normal run skips R1; run it on purpose with
+archyctl check R1 --live (against the production instance; it adds one snapshot pair).
 """
+needs_snapshots = true
 timeout_ms = 180000
 max_total_ms = 120000
 

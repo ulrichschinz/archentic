@@ -178,6 +178,7 @@ fn answer(f: &mut F, turn: &str, text: &str, context: u64) {
             },
             session_id: Some("sess-main".into()),
             cancelled: false,
+            tempo: None,
         },
     );
 }
@@ -454,6 +455,7 @@ async fn without_a_note_nothing_changes_and_the_core_tries_again_a_day_later() {
             usage: Usage::default(),
             session_id: Some("sess-main".into()),
             cancelled: true,
+            tempo: None,
         },
     );
     nothing_shown(&drain(&mut s));
@@ -527,6 +529,7 @@ async fn after_the_dream_with_a_little_calm() {
             usage: Usage::default(),
             session_id: None,
             cancelled: true,
+            tempo: None,
         },
     );
     let next = thinks(&drain(&mut t));
@@ -773,6 +776,7 @@ async fn an_interrupted_first_fresh_turn_does_not_start_a_second_fresh_session()
             usage: Usage::default(),
             session_id: Some("sess-new".into()),
             cancelled: true,
+            tempo: None,
         },
     );
     assert!(!f.hub.session.state.pending_fresh);

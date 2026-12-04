@@ -15,6 +15,9 @@ WorkingDirectory=@REPO@/services/thinker-claude
 ExecStart=/usr/bin/uv run --frozen thinker-claude
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
 Environment=PYTHONUNBUFFERED=1
+# No EnvironmentFile for secrets on purpose: the keys of other MCP servers stay out of the
+# environment of the CLI and of the commands Agent Archy runs. The header helper
+# (services/thinker-claude/mcp_headers.py) reads ~/.config/archentic/secrets.env itself.
 Restart=always
 RestartSec=2
 TimeoutStopSec=15

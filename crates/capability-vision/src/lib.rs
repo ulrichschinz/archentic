@@ -1,6 +1,6 @@
 //! archentic capability `vision`: an MCP server (streamable HTTP, default
 //! `127.0.0.1:8893/mcp`) with the tool `look`: one picture from the webcam, returned as MCP
-//! image content plus its path. Contract: `docs/plans/step6-contract.md` ("Fähigkeit vision"),
+//! image content plus its path. Contract: `docs/project/contracts/step6-contract.md` ("Fähigkeit vision"),
 //! module rules: `docs/MODULES.md`.
 
 pub mod config;

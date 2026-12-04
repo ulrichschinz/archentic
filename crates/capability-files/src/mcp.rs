@@ -30,9 +30,8 @@ pub const MAX_LIMIT: usize = 500;
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct FindArgs {
-    /// Words that must all occur in the file or folder name ("Weihnachten", "Rente Brief").
-    /// Case, umlaut spellings (ä/ae) and separators do not matter. Leave it out to search by
-    /// date only ("Fotos von Weihnachten" is a date, not a name: use from/to with every_year).
+    /// Words that must all occur in the file or folder name; case, ä/ae and separators do not
+    /// matter. Leave it out to search by date only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
     /// `photo`, `document` or `any` (default).
@@ -112,7 +111,7 @@ impl FilesMcp {
     }
 
     #[tool(
-        description = "Find the person's photos and documents by name and/or date in their usual folders (Bilder, Dokumente, Downloads, Schreibtisch, …). Photos are dated by when they were taken (EXIF), other files by their last change. \"Fotos von Weihnachten\" = kind photo, from 2025-12-24, to 2025-12-26, every_year true. Result: one line per file with date, kind, size, pixel size and absolute path, oldest first; put photos on the stage as a `gallery` card with these paths. Read-only; hidden folders and secrets are never searched."
+        description = "Find the person's photos and documents by name and/or date in their usual folders. One line per file with date, kind, size, pixel size and absolute path, oldest first. Read-only; hidden folders and secrets are never searched."
     )]
     async fn find(&self, Parameters(a): Parameters<FindArgs>) -> Result<String, String> {
         let r = find(&self.config, self.cache.clone(), &a).await;

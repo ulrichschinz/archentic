@@ -33,7 +33,9 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use archentic_shell::config::{ConfigWatcher, ShellConfig, config_path, css};
-use archentic_shell::display::{Display, Face, Figure, Input, StatusKind, TEXT_DETAILS, View};
+use archentic_shell::display::{
+    Display, Face, Figure, Input, StatusKind, TEXT_DETAILS, TEXT_WAITING, View,
+};
 use archentic_shell::stage;
 
 mod stage_surface;
@@ -105,6 +107,8 @@ struct Strip {
     question: gtk4::Label,
     answer: gtk4::Label,
     working: gtk4::Label,
+    /// The quiet working sign (tempo part B): pulsing dots while no text has come.
+    waiting: gtk4::Label,
     /// A limit Archy ran into (step 7b), with a brass border.
     limit: gtk4::Label,
     confirm_box: gtk4::Box,
@@ -180,6 +184,10 @@ impl Strip {
         let question = label("archy-question");
         let answer = label("archy-answer");
         let working = label("archy-working");
+        let waiting = label("archy-waiting");
+        waiting.set_text(TEXT_WAITING);
+        waiting.update_property(&[gtk4::accessible::Property::Label("Agent Archy arbeitet")]);
+        waiting.set_visible(false);
         let limit = label("archy-limit");
         let details_head = label("archy-details-head");
         let details = label("archy-details");
@@ -189,6 +197,7 @@ impl Strip {
         text_box.append(&question);
         text_box.append(&status);
         text_box.append(&answer);
+        text_box.append(&waiting);
         text_box.append(&working);
         text_box.append(&limit);
         text_box.append(&details_head);
@@ -253,6 +262,7 @@ impl Strip {
             question,
             answer,
             working,
+            waiting,
             limit,
             confirm_box,
             confirm_question,
@@ -280,6 +290,7 @@ impl Strip {
         set(&self.question, &view.question);
         set(&self.answer, &view.answer);
         set(&self.working, &view.working);
+        self.waiting.set_visible(view.waiting);
         set(&self.limit, &view.limit);
 
         match &view.confirm {

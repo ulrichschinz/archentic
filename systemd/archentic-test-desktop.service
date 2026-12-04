@@ -1,0 +1,20 @@
+# archentic test instance: capability "desktop" on 127.0.0.1:8992/mcp. It acts on the person's
+# real desktop (there is only one); the checks put back what they change. Its own files (shell
+# text size, desktop-base.json) are those of the test instance.
+[Unit]
+Description=archentic test desktop (MCP :8992)
+Documentation=file://@REPO@/docs/project/contracts/stufe0-contract.md
+PartOf=archentic-test.target
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/archentic-desktop
+Environment=ARCHENTIC_DESKTOP_ADDR=127.0.0.1:8992
+Environment=ARCHENTIC_CONFIG_DIR=%h/.config/archentic-test
+Environment=ARCHENTIC_DATA_DIR=%h/.local/share/archentic-test
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=10

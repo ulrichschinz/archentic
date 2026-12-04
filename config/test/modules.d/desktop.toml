@@ -1,0 +1,67 @@
+# Module manifest of the TEST instance (format see docs/MODULES.md, ports in its section 3).
+# Installed to ~/.config/archentic-test/modules.d/; made from config/modules.d/desktop.toml.
+manifest = 0
+name = "desktop"
+kind = "capability"
+description = "Windows, workspaces, themes and text size everywhere, through Hyprland, theme, gsettings and config files"
+version = "0.1.0"
+unit = "archentic-test-desktop.service"
+languages = []
+
+[[interface]]
+type = "mcp"
+side = "server"
+endpoint = "http://127.0.0.1:8992/mcp"
+mcp_server = "desktop"
+
+[[tool]]
+name = "windows"
+description = "Open windows with program, title, workspace, screen, focus, floating/fullscreen, group"
+risk = "read"
+
+[[tool]]
+name = "workspaces"
+description = "Workspaces with screen, windows and which one the person is looking at"
+risk = "read"
+
+[[tool]]
+name = "arrange"
+description = "Arrange windows: stacked (behind each other as tabs), tiled, fullscreen, float"
+risk = "change"
+
+[[tool]]
+name = "focus"
+description = "Bring a window to the front and focus it"
+risk = "change"
+
+[[tool]]
+name = "move_to_workspace"
+description = "Move a window to another workspace"
+risk = "change"
+
+[[tool]]
+name = "themes"
+description = "Desktop themes (wallpaper and colours) and the active one"
+risk = "read"
+
+[[tool]]
+name = "theme_set"
+description = "Switch the desktop theme; names matched tolerantly"
+risk = "change"
+
+[[tool]]
+name = "text_scale"
+description = "Current text size factor: GTK, ghostty, Brave default zoom, shell strip"
+risk = "read"
+
+[[tool]]
+name = "text_scale_set"
+description = "Text size everywhere (GTK, ghostty, Brave, shell), factor 0.75-2.0 relative to the remembered base"
+risk = "change"
+
+[paths]
+config = "~/.config/archentic-test/desktop.toml"
+data = "~/.local/share/archentic-test/"
+
+[check]
+url = "http://127.0.0.1:8992/health"

@@ -66,7 +66,11 @@ installiert. Der Kern liest den Ordner beim Start und danach alle 2 s wieder (Sc
 `modules_dir` in `core.toml`): Neue Manifeste mit `kind = "capability"` und einer MCP-Schnittstelle
 verbindet er im laufenden Betrieb, ohne Neustart, und bietet ihre Werkzeuge dem Denker als
 `<modul>_<werkzeug>` an; entfernte verschwinden wieder. Ungültige Manifeste: WARN im Journal,
-übersprungen. `archyctl modules` zeigt alle Module mit Zustand und Werkzeugen. Die Unit eines
+übersprungen. `archyctl modules` zeigt alle Module mit Zustand und Werkzeugen. Seit Tempo
+(2026-12-04) richtet sich die Liste (`tools/list`) nach der Spur in der MCP-Adresse (`?lane=`):
+Eine Sitzung im Hintergrund oder im Nachtlauf sieht nur, was die Spur-Regeln (`lanes.toml`,
+`hub::lane_policy`) dort überhaupt erlauben können, Modul-Werkzeuge nach ihrer Risikoklasse;
+`dream_report` gibt es nur im Nachtlauf. Der Wächter bleibt die eigentliche Schranke. Die Unit eines
 Moduls gehört zu `archentic.target` (`WantedBy=`), wird aber von `install.sh` einzeln eingeschaltet
 (nicht über `Also=`).
 
@@ -105,7 +109,7 @@ Moduls gehört zu `archentic.target` (`WantedBy=`), wird aber von `install.sh` e
 Jedes Werkzeug einer Fähigkeit nennt seine Risikoklasse; ohne Angabe gilt `change`. Seit Schritt 5
 benutzt der Wächter sie: `read` geschieht einfach, `change` und `final` bekommen vor der ersten
 Änderung einer Runde je einen Snapshot von `root` und `home`, `outside` fragt vorher
-(`docs/plans/step5-contract.md`). Die Spalte rechts ist die weitere Richtung.
+(`docs/project/contracts/step5-contract.md`). Die Spalte rechts ist die weitere Richtung.
 
 | `risk` | Bedeutung | spätere Regel (Richtung, nicht beschlossen) |
 |---|---|---|
@@ -236,7 +240,7 @@ Es gibt genau drei (Bauregel 2). Ein Modul spricht eine davon, der Kern spricht 
   `crates/protocol/schema/events.schema.json` und die TypeScript-Typen in `web/src/protocol/`. Ein
   Modul in Rust benutzt die Crate `archentic-protocol` direkt, eines in anderer Sprache prüft gegen
   das Schema. Jeder Client meldet sich zuerst mit `hello {role, name}` (Name = Manifest-`name`).
-  Den Ablauf einer Runde beschreibt `docs/plans/step3-contract.md`.
+  Den Ablauf einer Runde beschreibt `docs/project/contracts/step3-contract.md`.
 - **MCP** (Fähigkeiten): ein MCP-Server, bevorzugt „streamable HTTP“ auf `127.0.0.1` mit einem
   eigenen Port ab 8891; `stdio` ist für fremde Server erlaubt, dann startet sie der Denker. Jedes
   Werkzeug steht im Manifest mit Risikoklasse. Werkzeugnamen englisch, Beschreibungen englisch,
@@ -257,6 +261,20 @@ Belegte Ports (neue Module nehmen den nächsten freien ab 8891 und tragen ihn hi
 | 8893 | `vision` (MCP) |
 | 8894 | `files` (MCP) |
 | 8895 | `documents` (MCP) |
+| 8990 | Test-Instanz: `core` (Ereignisse, MCP, Bühne), Socket `$XDG_RUNTIME_DIR/archentic-test/core.sock` |
+| 8992 | Test-Instanz: `desktop` (MCP) |
+| 8993 | Test-Instanz: `vision` (MCP) |
+| 8994 | Test-Instanz: `files` (MCP) |
+| 8995 | Test-Instanz: `documents` (MCP) |
+
+Die **Test-Instanz** (`archentic-test.target`, Stufe 0, `docs/project/contracts/stufe0-contract.md`) ist eine
+zweite Agent Archy neben dem Betrieb, gegen die `archyctl check` läuft: Ports = Betrieb + 100,
+eigene Units `archentic-test-*.service` (nicht aktiviert, startet nicht beim Booten), Daten
+`~/.local/share/archentic-test/`, Einstellungen `~/.config/archentic-test/` (Vorlagen in
+`config/test/`, angelegt von `scripts/make-test-config.sh`), Zwischenspeicher
+`~/.cache/archentic-test/`. Ton ohne PipeWire, keine Shell, kein Nachtlauf; `stt` und `tts` teilt
+sie mit dem Betrieb. Ein neues Modul bekommt dort den Port seines Betriebs-Ports + 100, eine Unit
+`systemd/archentic-test-<name>.service` und ein Manifest in `config/test/modules.d/`.
 
 Der Kern liefert unter `http://127.0.0.1:8890/stage/` die Bühne als Webseite aus (eingebettet, ohne
 Bau-Schritt) und unter `/stage/file/<token>` nur die Dateien, die gerade auf der Bühne liegen
@@ -276,8 +294,11 @@ frei (siehe `docs/SYSTEM.md`), nicht das Modul selbst.
   als eine Zeile mit `schlüssel=wert`, damit man sie mit `journalctl | grep` findet (z. B.
   `turn done turn_id=… total_ms=…`).
 - **Einstellungen:** `~/.config/archentic/<name>.toml`. Fehlt die Datei, gelten sinnvolle
-  Standardwerte; ein Modul muss ohne Einstellungsdatei starten.
-- **Daten des Menschen:** `~/.local/share/archentic/` (bei Bedarf Unterordner `<name>/`). Lesbare
+  Standardwerte; ein Modul muss ohne Einstellungsdatei starten. Der Ordner kommt aus
+  `$ARCHENTIC_CONFIG_DIR`, wenn gesetzt (die Test-Instanz setzt `~/.config/archentic-test`);
+  `XDG_CONFIG_HOME` wird dafür nie umgebogen.
+- **Daten des Menschen:** `~/.local/share/archentic/` (bei Bedarf Unterordner `<name>/`), bzw.
+  `$ARCHENTIC_DATA_DIR`, wenn gesetzt. Lesbare
   Dateien (JSONL, TOML, Markdown), damit sie dem Menschen gehören und umziehen können (Bauregel 5).
   Was sich daraus neu bauen lässt (Index, Zwischenspeicher), gehört nach `~/.cache/archentic/<name>/`.
 - **Laufzeit:** Sockets und Ähnliches unter `$XDG_RUNTIME_DIR/archentic/`.
@@ -299,7 +320,7 @@ frei (siehe `docs/SYSTEM.md`), nicht das Modul selbst.
   `archyctl status` zeigt den Zustand der verbundenen Clients; ab Schritt 5 prüft er auch die
   Manifeste in `modules.d/`.
 - Was ein Modul für den Menschen bewirkt, prüft `archyctl check <ID>` an den Anliegen aus
-  `docs/EMMA-TEST.md` (Dateien `checks/<ID>.toml`, Ergebnisse in
+  `docs/project/EMMA-TEST.md` (Dateien `checks/<ID>.toml`, Ergebnisse in
   `~/.local/share/archentic/checks.jsonl`, Entscheidung 14).
 - Vor dem Einbau: `systemd-analyze --user verify <unit>` für die Unit, das Manifest muss als TOML
   lesbar sein.

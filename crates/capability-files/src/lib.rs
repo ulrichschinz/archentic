@@ -1,6 +1,6 @@
 //! archentic capability `files`: an MCP server (streamable HTTP, default
 //! `127.0.0.1:8894/mcp`) with the tool `find`: photos and documents by name and date.
-//! Contract: `docs/plans/step6-contract.md` ("Fähigkeit files"), module rules: `docs/MODULES.md`.
+//! Contract: `docs/project/contracts/step6-contract.md` ("Fähigkeit files"), module rules: `docs/MODULES.md`.
 
 pub mod config;
 pub mod exifdate;

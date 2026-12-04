@@ -1,0 +1,19 @@
+# archentic test instance: capability "documents" on 127.0.0.1:8995/mcp. Documents in
+# ~/.local/share/archentic-test/documents/, settings ~/.config/archentic-test/documents.toml.
+[Unit]
+Description=archentic test documents (MCP :8995)
+Documentation=file://@REPO@/docs/project/contracts/stufe0-contract.md
+PartOf=archentic-test.target
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/archentic-documents
+Environment=ARCHENTIC_DOCUMENTS_ADDR=127.0.0.1:8995
+Environment=ARCHENTIC_CONFIG_DIR=%h/.config/archentic-test
+Environment=ARCHENTIC_DATA_DIR=%h/.local/share/archentic-test
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=10

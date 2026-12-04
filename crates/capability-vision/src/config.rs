@@ -102,6 +102,10 @@ impl Config {
         let config_home = get("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".config"));
+        // the settings folder of the instance (a test instance has its own)
+        let archentic_config = get("ARCHENTIC_CONFIG_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| config_home.join("archentic"));
         let cache_home = get("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".cache"));
@@ -112,7 +116,7 @@ impl Config {
                 .unwrap_or_else(|| DEFAULT_ADDR.into()),
             settings_file: path(
                 "ARCHENTIC_VISION_CONFIG",
-                config_home.join("archentic/vision.toml"),
+                archentic_config.join("vision.toml"),
             ),
             cache_dir: path(
                 "ARCHENTIC_VISION_CACHE_DIR",
@@ -132,6 +136,19 @@ impl Config {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn instance_folders_from_env() {
+        let env: HashMap<&str, &str> = [
+            ("HOME", "/home/x"),
+            ("ARCHENTIC_CONFIG_DIR", "/t/cfg"),
+            ("ARCHENTIC_VISION_CACHE_DIR", "/t/cache/vision"),
+        ]
+        .into();
+        let c = Config::from_lookup(|k| env.get(k).map(|v| v.to_string()), None);
+        assert_eq!(c.settings_file, PathBuf::from("/t/cfg/vision.toml"));
+        assert_eq!(c.cache_dir, PathBuf::from("/t/cache/vision"));
+    }
 
     #[test]
     fn defaults_follow_home() {

@@ -1,4 +1,4 @@
-# E3 from docs/EMMA-TEST.md: the system repairs itself and says what it does.
+# E3 from docs/project/EMMA-TEST.md: the system repairs itself and says what it does.
 id = "E3"
 title = "Selbst reparieren und sagen, was passiert"
 from_step = 5

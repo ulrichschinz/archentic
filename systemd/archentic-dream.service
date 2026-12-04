@@ -5,7 +5,7 @@
 # or `archyctl dream --now`.
 [Unit]
 Description=archentic nightly dream (archyctl dream)
-Documentation=file://@REPO@/docs/plans/step7-contract.md
+Documentation=file://@REPO@/docs/project/contracts/step7-contract.md
 After=archentic-core.service
 # after a boot (Persistent=true) the core may still be starting: try again a few times
 StartLimitIntervalSec=900

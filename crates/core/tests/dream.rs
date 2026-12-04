@@ -206,6 +206,7 @@ async fn dream_end_to_end() {
             usage: Usage::default(),
             session_id: Some("s-dream".into()),
             cancelled: false,
+            tempo: None,
         },
     )
     .await;

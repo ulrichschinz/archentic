@@ -1,0 +1,5 @@
+# vision.toml of the archentic TEST instance (Stufe 0). Installed to
+# ~/.config/archentic-test/vision.toml if missing; the checks (E4, E5) set test_image here and
+# put it back afterwards. Without a test_image the test instance has no camera on purpose: a
+# `look` then says "No camera" instead of filming the room. The real instance keeps the webcam.
+device = "/dev/archentic-test-no-camera"

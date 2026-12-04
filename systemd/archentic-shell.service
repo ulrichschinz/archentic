@@ -3,7 +3,7 @@
 # graphical-session.target); the conversation works without it.
 [Unit]
 Description=archentic shell (strip at the bottom of the screen)
-Documentation=file://@REPO@/docs/plans/step4-contract.md
+Documentation=file://@REPO@/docs/project/contracts/step4-contract.md
 PartOf=graphical-session.target
 After=graphical-session.target archentic-core.service
 # Never give up restarting (Restart=always every 2 s).

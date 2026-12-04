@@ -246,6 +246,33 @@ fn answer_with(event: Event, n: &mut u32, audio_connected: bool) -> Vec<Event> {
                 v.push(done(&ours, ""));
                 return v;
             }
+            if text.contains("Grafikspeicher") {
+                // tempo part B: first a sentence, then the tool, then the result
+                for (i, p) in ["Ich schau nach, was den Grafikspeicher belegt.", "\n"]
+                    .iter()
+                    .enumerate()
+                {
+                    v.push(Event::Say {
+                        turn_id: ours.clone(),
+                        text: (*p).into(),
+                    });
+                    if i == 1 {
+                        v.push(Event::Working {
+                            turn_id: ours.clone(),
+                            what: "Ich führe einen Befehl aus".into(),
+                        });
+                    }
+                }
+                v.push(Event::Say {
+                    turn_id: ours.clone(),
+                    text: "Gerade belegt Firefox zwei Gigabyte.".into(),
+                });
+                v.push(done(
+                    &ours,
+                    "Ich schau nach, was den Grafikspeicher belegt.\nGerade belegt Firefox zwei Gigabyte.",
+                ));
+                return v;
+            }
             let pieces: &[&str] = if text.contains("New York") {
                 &["In New York ", "ist es jetzt ", "8:15 Uhr."]
             } else if text.contains("Wetter") {
@@ -582,7 +609,11 @@ async fn memory_shows_the_files() {
 async fn check_e1_passes_and_is_recorded() {
     let env = setup();
     let dir = repo_checks();
-    let out = archyctl(&env, &["check", "E1", "--dir", dir.to_str().unwrap()]).await;
+    let out = archyctl(
+        &env,
+        &["check", "--live", "E1", "--dir", dir.to_str().unwrap()],
+    )
+    .await;
     let stdout = text(&out.stdout);
     assert!(
         out.status.success(),
@@ -647,6 +678,7 @@ max_first_text_ms = 50
         &env,
         &[
             "check",
+            "--live",
             "--all",
             "--runs",
             "2",
@@ -666,6 +698,62 @@ max_first_text_ms = 50
     assert!(stdout.contains("0/2"), "{stdout}");
     let log = std::fs::read_to_string(env.data.join("archentic/checks.jsonl")).unwrap();
     assert_eq!(log.lines().count(), 2);
+}
+
+#[tokio::test]
+async fn text_before_tool_is_checked_from_the_order_of_events() {
+    let env = setup();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("T9.toml"),
+        r#"
+id = "T9"
+title = "first a sentence, then tools"
+max_first_text_ms = 2500
+[[ask]]
+text = "Was belegt gerade den Grafikspeicher?"
+expect_text_before_tool = true
+[[ask]]
+text = "Wie wird das Wetter morgen?"
+expect_text_before_tool = true
+"#,
+    )
+    .unwrap();
+    let out = archyctl(
+        &env,
+        &[
+            "check",
+            "--live",
+            "T9",
+            "--dir",
+            dir.path().to_str().unwrap(),
+        ],
+    )
+    .await;
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("PASS  T9#1"), "{stdout}");
+    assert!(
+        stdout.contains("· first tool ")
+            && stdout.contains("(Ich führe einen Befehl aus) · text first"),
+        "{stdout}"
+    );
+    // the fake reports the tool before the weather text
+    assert!(stdout.contains("FAIL  T9#2"), "{stdout}");
+    assert!(
+        stdout.contains("first tool (\"Ich schaue auf die Uhr\" after "),
+        "{stdout}"
+    );
+    assert!(stdout.contains("came before the first text"), "{stdout}");
+    let log = std::fs::read_to_string(env.data.join("archentic/checks.jsonl")).unwrap();
+    let recs: Vec<serde_json::Value> = log
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(recs[0]["first_tool"], "Ich führe einen Befehl aus");
+    assert!(recs[0]["local_first_tool_ms"].is_u64());
+    assert!(recs[0].get("tool_before_text").is_none());
+    assert_eq!(recs[1]["tool_before_text"], true);
 }
 
 #[tokio::test]
@@ -829,6 +917,7 @@ async fn check_audio_passes_and_records_voice_timings() {
         &env,
         &[
             "check",
+            "--live",
             "E1",
             "--audio",
             "--play",
@@ -921,7 +1010,7 @@ text = "Hallo?"
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_archyctl"));
     cmd.arg("--socket")
         .arg(&env.socket)
-        .args(["check", "--all", "--audio", "--dir"])
+        .args(["check", "--live", "--all", "--audio", "--dir"])
         .arg(dir.path())
         .env("XDG_DATA_HOME", &env.data)
         .env("ARCHYCTL_TIMED_GRACE_MS", "300")
@@ -972,6 +1061,7 @@ async fn check_audio_needs_files_and_the_audio_service() {
         &env,
         &[
             "check",
+            "--live",
             "Y1",
             "--audio",
             "--dir",
@@ -992,6 +1082,7 @@ async fn check_audio_needs_files_and_the_audio_service() {
         &env,
         &[
             "check",
+            "--live",
             "Y1",
             "--play",
             "--dir",
@@ -1008,7 +1099,7 @@ async fn check_audio_needs_files_and_the_audio_service() {
     let out = Command::new(env!("CARGO_BIN_EXE_archyctl"))
         .arg("--socket")
         .arg(&socket)
-        .args(["check", "E1", "--audio", "--dir"])
+        .args(["check", "--live", "E1", "--audio", "--dir"])
         .arg(repo_checks())
         .env("XDG_DATA_HOME", tmp.path())
         .env_remove("ARCHENTIC_DATA_DIR")

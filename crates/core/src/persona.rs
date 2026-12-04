@@ -1,4 +1,4 @@
-//! Personas (step 7, `docs/plans/step7-contract.md`, "Personas"): colleagues with their own name,
+//! Personas (step 7, `docs/project/contracts/step7-contract.md`, "Personas"): colleagues with their own name,
 //! voice, tone and figure. Agent Archy is the first one and the default.
 //!
 //! Files in the config directory (`~/.config/archentic`, wishes of the person):
@@ -239,7 +239,7 @@ pub struct UpdateArgs {
     /// Which persona (id or name). Default: the active one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persona: Option<String>,
-    /// New name („Nenn dich ab jetzt Ada“); set `spoken_name` too if it is said differently.
+    /// New name; set `spoken_name` too if it is said differently.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -252,7 +252,7 @@ pub struct UpdateArgs {
     pub voice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
-    /// `du` or `Sie` („Sei förmlicher“ → `Sie`).
+    /// `du` or `Sie`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
     /// How the persona calls the person; empty text removes it.

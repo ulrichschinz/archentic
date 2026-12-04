@@ -1,0 +1,15 @@
+# core.toml of the archentic TEST instance (Stufe 0, docs/project/contracts/stufe0-contract.md).
+# Installed to ~/.config/archentic-test/core.toml by scripts/install.sh if missing; a reset of
+# the test instance puts it back from here. Everything not named here is as in the real instance.
+# `$VAR` and `~` are expanded in the paths.
+
+# Own port and socket, next to the real core (8890, $XDG_RUNTIME_DIR/archentic/core.sock).
+addr = "127.0.0.1:8990"
+socket = "$XDG_RUNTIME_DIR/archentic-test/core.sock"
+
+# No snapper snapshots: checks must not fill the person's snapshot pot. Every change is logged
+# with a snapshot warning instead.
+snapshots = false
+
+# The test brain with made-up data (checks/fixtures/brain/, copied here on every reset).
+brain_dir = "~/.local/share/archentic-test/brain"

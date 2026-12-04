@@ -1,0 +1,27 @@
+# Module manifest of the TEST instance (format see docs/MODULES.md, ports in its section 3).
+# Installed to ~/.config/archentic-test/modules.d/; made from config/modules.d/vision.toml.
+manifest = 0
+name = "vision"
+kind = "capability"
+description = "One picture from the webcam on request, returned to the thinker as an image plus its file path"
+version = "0.1.0"
+unit = "archentic-test-vision.service"
+languages = []
+
+[[interface]]
+type = "mcp"
+side = "server"
+endpoint = "http://127.0.0.1:8993/mcp"
+mcp_server = "vision"
+
+[[tool]]
+name = "look"
+description = "Take one picture with the webcam (about 1 s warm-up), keep it in ~/.cache/archentic-test/vision/, return it as an image and its path"
+risk = "read"
+
+[paths]
+config = "~/.config/archentic-test/vision.toml"
+data = "~/.cache/archentic-test/vision/"
+
+[check]
+url = "http://127.0.0.1:8993/health"

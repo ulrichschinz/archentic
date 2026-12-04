@@ -38,7 +38,7 @@
 //! - background_parallel: 2-mal, Wert 3, gebraucht bis 95, zuletzt 2026-12-02 15:10: …
 //! ```
 //!
-//! See docs/plans/step7-contract.md, section „Dreaming“.
+//! See docs/project/contracts/step7-contract.md, section „Dreaming“.
 
 use std::{
     collections::HashSet,

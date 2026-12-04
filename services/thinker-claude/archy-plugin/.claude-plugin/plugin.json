@@ -1,0 +1,6 @@
+{
+  "name": "archy",
+  "version": "0.1.0",
+  "description": "Agent Archy's instructions as skills (archentic): loaded only when a task needs them.",
+  "license": "AGPL-3.0-or-later"
+}

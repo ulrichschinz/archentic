@@ -1,4 +1,4 @@
-//! Risk classes of tool calls (step 5, `docs/plans/step5-contract.md`).
+//! Risk classes of tool calls (step 5, `docs/project/contracts/step5-contract.md`).
 //!
 //! The guardian sorts every tool call into one class:
 //!
@@ -335,7 +335,7 @@ pub fn classify_tool(tool: &str, input: &Value, declared: Option<&str>) -> Class
 }
 
 /// Words in a tool name of another MCP server that mean it only reads (the first word must be
-/// one of them).
+/// one of them; or the name ends in the HTTP method `get`, see foreign_tool_reads).
 pub const FOREIGN_READ_VERBS: [&str; 18] = [
     "get", "list", "search", "read", "fetch", "query", "find", "describe", "lookup", "show",
     "view", "count", "whoami", "info", "status", "profiles", "usage", "guide",
@@ -409,10 +409,12 @@ fn foreign_tool_reads(action: &str) -> bool {
     if !cur.is_empty() {
         words.push(cur);
     }
-    let Some(first) = words.first() else {
+    let (Some(first), Some(last)) = (words.first(), words.last()) else {
         return false;
     };
-    FOREIGN_READ_VERBS.contains(&first.as_str())
+    // names generated from an HTTP API end in the method (`summary_gtd_summary_get` of runway,
+    // FastAPI style `<function>_<path>_<method>`): a GET only reads
+    (FOREIGN_READ_VERBS.contains(&first.as_str()) || (words.len() > 1 && last == "get"))
         && !words
             .iter()
             .any(|w| FOREIGN_WRITE_WORDS.contains(&w.as_str()))
@@ -3091,6 +3093,24 @@ mod tests {
         assert_eq!(c("mcp__srv__get_and_delete", json!({})), Risk::Outside);
         assert_eq!(c("mcp__srv__listUpdate", json!({})), Risk::Outside);
         assert_eq!(c("mcp__srv__readwrite", json!({})), Risk::Outside);
+        // names generated from an HTTP API, method at the end (runway, 2026-12-04)
+        assert_eq!(
+            c("mcp__runway__summary_gtd_summary_get", json!({})),
+            Risk::Read
+        );
+        assert_eq!(
+            c("mcp__runway__next_actions_gtd_next_get", json!({})),
+            Risk::Read
+        );
+        assert_eq!(
+            c("mcp__runway__create_task_gtd_tasks_post", json!({})),
+            Risk::Outside
+        );
+        assert_eq!(
+            c("mcp__runway__delete_task_gtd_tasks_get", json!({})),
+            Risk::Outside
+        );
+        assert_eq!(c("mcp__srv__forget", json!({})), Risk::Outside);
         let docs = classify_tool("mcp__claude_ai_Claude_Docs__create", &json!({}), None);
         assert_eq!(docs.risk, Risk::Outside);
         assert_eq!(

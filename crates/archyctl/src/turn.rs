@@ -27,6 +27,12 @@ pub struct TurnOutcome {
     pub local_first_text_ms: Option<u64>,
     /// Measured locally: `ask` sent → `done` (or giving up).
     pub local_total_ms: u64,
+    /// Measured locally: `ask` sent → the first `working` (the thinker reported a tool call,
+    /// before the tool runs), and its plain words (tempo part B).
+    pub local_first_tool_ms: Option<u64>,
+    pub first_tool: Option<String>,
+    /// The first tool came before any text of the answer.
+    pub tool_before_text: bool,
     /// Set when the person pressed Ctrl-C twice: stop everything.
     pub aborted: bool,
     /// Set when the person pressed Ctrl-C (at least once) during this turn.
@@ -337,7 +343,14 @@ pub async fn run_turn(
                         said.push_str(text);
                         on(Progress::Say(text));
                     }
-                    Event::Working { what, .. } => on(Progress::Working(what)),
+                    Event::Working { what, .. } => {
+                        if out.local_first_tool_ms.is_none() {
+                            out.local_first_tool_ms = Some(elapsed_ms(started));
+                            out.first_tool = Some(what.clone());
+                            out.tool_before_text = out.local_first_text_ms.is_none();
+                        }
+                        on(Progress::Working(what))
+                    }
                     Event::Error { message, turn_id } => {
                         out.errors.push(message.clone());
                         if turn_id.is_none() && out.turn_id.is_none() {

@@ -40,10 +40,9 @@ pub struct CreateArgs {
     /// Short title for lists and the file name, e.g. "Antwort an die Krankenkasse".
     pub title: String,
     /// The text in Markdown. For letters: salutation, paragraphs, closing and name, separated by
-    /// blank lines ("Sehr geehrte Damen und Herren,\n\n…\n\nMit freundlichen Grüßen\n\nEmma
-    /// Beispiel"). Not the address or subject, those have their own fields.
+    /// blank lines; not the addresses or the subject.
     pub body: String,
-    /// Letters: sender address, one line per row ("Emma Beispiel\nGartenweg 3\n90402 Nürnberg").
+    /// Letters: sender address, one line per row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender: Option<String>,
     /// Letters: recipient address, one line per row.
@@ -135,7 +134,7 @@ impl DocumentsMcp {
     }
 
     #[tool(
-        description = "List the person's documents (letters and texts), most recently changed first: id, kind, title, recipient/subject, last change, whether a PDF exists. Read-only."
+        description = "The person's documents (letters and texts), most recently changed first. Read-only."
     )]
     async fn list(&self) -> Result<String, String> {
         let r = async {
@@ -181,7 +180,7 @@ impl DocumentsMcp {
     }
 
     #[tool(
-        description = "Read one document: header (kind, title, sender, recipient, date, subject), the Markdown text, and the paths of its .md, .html (for a `document` stage card) and .pdf. Read-only."
+        description = "One document: header, Markdown text and the paths of its .md, .html (for a `document` card) and .pdf. Read-only."
     )]
     async fn get(&self, Parameters(a): Parameters<IdArgs>) -> Result<String, String> {
         let r = async {
@@ -218,7 +217,7 @@ impl DocumentsMcp {
     }
 
     #[tool(
-        description = "Write a new document: a letter (kind `letter`, laid out after DIN 5008 with sender, recipient, date and subject) or a text (kind `text`). Saved as Markdown in the person's documents folder, with an HTML page to show as a `document` card on the stage. Returns the id and the html path."
+        description = "Write a new document, a letter (DIN 5008) or a text, saved as Markdown with an HTML page for a `document` card. Returns the id and the html path."
     )]
     async fn create(&self, Parameters(a): Parameters<CreateArgs>) -> Result<String, String> {
         let letter = a.kind == Kind::Letter;
@@ -239,7 +238,7 @@ impl DocumentsMcp {
     }
 
     #[tool(
-        description = "Change a document by replacing a piece of text that occurs exactly once (body or header, e.g. the closing \"Hochachtungsvoll\" or a recipient line) with new text; empty `new` removes it. Prefer this over documents_replace for small changes: the person sees on the stage exactly which line changed."
+        description = "Change a document by replacing a piece of text that occurs exactly once; the stage shows which line changed."
     )]
     async fn edit(&self, Parameters(a): Parameters<EditArgs>) -> Result<String, String> {
         let r = self
@@ -251,7 +250,7 @@ impl DocumentsMcp {
     }
 
     #[tool(
-        description = "Replace the whole text of a document (sender, recipient, date and subject stay). For a complete rewrite; small changes go better with documents_edit."
+        description = "Replace the whole text of a document; sender, recipient, date and subject stay."
     )]
     async fn replace(&self, Parameters(a): Parameters<ReplaceArgs>) -> Result<String, String> {
         let r = self
@@ -262,9 +261,7 @@ impl DocumentsMcp {
         logged("documents_replace", r)
     }
 
-    #[tool(
-        description = "Make a PDF of a document (<id>.pdf next to it, A4), e.g. to print it or send it. Uses a headless browser with its own empty profile; takes a few seconds."
-    )]
+    #[tool(description = "Make a PDF of a document (A4, next to it); takes a few seconds.")]
     async fn pdf(&self, Parameters(a): Parameters<IdArgs>) -> Result<String, String> {
         let r = self.make_pdf(&a.id).await.map(|(pdf, took)| {
             format!(
@@ -277,7 +274,7 @@ impl DocumentsMcp {
     }
 
     #[tool(
-        description = "Print a document on paper with lp (CUPS); makes the PDF first if needed. If there is no printing system or no printer, the answer says exactly what is missing and changes nothing; setting that up is a separate job."
+        description = "Print a document with lp (CUPS), making the PDF first if needed. If something is missing, the answer says what and nothing changes."
     )]
     async fn print(&self, Parameters(a): Parameters<PrintArgs>) -> Result<String, String> {
         let r = async {

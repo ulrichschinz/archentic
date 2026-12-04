@@ -1,4 +1,4 @@
-# U2 from docs/EMMA-TEST.md: control the desktop.
+# U2 from docs/project/EMMA-TEST.md: control the desktop.
 # Changes the running desktop for a moment; restore puts windows, focus and theme back.
 id = "U2"
 title = "Desktop steuern"

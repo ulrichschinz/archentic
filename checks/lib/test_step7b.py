@@ -75,7 +75,8 @@ class Step7bTest(unittest.TestCase):
 
     def env(self, **extra: str) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items()
-               if k not in ("ARCHENTIC_CORE_CONFIG", "ARCHENTIC_CONFIG_DIR", "ARCHYCTL_RESTART_COMMAND")}
+               if k not in ("ARCHENTIC_CORE_CONFIG", "ARCHENTIC_CONFIG_DIR", "ARCHYCTL_RESTART_COMMAND",
+                            "ARCHENTIC_INSTANCE", "ARCHENTIC_UNIT_PREFIX", "ARCHYCTL_SYSTEMCTL")}
         return env | {
             "ARCHENTIC_DATA_DIR": str(self.data),
             "XDG_CONFIG_HOME": str(self.config.parent),
@@ -168,6 +169,50 @@ class Step7bTest(unittest.TestCase):
                       script=STEP7, ARCHYCTL_RESTART_COMMAND=restart)
         self.assertNotIn("core restarted", out)
         self.assertFalse(marker.exists())
+
+    def test_against_the_test_instance_nothing_the_core_holds_is_put_back(self) -> None:
+        # Stufe 0: its data folder is emptied at the next check run; no restart for it
+        marker = self.tmp / "restarted"
+        restart = f"echo {{units}} >> {marker}"
+        (self.data / "notices.jsonl").write_text('{"id":"n1"}\n')
+        self.save("memory", "requests", "limits", "notices", "spent")
+        (self.data / "notices.jsonl").write_text('{"id":"n1"}\n{"id":"n2"}\n')
+        (self.data / "limits.jsonl").write_text('{"limit":"background_budget_usd"}\n')
+        (self.data / "requests" / "r9.md").write_text(request("r9", "Test", "open", ["eröffnet"]))
+        out = self.ok("restore", str(self.backup), "memory", "requests", "limits", "notices", "spent",
+                      "--restart-core", script=STEP7, ARCHYCTL_RESTART_COMMAND=restart,
+                      ARCHENTIC_INSTANCE="test")
+        self.assertIn("not put back (test instance", out)
+        self.assertNotIn("core restarted", out)
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.data / "requests" / "r9.md").exists(), "requests still put back")
+        self.assertIn("n2", (self.data / "notices.jsonl").read_text())
+        self.assertTrue((self.data / "limits.jsonl").exists())
+
+    def test_the_restart_goes_to_the_target_instances_core(self) -> None:
+        marker = self.tmp / "restarted"
+        (self.tmp / "json-status").write_text(json.dumps({"thinker_connected": True}))
+        self.ok("config-save", str(self.backup))
+        self.ok("config-set", "core", "background_budget_usd", "0.01")
+        # the default command: $ARCHYCTL_SYSTEMCTL --user restart <prefix>core
+        fake = self.tmp / "systemctl"
+        fake.write_text(f"#!/bin/sh\necho \"$@\" >> {marker}\n")
+        fake.chmod(0o755)
+        out = self.ok("config-restore", str(self.backup), "--restart", ARCHYCTL_SYSTEMCTL=str(fake),
+                      ARCHENTIC_UNIT_PREFIX="archentic-test-")
+        self.assertIn("core restarted", out)
+        self.assertEqual(marker.read_text().strip(), "--user restart archentic-test-core")
+
+    def test_settings_of_the_instance_from_archentic_config_dir(self) -> None:
+        other = self.tmp / "archentic-test-config"
+        other.mkdir()
+        self.ok("config-set", "lanes", "web", "false", "--section", "background",
+                ARCHENTIC_CONFIG_DIR=str(other))
+        self.assertIn("web = false", (other / "lanes.toml").read_text())
+        self.assertFalse((self.config / "lanes.toml").exists())
+        # core.toml follows ARCHENTIC_CONFIG_DIR too when ARCHENTIC_CORE_CONFIG is not set
+        self.ok("config-set", "core", "background_parallel", "2", ARCHENTIC_CONFIG_DIR=str(other))
+        self.assertIn("background_parallel = 2", (other / "core.toml").read_text())
 
     def test_core_config_from_the_environment_and_brain_dir(self) -> None:
         other = self.tmp / "other-core.toml"

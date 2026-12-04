@@ -1,4 +1,4 @@
-# E10 from docs/EMMA-TEST.md, the part of step 7: memory ("Was weißt du über mich?",
+# E10 from docs/project/EMMA-TEST.md, the part of step 7: memory ("Was weißt du über mich?",
 # "Vergiss das.") and requests that go on in the background ("Was ist noch offen?").
 # "Mach das rückgängig." is step 8.
 id = "E10"

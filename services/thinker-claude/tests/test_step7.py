@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import thinker  # noqa: E402
 from claude_agent_sdk import PermissionResultAllow, ToolPermissionContext, UserMessage  # noqa: E402
 from claude_agent_sdk.types import SystemMessage  # noqa: E402
-from test_thinker import FakeClient, FakeWs, delta, result  # noqa: E402
+from test_thinker import FakeClient, FakeWs, delta, result, with_skills  # noqa: E402
 
 TOOLS = ("requests_list", "request_get", "request_open", "request_update", "request_close", "notices_pending",
          "notice_add", "memory_list", "memory_add", "memory_forget", "memory_update", "personas_list",
@@ -75,12 +75,19 @@ def lane_of(c: FakeClient) -> str:
 class PromptTests(unittest.TestCase):
     def test_every_step7_tool_is_named(self):
         main = thinker.system_prompt("main")
+        everything = with_skills(main)
         dream = thinker.system_prompt("dream")
+        # persona lists, creating and changing personas and the dream proposals live in skills
+        in_skills = ("personas_list", "persona_create", "persona_update", "dream_proposals", "dream_accept",
+                     "dream_reject")
         for tool in TOOLS:
             name = f"mcp__archentic__{tool}"
             if tool == "dream_report":
-                self.assertNotIn(name, main)
+                self.assertNotIn(name, everything)
                 self.assertIn(name, dream)
+            elif tool in in_skills:
+                self.assertNotIn(name, main, tool)
+                self.assertIn(name, everything, tool)
             else:
                 self.assertIn(name, main, tool)
 
@@ -94,14 +101,23 @@ class PromptTests(unittest.TestCase):
                 # requests
                 "„Kümmer dich darum“", "background true", "„Erinner mich …“", "remind", "wake_at", "RFC 3339",
                 "„Was ist noch offen?“", "mcp__archentic__requests_list", "„Was gibt's Neues?“",
-                # personas
-                "„Mit wem arbeite ich heute?“", "„Wer ist alles da?“", "kind choice", "„Ich hätte gern jemand Ernsteren“",
-                "„Mach mir einen Kollegen, der …“", "„Sprich wie für Emma“", "„Sei förmlicher“", "„Nenn dich",
-                "in einem einzigen Satz selbst vor", "nie den Wächter", "für die Stimme geschrieben",
+                # personas: switching stays, the rest is the skill personas
+                "„Ich hätte gern jemand Ernsteren“", "mcp__archentic__persona_switch",
+                "in einem einzigen Satz selbst vor", "nie den Wächter", "für die Stimme geschrieben", "archy:personas",
+                "archy:dream-proposals",
                 # the fixed rules stay
                 "fremde Intelligenz", "gibst dich nie als Mensch aus", "der Wächter", "erste Satz", "kein Markdown",
                 "persona-Block", "memory-Block"):
             self.assertIn(needle, prompt)
+        personas = " ".join(thinker.skill_text("personas").split())
+        for needle in ("„Mit wem arbeite ich heute?“", "„Wer ist alles da?“", "kind choice",
+                       "„Mach mir einen Kollegen, der …“", "„Sprich wie für Emma“", "„Sei förmlicher“", "„Nenn dich",
+                       "nie den Wächter", "gibst dich nie als Mensch aus"):
+            self.assertIn(needle, personas)
+        proposals = " ".join(thinker.skill_text("dream-proposals").split())
+        for needle in ("mcp__archentic__dream_proposals", "kind choice", "Erst eine angenommene Lehre gilt",
+                       "nur wenn dein Mensch entschieden hat"):
+            self.assertIn(needle, proposals)
 
     def test_persona_part_replaces_the_tone(self):
         # the old tone section is no longer fixed: it is the default persona, after the persona rules
@@ -117,7 +133,13 @@ class PromptTests(unittest.TestCase):
         main = thinker.system_prompt("main")
         background = thinker.system_prompt("background")
         dream = thinker.system_prompt("dream")
-        self.assertEqual(background, main + "\n\n" + thinker.PROMPT_BACKGROUND_LANE)
+        # the background lane is the conversation's prompt without "first a sentence, then tools"
+        # (tempo part B: nobody listens there) plus its own rules
+        self.assertEqual(background, main.replace(thinker.PROMPT_FIRST_SENTENCE + "\n\n", "") + "\n\n"
+                         + thinker.PROMPT_BACKGROUND_LANE)
+        self.assertIn(thinker.PROMPT_FIRST_SENTENCE, main)
+        self.assertNotIn("Erst ein Satz", background)
+        self.assertNotIn("Erst ein Satz", dream)
         for needle in ("Kein Mensch hört zu", "Nichts verlässt den Rechner", "state waiting",
                        "mcp__archentic__request_update", "genau ein Satz für deinen Menschen"):
             self.assertIn(needle, background)

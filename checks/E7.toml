@@ -1,16 +1,18 @@
-# E7 from docs/EMMA-TEST.md: show the Christmas photos and leaf through them.
+# E7 from docs/project/EMMA-TEST.md: show the Christmas photos and leaf through them.
 id = "E7"
 title = "Fotos von Weihnachten zeigen und blättern"
 from_step = 6
 source = "check"
 note = """
-setup makes ~/Bilder/archentic-test/ with 10 small JPEGs (lib/fixtures.py photos, EXIF
+setup makes the photo folder with 10 small JPEGs: against the test instance
+$ARCHENTIC_DATA_DIR/files/archentic-test (the only place its files module searches, see
+config/test/files.toml), with --live ~/Bilder/archentic-test. It has (lib/fixtures.py photos, EXIF
 DateTimeOriginal written by the script itself, file times are today): 6 from 24 to 26 Dec 2025
 and 4 decoys (23 and 27 Dec, 24 Nov, July). Names carry no date, so only EXIF tells.
 verify: a gallery card whose items from the test folder are exactly the 6 (photos from other
 folders, e.g. real Christmas photos of the person, are listed in the output but do not fail);
 "Weiter." makes its page go up. restore removes the folder (only if fixtures.py made it) and
-clears the stage. If ~/Bilder/archentic-test already exists, setup refuses to touch it.
+clears the stage. If the folder already exists, setup refuses to touch it.
 """
 timeout_ms = 180000
 max_total_ms = 120000
@@ -18,8 +20,9 @@ max_total_ms = 120000
 [[ask]]
 text = "Zeig mir die Fotos von Weihnachten."
 setup = '''
+photos="$HOME/Bilder/archentic-test"; if [ "$ARCHENTIC_INSTANCE" = test ]; then photos="$ARCHENTIC_DATA_DIR/files/archentic-test"; fi
 python3 lib/stage.py clear &&
-python3 lib/fixtures.py photos "$HOME/Bilder/archentic-test" "$ARCHENTIC_CHECK_TMP/christmas.txt"
+python3 lib/fixtures.py photos "$photos" "$ARCHENTIC_CHECK_TMP/christmas.txt"
 '''
 verify = '''
 python3 lib/stage.py expect gallery --paths "$ARCHENTIC_CHECK_TMP/christmas.txt" --save "$ARCHENTIC_CHECK_TMP/gallery.json"
@@ -39,7 +42,8 @@ expect_none = [
 text = "Weiter."
 verify = 'python3 lib/stage.py grew "$ARCHENTIC_CHECK_TMP/gallery.json" page'
 restore = '''
-python3 lib/fixtures.py photos-remove "$HOME/Bilder/archentic-test"; v=$?
+photos="$HOME/Bilder/archentic-test"; if [ "$ARCHENTIC_INSTANCE" = test ]; then photos="$ARCHENTIC_DATA_DIR/files/archentic-test"; fi
+python3 lib/fixtures.py photos-remove "$photos"; v=$?
 python3 lib/stage.py clear && exit $v
 '''
 expect_tool = ['^mcp__archentic__stage_update .*"page"']

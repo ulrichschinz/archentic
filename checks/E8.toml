@@ -1,4 +1,4 @@
-# E8 from docs/EMMA-TEST.md: Agent Archy speaks up by herself, at the right moment (step 7).
+# E8 from docs/project/EMMA-TEST.md: Agent Archy speaks up by herself, at the right moment (step 7).
 id = "E8"
 title = "Erinnerung: meldet sich von selbst, im passenden Moment"
 from_step = 7

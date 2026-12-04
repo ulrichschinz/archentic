@@ -1,0 +1,21 @@
+# archentic test instance: audio without PipeWire. Nothing is recorded and nothing is played:
+# `listen_file` (the recorded questions of the checks) goes to stt, answers go to tts without
+# playing them. No talk key. Settings ~/.config/archentic-test/audio.toml.
+[Unit]
+Description=archentic test audio (no PipeWire: listen_file only, no sound)
+Documentation=file://@REPO@/docs/project/contracts/stufe0-contract.md
+PartOf=archentic-test.target
+After=archentic-test-core.service
+Wants=archentic-test-core.service
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/archentic-audio --no-pipewire
+Environment=ARCHENTIC_CORE=%t/archentic-test/core.sock
+Environment=ARCHENTIC_CONFIG_DIR=%h/.config/archentic-test
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=10

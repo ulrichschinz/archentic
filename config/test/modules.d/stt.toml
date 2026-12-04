@@ -1,0 +1,21 @@
+# Module manifest of the TEST instance (format see docs/MODULES.md, ports in its section 3).
+# Installed to ~/.config/archentic-test/modules.d/; made from config/modules.d/stt.toml.
+# Shared with the real instance: the sense keeps no state.
+manifest = 0
+name = "stt"
+kind = "sense"
+description = "Speech to text: whisper-server (whisper.cpp, Vulkan) with large-v3-turbo"
+version = "1.9.5"
+unit = "stt.service"
+languages = ["de"]
+
+[[interface]]
+type = "http"
+side = "server"
+api = "openai"
+endpoint = "http://127.0.0.1:8881/v1"
+paths = ["/v1/audio/transcriptions"]
+remote = "https://<machine>.<tailnet>.ts.net:8444/v1"
+
+[check]
+url = "http://127.0.0.1:8881/health"

@@ -4,7 +4,7 @@
 //! them and hands out every sentence as soon as it is complete, so `audio` can start speaking the
 //! first sentence while the rest is still being written.
 //!
-//! Rules (see `docs/plans/step4-contract.md`, section "Kern"):
+//! Rules (see `docs/project/contracts/step4-contract.md`, section "Kern"):
 //! - A sentence ends at `.`, `!`, `?`, `…` or `:` followed by white space, or at a line break.
 //!   Closing quotes, brackets and markdown emphasis right after the mark belong to the sentence
 //!   (`„Ja.“ Dann` cuts after `“`).

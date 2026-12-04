@@ -38,10 +38,14 @@ from pathlib import Path
 HOME = Path.home()
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
 DATA = Path(os.environ.get("XDG_DATA_HOME", HOME / ".local" / "share"))
+# Stufe 0: archyctl check sets ARCHENTIC_CONFIG_DIR and ARCHENTIC_DATA_DIR for the instance it
+# runs against (normally the test instance); ghostty and Brave are the person's real desktop.
+ARCHENTIC_CONFIG = Path(os.environ.get("ARCHENTIC_CONFIG_DIR") or CONFIG / "archentic")
+ARCHENTIC_DATA = Path(os.environ.get("ARCHENTIC_DATA_DIR") or DATA / "archentic")
 GHOSTTY = CONFIG / "ghostty" / "config"
-SHELL_TOML = CONFIG / "archentic" / "shell.toml"
-AUDIO_TOML = CONFIG / "archentic" / "audio.toml"
-DESKTOP_BASE = DATA / "archentic" / "desktop-base.json"
+SHELL_TOML = Path(os.environ.get("ARCHENTIC_DESKTOP_SHELL_CONFIG") or ARCHENTIC_CONFIG / "shell.toml")
+AUDIO_TOML = Path(os.environ.get("ARCHENTIC_AUDIO_CONFIG") or ARCHENTIC_CONFIG / "audio.toml")
+DESKTOP_BASE = Path(os.environ.get("ARCHENTIC_DESKTOP_BASE_FILE") or ARCHENTIC_DATA / "desktop-base.json")
 BRAVE_DIR = CONFIG / "BraveSoftware" / "Brave-Browser"
 BRAVE_PREFS = BRAVE_DIR / "Default" / "Preferences"
 GTK_SCHEMA = "org.gnome.desktop.interface"

@@ -319,6 +319,21 @@ body.in-browser {
   background: var(--paper);
 }
 
+/* ---- the quiet working sign (tempo part B): only visible, never a sound ---- */
+
+.waiting {
+  margin: 0;
+  font-size: 1.2rem;
+  letter-spacing: 0.3em;
+  color: var(--petrol-light);
+  pointer-events: none;
+  animation: waiting-pulse 1.2s ease-in-out infinite alternate;
+}
+@keyframes waiting-pulse {
+  from { opacity: 0.25; }
+  to { opacity: 0.85; }
+}
+
 /* ---- notes ---- */
 
 .note {
@@ -350,4 +365,5 @@ body.in-browser {
 @media (prefers-reduced-motion: reduce) {
   .card { animation: none; }
   .choice, .strip { transition: none; scroll-behavior: auto; }
+  .waiting { animation: none; opacity: 0.6; }
 }

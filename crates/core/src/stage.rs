@@ -5,7 +5,7 @@
 //! files of the cards are served by [`router`] under `/stage/file/<token>`: only what is on the
 //! stage right now, each path behind a random token. `/stage/` serves the stage web page
 //! (`web/stage/`, embedded in the binary; `ARCHENTIC_WEB_DIR` serves it from disk instead).
-//! See docs/plans/step6-contract.md.
+//! See docs/project/contracts/step6-contract.md.
 
 use std::{
     collections::HashMap,
@@ -71,9 +71,8 @@ pub struct ItemInput {
 /// One card as the thinker gives it.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CardInput {
-    /// `text` (needs `text`), `image` (one item with `path`), `gallery` (1 to 60 items with
-    /// `path`), `document` (one item with `path` of an HTML file), `choice` (2 to 6 items with
-    /// `label`, optional `detail` and `path` of a picture).
+    /// `text` (needs `text`), `image` (one item), `gallery` (1 to 60 items), `document` (one
+    /// item, an HTML file), `choice` (2 to 6 items with `label`, optional `detail` and picture).
     pub kind: CardKind,
     /// Heading of the card, short, in German.
     #[serde(default, skip_serializing_if = "Option::is_none")]

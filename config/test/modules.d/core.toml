@@ -1,0 +1,210 @@
+# Module manifest of the TEST instance (format see docs/MODULES.md, ports in its section 3).
+# Installed to ~/.config/archentic-test/modules.d/; made from config/modules.d/core.toml.
+manifest = 0
+name = "core"
+kind = "core"
+description = "Conversation, guardian and action log; routes events between surfaces and the thinker"
+version = "0.1.0"
+unit = "archentic-test-core.service"
+languages = []
+
+[[interface]]
+type = "events"
+side = "server"
+endpoint = "ws://127.0.0.1:8990/events"
+protocol = 0
+
+[[interface]]
+type = "events"
+side = "server"
+endpoint = "unix:$XDG_RUNTIME_DIR/archentic-test/core.sock"
+protocol = 0
+
+[[interface]]
+type = "mcp"
+side = "server"
+endpoint = "http://127.0.0.1:8990/mcp"
+mcp_server = "archentic"
+
+[[tool]]
+name = "now"
+description = "Current date, time, weekday and time zone; optional IANA time zone"
+risk = "read"
+
+[[tool]]
+name = "action_log"
+description = "The last N entries of the action log"
+risk = "read"
+
+[[tool]]
+name = "snapshots"
+description = "Snapshots of root and home, or in which snapshots a file exists"
+risk = "read"
+
+[[tool]]
+name = "restore_from_snapshot"
+description = "Bring a file or folder back from a snapshot (the current version is moved aside)"
+risk = "change"
+
+[[tool]]
+name = "settings"
+description = "Agent Archy's own voice and speaking speed (get reads, set changes audio.toml)"
+risk = "change"
+
+[[tool]]
+name = "stage_show"
+description = "Put cards (text, image, gallery, document, choice) on the stage in the middle of the screen"
+risk = "read"
+
+[[tool]]
+name = "stage_update"
+description = "Change one card on the stage (title, text, items, page, chosen)"
+risk = "read"
+
+[[tool]]
+name = "stage_clear"
+description = "Empty the stage"
+risk = "read"
+
+[[tool]]
+name = "stage_state"
+description = "What is on the stage, with a short German summary"
+risk = "read"
+
+[[tool]]
+name = "requests_list"
+description = "The person's requests (reminders, work in the background, things waiting for the person)"
+risk = "read"
+
+[[tool]]
+name = "request_get"
+description = "One request with its history"
+risk = "read"
+
+[[tool]]
+name = "request_open"
+description = "Open a request (reminder at a time, work in the background); Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "request_update"
+description = "Change a request (state, next step, note, due time); Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "request_close"
+description = "Close a request (done or dropped); Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "notices_pending"
+description = "Notices waiting to be told (marked as told)"
+risk = "read"
+
+[[tool]]
+name = "notice_add"
+description = "Queue a notice for the person, told with tact; Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "memory_list"
+description = "What Archy remembers about her person (memory/<topic>.md)"
+risk = "read"
+
+[[tool]]
+name = "memory_add"
+description = "Remember a lasting fact about the person; secrets are refused; Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "memory_forget"
+description = "Forget facts by id or query; Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "memory_update"
+description = "Change a fact or mark it outdated; Archy's own file"
+risk = "read"
+
+[[tool]]
+name = "personas_list"
+description = "The personas (colleagues) and the active one"
+risk = "read"
+
+[[tool]]
+name = "persona_switch"
+description = "Switch the persona (voice and speed in audio.toml at once); Archy's own files"
+risk = "read"
+
+[[tool]]
+name = "persona_create"
+description = "Make a new persona; Archy's own files"
+risk = "read"
+
+[[tool]]
+name = "persona_update"
+description = "Change a persona (address, name, tone, voice, …); Archy's own files"
+risk = "read"
+
+[[tool]]
+name = "dream_report"
+description = "Only in the nightly dream lane: write the report (memory changes, proposals) to dreams/<date>.md"
+risk = "read"
+
+[[tool]]
+name = "dream_proposals"
+description = "Proposals of the nightly dreams (lessons, capabilities) waiting for the person's decision"
+risk = "read"
+
+[[tool]]
+name = "dream_accept"
+description = "The person accepts a dream proposal: lesson to lessons.md, capability to a new request"
+risk = "read"
+
+[[tool]]
+name = "dream_reject"
+description = "The person rejects a dream proposal"
+risk = "read"
+
+[[tool]]
+name = "limits"
+description = "Which limits were hit (limits.jsonl): per limit the hits, the last one and its value"
+risk = "read"
+
+[[tool]]
+name = "lanes_get"
+description = "What background and dream runs may use (lanes.toml) and the fixed floor"
+risk = "read"
+
+[[tool]]
+name = "lanes_set"
+description = "Change one key of lanes.toml (main lane only, with snapshot)"
+risk = "change"
+
+[[tool]]
+name = "session_fresh"
+description = "The person wants a fresh main session: handover note, then a new session; Archy's own state"
+risk = "read"
+
+[[tool]]
+name = "session_keep"
+description = "Keep the conversation in the current session for up to 7 days; Archy's own state"
+risk = "read"
+
+[[tool]]
+name = "handover_write"
+description = "Only in the hidden handover turn: write the note to handover/<date>-<time>.md"
+risk = "read"
+
+[[tool]]
+name = "conversation_search"
+description = "Search conversation.jsonl for words, with date and the exchanges around each hit"
+risk = "read"
+
+[paths]
+config = "~/.config/archentic-test/core.toml"
+data = "~/.local/share/archentic-test/"
+cache = "~/.cache/archentic-test/core/"
+
+[check]
+command = "archyctl status"

@@ -2,7 +2,7 @@
 """Look at and protect the person's files of step 7 from a check (E8, E10, R2, P1, D1).
 
 Runs in checks/ like lib/stage.py. Reads requests, memory and personas the way the contract
-(docs/plans/step7-contract.md) defines them: first with `archyctl <requests|memory|persona> --json`
+(docs/project/contracts/step7-contract.md) defines them: first with `archyctl <requests|memory|persona> --json`
 (`$ARCHENTIC_CHECK_ARCHYCTL`, else `archyctl` from PATH: the core the check talks to), and if that
 command is missing, fails or prints something unexpected, from the files themselves:
 
@@ -14,9 +14,12 @@ command is missing, fails or prints something unexpected, from the files themsel
     <config>/audio.toml         voice, speed (set by the core when the persona changes)
 
 <data> is $ARCHENTIC_DATA_DIR, else $XDG_DATA_HOME/archentic, else ~/.local/share/archentic;
-<config> is $XDG_CONFIG_HOME/archentic, else ~/.config/archentic. Step 7b: when core.toml
-($ARCHENTIC_CORE_CONFIG, else <config>/core.toml) sets `brain_dir`, memory/, lessons.md,
-requests/, dreams/ and handover/ live there instead of <data>.
+<config> is $ARCHENTIC_CONFIG_DIR, else $XDG_CONFIG_HOME/archentic, else ~/.config/archentic.
+Step 7b: when core.toml ($ARCHENTIC_CORE_CONFIG, else <config>/core.toml) sets `brain_dir`,
+memory/, lessons.md, requests/, dreams/ and handover/ live there instead of <data>.
+Stufe 0: `archyctl check` sets these variables for the instance it runs against (normally the
+test instance, ~/.local/share/archentic-test and ~/.config/archentic-test), and
+$ARCHENTIC_INSTANCE (test or live) and $ARCHENTIC_UNIT_PREFIX (archentic-test- or archentic-).
 
 Backup and restore (byte for byte; files that were not there are removed again):
 
@@ -27,7 +30,10 @@ Backup and restore (byte for byte; files that were not there are removed again):
                                          `archyctl persona <previous>` (so voice and figure
                                          follow), then the files; with --restart-core and a
                                          changed limits/notices/spent file the core is restarted
-                                         (it keeps those in memory too)
+                                         (it keeps those in memory too). Against the test
+                                         instance ($ARCHENTIC_INSTANCE=test) limits, notices and
+                                         spent are not put back and the core is never restarted:
+                                         the next check run empties its data folder anyway
     PARTs: memory lessons dreams dreamstate requests persona audio, and from step 7b
            limits (limits.jsonl), handover (handover/), sessions (thinker-sessions.json,
            only to compare with: the thinker keeps it in memory, do not restore it),
@@ -111,8 +117,21 @@ def data_dir() -> Path:
 
 
 def config_dir() -> Path:
+    if d := os.environ.get("ARCHENTIC_CONFIG_DIR"):
+        return Path(d)
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(base) / "archentic"
+
+
+def test_instance() -> bool:
+    """The check runs against the test instance (Stufe 0): its state is thrown away at the next
+    check run, so nothing the core keeps in memory has to be put back."""
+    return os.environ.get("ARCHENTIC_INSTANCE", "").strip() == "test"
+
+
+def core_unit() -> str:
+    """The core's unit of the instance the check runs against."""
+    return (os.environ.get("ARCHENTIC_UNIT_PREFIX") or "archentic-") + "core"
 
 
 def core_config_path() -> Path:
@@ -293,10 +312,11 @@ def put_back(path: Path, snap: dict[str, str] | None) -> list[str]:
 
 
 def core_restart() -> str | None:
-    """Restart the core like archyctl's `restart` does and wait until it answers with a
-    thinker; returns why not, or None."""
-    template = os.environ.get("ARCHYCTL_RESTART_COMMAND") or "systemctl --user restart {units}"
-    cmd = template.replace("{units}", "archentic-core")
+    """Restart the core of the target instance like archyctl's `restart` does and wait until it
+    answers with a thinker; returns why not, or None."""
+    systemctl = os.environ.get("ARCHYCTL_SYSTEMCTL") or "systemctl"
+    template = os.environ.get("ARCHYCTL_RESTART_COMMAND") or f"{systemctl} --user restart {{units}}"
+    cmd = template.replace("{units}", core_unit())
     p = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=120,
                        stdin=subprocess.DEVNULL)
     if p.returncode != 0:
@@ -320,6 +340,13 @@ def restore(args: list[str]) -> None:
     saved: dict[str, Any] = json.loads(files.read_text())
     parts = parts_of(args[1:])
     problems: list[str] = []
+    if test_instance():
+        # Stufe 0: the test instance's data folder is emptied at the next check run; what the core
+        # keeps in memory too need not be put back (and the core need not restart for it)
+        skipped = [p for p in parts if p in CORE_HELD]
+        if skipped:
+            print(f"not put back (test instance, emptied at the next check run): {' '.join(skipped)}")
+        parts = [p for p in parts if p not in CORE_HELD]
     if "persona" in parts and (backup / "active-persona").is_file():
         before = (backup / "active-persona").read_text().strip()
         if before and active_persona_id() != before:

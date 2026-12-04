@@ -25,6 +25,8 @@ anyhow.workspace = true
 toml.workspace = true
 chrono.workspace = true
 regex = "1"
+# Tempo: `archyctl tempo --context` lists the core's MCP tools per lane
+rmcp = { version = "3", features = ["client", "transport-streamable-http-client-reqwest"] }
 
 [dev-dependencies]
 tempfile = "3"

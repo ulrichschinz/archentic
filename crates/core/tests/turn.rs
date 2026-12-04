@@ -168,6 +168,7 @@ async fn one_turn_over_websocket_and_unix_status() {
             },
             session_id: Some("s1".into()),
             cancelled: false,
+            tempo: None,
         },
     )
     .await;

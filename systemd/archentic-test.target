@@ -1,0 +1,14 @@
+# archentic test instance (Stufe 0): a second Agent Archy next to the real one, for
+# `archyctl check` and other experiments, so they never touch the person's conversation, memory
+# or settings. Own core (127.0.0.1:8990, $XDG_RUNTIME_DIR/archentic-test/core.sock), own thinker
+# (own Claude session), audio without PipeWire (listen_file only, no sound in the room, no talk
+# key), the capability modules on 8992-8995; no shell, no nightly dream.
+# Data ~/.local/share/archentic-test, settings ~/.config/archentic-test (created from
+# config/test/ by install.sh), cache ~/.cache/archentic-test. Shared with the real instance: only
+# the senses stt and tts (they keep no state).
+# Not started at boot (no [Install], install.sh never enables it): `archyctl check` starts and
+# stops it, by hand: systemctl --user start archentic-test.target
+[Unit]
+Description=archentic test instance (core, thinker, audio without sound, modules)
+Documentation=file://@REPO@/docs/project/contracts/stufe0-contract.md
+Wants=stt.service tts.service archentic-test-core.service archentic-test-thinker-claude.service archentic-test-audio.service archentic-test-desktop.service archentic-test-vision.service archentic-test-files.service archentic-test-documents.service

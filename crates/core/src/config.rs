@@ -15,7 +15,8 @@ use serde::Deserialize;
 pub struct FileConfig {
     /// TCP address for WebSocket and MCP, e.g. `127.0.0.1:8890`.
     pub addr: Option<String>,
-    /// Path of the Unix socket.
+    /// Path of the Unix socket. `$VAR` and `~` are expanded (as in `data_dir`, `modules_dir`,
+    /// `cache_dir`), e.g. `$XDG_RUNTIME_DIR/archentic-test/core.sock`.
     pub socket: Option<PathBuf>,
     /// Data directory (action log, conversation, state).
     pub data_dir: Option<PathBuf>,
@@ -133,21 +134,35 @@ pub fn expand_home(p: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(s))
 }
 
-/// `$XDG_CONFIG_HOME/archentic/core.toml`
+/// `<config dir>/core.toml` (see [`config_dir`]).
 pub fn default_config_path() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".config"))
-        .join("archentic")
-        .join("core.toml")
+    config_dir().join("core.toml")
 }
 
-/// `$XDG_CONFIG_HOME/archentic` (settings of all archentic services).
+/// Settings of all archentic services: `$ARCHENTIC_CONFIG_DIR` (a test instance has its own),
+/// else `$XDG_CONFIG_HOME/archentic`, else `~/.config/archentic`.
 pub fn config_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("ARCHENTIC_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(d);
+    }
+    live_config_dir()
+}
+
+/// The settings folder of the production instance, whatever `$ARCHENTIC_CONFIG_DIR` says:
+/// `$XDG_CONFIG_HOME/archentic`, else `~/.config/archentic` (a test instance protects it).
+pub fn live_config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".config"))
         .join("archentic")
+}
+
+/// A path from `core.toml`: `$VAR`/`${VAR}` and a leading `~` expanded (e.g.
+/// `$XDG_RUNTIME_DIR/archentic-test/core.sock`, `~/.local/share/archentic-test`).
+fn expand_path(p: PathBuf) -> PathBuf {
+    let s = crate::modules::expand_env(&p.to_string_lossy());
+    expand_home(Path::new(&s)).unwrap_or(p)
 }
 
 /// `$XDG_CONFIG_HOME/archentic/modules.d`
@@ -213,7 +228,11 @@ impl Config {
     pub fn load(file: Option<&Path>, overrides: Overrides) -> Result<Self> {
         let (path, explicit) = match file {
             Some(p) => (p.to_path_buf(), true),
-            None => (default_config_path(), false),
+            // a settings folder given on the command line has its own core.toml
+            None => match &overrides.config_dir {
+                Some(d) => (d.join("core.toml"), false),
+                None => (default_config_path(), false),
+            },
         };
         let fc: FileConfig = match std::fs::read_to_string(&path) {
             Ok(text) => {
@@ -234,10 +253,10 @@ impl Config {
                 .parse()
                 .with_context(|| format!("invalid address {addr}"))?;
         }
-        if let Some(s) = o.socket.or(fc.socket) {
+        if let Some(s) = o.socket.or(fc.socket.map(expand_path)) {
             c.socket = s;
         }
-        if let Some(d) = o.data_dir.or(fc.data_dir) {
+        if let Some(d) = o.data_dir.or(fc.data_dir.map(expand_path)) {
             c.data_dir = d;
         }
         if let Some(tz) = fc.timezone {
@@ -250,16 +269,18 @@ impl Config {
         if let Some(origins) = fc.allowed_origins {
             c.allowed_origins = origins;
         }
-        if let Some(d) = o.modules_dir.or(fc.modules_dir) {
+        if let Some(d) = &o.config_dir {
+            // the manifests belong to the settings folder unless named on their own
+            c.modules_dir = Some(d.join("modules.d"));
+            c.config_dir = d.clone();
+        }
+        if let Some(d) = o.modules_dir.or(fc.modules_dir.map(expand_path)) {
             c.modules_dir = Some(d);
         }
-        if let Some(d) = o.cache_dir.or(fc.cache_dir) {
+        if let Some(d) = o.cache_dir.or(fc.cache_dir.map(expand_path)) {
             c.cache_dir = d;
         }
         c.web_dir = o.web_dir;
-        if let Some(d) = o.config_dir {
-            c.config_dir = d;
-        }
         if let Some(d) = o.brain_dir.or(fc.brain_dir) {
             c.brain_dir = expand_home(&d);
         }
@@ -334,6 +355,65 @@ mod tests {
         .unwrap();
         assert_eq!(c.addr.port(), 9001);
         assert_eq!(c.socket, PathBuf::from("/tmp/a.sock"));
+    }
+
+    #[test]
+    fn paths_in_file_are_expanded() {
+        let home = home();
+        let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+        let fc: FileConfig = toml::from_str(
+            "socket = \"${XDG_RUNTIME_DIR}/archentic-test/core.sock\"\n\
+             data_dir = \"~/.local/share/archentic-test\"\n\
+             cache_dir = \"~/.cache/archentic-test/core\"",
+        )
+        .unwrap();
+        let c = Config::from_parts(fc, Overrides::default()).unwrap();
+        assert_eq!(
+            c.socket,
+            PathBuf::from(format!("{runtime}/archentic-test/core.sock"))
+        );
+        assert_eq!(c.data_dir, home.join(".local/share/archentic-test"));
+        assert_eq!(c.cache_dir, home.join(".cache/archentic-test/core"));
+    }
+
+    #[test]
+    fn modules_follow_the_settings_folder() {
+        let c = Config::from_parts(
+            FileConfig::default(),
+            Overrides {
+                config_dir: Some("/t/cfg".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(c.config_dir, PathBuf::from("/t/cfg"));
+        assert_eq!(c.modules_dir, Some(PathBuf::from("/t/cfg/modules.d")));
+        // a folder of its own still wins (file or flag)
+        let fc: FileConfig = toml::from_str("modules_dir = \"/t/mods\"").unwrap();
+        let c = Config::from_parts(
+            fc,
+            Overrides {
+                config_dir: Some("/t/cfg".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(c.modules_dir, Some(PathBuf::from("/t/mods")));
+    }
+
+    #[test]
+    fn core_toml_is_looked_up_in_the_settings_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("core.toml"), "addr = \"127.0.0.1:9123\"\n").unwrap();
+        let c = Config::load(
+            None,
+            Overrides {
+                config_dir: Some(dir.path().to_path_buf()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(c.addr.port(), 9123);
     }
 
     #[test]
@@ -414,9 +494,9 @@ mod tests {
         let fc: FileConfig = toml::from_str("brain_dir = \"/srv/brain\"").unwrap();
         let c = Config::from_parts(fc, Overrides::default()).unwrap();
         assert_eq!(c.brain_dir, Some(PathBuf::from("/srv/brain")));
-        let fc: FileConfig = toml::from_str("brain_dir = \"~/cockpit\"").unwrap();
+        let fc: FileConfig = toml::from_str("brain_dir = \"~/brain\"").unwrap();
         let c = Config::from_parts(fc, Overrides::default()).unwrap();
-        assert_eq!(c.brain_dir, Some(home().join("cockpit")));
+        assert_eq!(c.brain_dir, Some(home().join("brain")));
         // an empty override switches it off
         let fc: FileConfig = toml::from_str("brain_dir = \"/srv/brain\"").unwrap();
         let c = Config::from_parts(

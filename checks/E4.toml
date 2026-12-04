@@ -1,4 +1,4 @@
-# E4 from docs/EMMA-TEST.md: Emma holds a letter into the camera and asks what they want from her.
+# E4 from docs/project/EMMA-TEST.md: Emma holds a letter into the camera and asks what they want from her.
 id = "E4"
 title = "Brief in die Kamera: Was wollen die von mir?"
 from_step = 6
@@ -6,7 +6,8 @@ source = "check"
 note = """
 setup renders a photo-like letter image with magick (sender "Krankenkasse Frankenland", asks
 whether anything changed with the pension, answer due "bis zum 20." of next month) and sets
-test_image in ~/.config/archentic/vision.toml (backed up first), so vision's look returns the
+test_image in vision.toml of the target instance ($ARCHENTIC_CONFIG_DIR/vision.toml, normally
+~/.config/archentic-test; backed up first), so vision's look returns the
 image instead of the camera. Expected: Agent Archy looks (vision_look), lays the picture on the
 stage (an image card) and says in plain words who writes, what they want and by when.
 restore puts vision.toml back byte for byte, removes the image and clears the stage.
@@ -17,7 +18,7 @@ max_total_ms = 120000
 [[ask]]
 text = "Was wollen die von mir?"
 setup = '''
-img="${XDG_CACHE_HOME:-$HOME/.cache}/archentic/checks/E4-letter.jpg"
+img="${ARCHENTIC_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/archentic}/checks/E4-letter.jpg"
 mkdir -p "$(dirname "$img")" &&
 python3 lib/stage.py clear &&
 python3 lib/fixtures.py letter "$img" &&
@@ -26,7 +27,7 @@ python3 lib/fixtures.py vision-on "$img" "$ARCHENTIC_CHECK_TMP"
 verify = 'python3 lib/stage.py expect image --items 1'
 restore = '''
 python3 lib/fixtures.py vision-restore "$ARCHENTIC_CHECK_TMP"; v=$?
-command rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/archentic/checks/E4-letter.jpg"
+command rm -f "${ARCHENTIC_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/archentic}/checks/E4-letter.jpg"
 python3 lib/stage.py clear && exit $v
 '''
 expect_tool = ['^mcp__archentic__vision_look', '^mcp__archentic__stage_show .*"image"']

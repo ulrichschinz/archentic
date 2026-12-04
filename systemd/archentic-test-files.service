@@ -1,0 +1,19 @@
+# archentic test instance: capability "files" on 127.0.0.1:8994/mcp. Settings
+# ~/.config/archentic-test/files.toml (searches the test folder, not the person's photos), secrets
+# from ~/.config/archentic-test/guardian.toml.
+[Unit]
+Description=archentic test files (MCP :8994, test folders)
+Documentation=file://@REPO@/docs/project/contracts/stufe0-contract.md
+PartOf=archentic-test.target
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/archentic-files
+Environment=ARCHENTIC_FILES_ADDR=127.0.0.1:8994
+Environment=ARCHENTIC_CONFIG_DIR=%h/.config/archentic-test
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=10

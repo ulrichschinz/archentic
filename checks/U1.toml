@@ -1,4 +1,4 @@
-# U1 from docs/EMMA-TEST.md: information about the system.
+# U1 from docs/project/EMMA-TEST.md: information about the system.
 id = "U1"
 title = "Auskunft über das System"
 from_step = 5

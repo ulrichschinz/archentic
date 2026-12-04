@@ -4,7 +4,7 @@
 # start with archentic.target before the graphical session is up.
 [Unit]
 Description=archentic desktop (windows, workspaces, themes, text size)
-Documentation=file://@REPO@/docs/plans/step5-contract.md
+Documentation=file://@REPO@/docs/project/contracts/step5-contract.md
 PartOf=archentic.target
 # Never give up restarting (Restart=always every 2 s).
 StartLimitIntervalSec=0

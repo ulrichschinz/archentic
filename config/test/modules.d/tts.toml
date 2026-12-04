@@ -1,0 +1,21 @@
+# Module manifest of the TEST instance (format see docs/MODULES.md, ports in its section 3).
+# Installed to ~/.config/archentic-test/modules.d/; made from config/modules.d/tts.toml.
+# Shared with the real instance: the sense keeps no state.
+manifest = 0
+name = "tts"
+kind = "sense"
+description = "Text to speech: Qwen3-TTS (faster-qwen3-tts) on the GPU"
+version = "0.1.0"
+unit = "tts.service"
+languages = ["de"]
+
+[[interface]]
+type = "http"
+side = "server"
+api = "openai"
+endpoint = "http://127.0.0.1:8880/v1"
+paths = ["/v1/audio/speech", "/v1/audio/voices", "/v1/models"]
+remote = "https://<machine>.<tailnet>.ts.net/v1"
+
+[check]
+url = "http://127.0.0.1:8880/health"

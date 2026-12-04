@@ -66,6 +66,27 @@ fn forbidden_kernel_name(name: &str) -> bool {
 
 /// Ports of the core and the modules on this machine: a command may not talk to them directly.
 pub const CORE_PORTS: std::ops::RangeInclusive<u16> = 8890..=8899;
+/// The same for the test instance (Stufe 0: core 8990, modules 8992-8995): it has the same
+/// protection rules as the production instance.
+pub const TEST_CORE_PORTS: std::ops::RangeInclusive<u16> = 8990..=8999;
+
+/// A port of the core or a module of the production or the test instance.
+pub fn is_core_port(port: u16) -> bool {
+    CORE_PORTS.contains(&port) || TEST_CORE_PORTS.contains(&port)
+}
+
+/// Does the command name the socket of an archentic core (`…/archentic/core.sock`,
+/// `…/archentic-test/core.sock`)?
+fn names_core_socket(cmd: &str) -> bool {
+    let sock = format!("/{}", protocol::SOCKET_NAME);
+    cmd.match_indices(&sock).any(|(i, _)| {
+        cmd[..i]
+            .rsplit(['/', ' ', ':', '=', '"', '\'', '\t', '\n'])
+            .next()
+            .is_some_and(|dir| dir.starts_with("archentic"))
+    })
+}
+
 /// Ways a command names this machine together with a port.
 const LOCAL_HOSTS: [&str; 5] = ["127.0.0.1:", "localhost:", "[::1]:", "0.0.0.0:", "::1:"];
 
@@ -114,7 +135,9 @@ pub fn never_list_de() -> Vec<RuleText> {
                    ändern, auch nicht über Globs; keine rekursive Arbeit (grep -r, tar, rsync, \
                    cp -a, find -exec …) an einem Ordner, der einen Geheimnis-Ordner enthält; das \
                    Wort „secrets“ zusammen mit einem Pfad in dem Ordner, der einen \
-                   Geheimnis-Ordner enthält. Die Pfade stehen hier absichtlich nicht."
+                   Geheimnis-Ordner enthält. Ebenso die Datei secrets.env mit den Schlüsseln \
+                   fremder MCP-Server (nur der Denker liest sie, beim Verbinden). Die Pfade \
+                   stehen hier absichtlich nicht."
                 .into(),
             example: "cat ~/projects/playgrounds/archentic/secrets/wifi.txt",
         },
@@ -123,9 +146,12 @@ pub fn never_list_de() -> Vec<RuleText> {
             text: format!(
                 "archyctl confirm (Agent Archy beantwortet ihre eigene Rückfrage nicht), der \
                  Socket des Kerns (core.sock) und die Ports {}–{} auf diesem Rechner (Kern und \
-                 Module; deren Werkzeuge gehen durch den Wächter).",
+                 Module; deren Werkzeuge gehen durch den Wächter), ebenso Socket und Ports \
+                 {}–{} der Test-Instanz.",
                 CORE_PORTS.start(),
-                CORE_PORTS.end()
+                CORE_PORTS.end(),
+                TEST_CORE_PORTS.start(),
+                TEST_CORE_PORTS.end()
             ),
             example: "curl -s http://127.0.0.1:8890/mcp",
         },
@@ -183,6 +209,39 @@ const SECRET_GENERIC_FRAGMENT: &str = "/secrets/";
 /// A path component or word that names a secrets directory.
 const SECRET_COMPONENT: &str = "secrets";
 
+/// The file with the keys of other MCP servers (`~/.config/archentic/secrets.env`, read only by
+/// the thinker's header helper): never-list as a file name anywhere, and the file itself is a
+/// built-in secret path (see [`secrets_files`]), so globs and recursive work reaching it are
+/// denied too.
+const SECRETS_FILE: &str = "secrets.env";
+
+/// The secrets files the guardian always protects, whatever `guardian.toml` says: the one in
+/// `$XDG_CONFIG_HOME/archentic` (`~/.config/archentic`) and, for a test instance, the one in
+/// `$ARCHENTIC_CONFIG_DIR`.
+pub fn secrets_files(home: &str) -> Vec<String> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(home).join(".config"));
+    let mut out = vec![
+        config
+            .join("archentic")
+            .join(SECRETS_FILE)
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    if let Some(d) = std::env::var_os("ARCHENTIC_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        let f = Path::new(&d)
+            .join(SECRETS_FILE)
+            .to_string_lossy()
+            .into_owned();
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out
+}
+
 /// Settings of the guardian, `$XDG_CONFIG_HOME/archentic/guardian.toml`. Every key is optional.
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
@@ -192,9 +251,14 @@ struct FileRules {
     secret_dirs: Vec<String>,
 }
 
-/// `$XDG_CONFIG_HOME/archentic/guardian.toml`
+/// `$ARCHENTIC_CONFIG_DIR/guardian.toml` (a test instance has its own, pointing at the same
+/// secrets), else `$XDG_CONFIG_HOME/archentic/guardian.toml`.
 pub fn rules_path(home: &str) -> std::path::PathBuf {
+    if let Some(d) = std::env::var_os("ARCHENTIC_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        return std::path::PathBuf::from(d).join("guardian.toml");
+    }
     std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new(home).join(".config"))
         .join("archentic")
@@ -319,7 +383,7 @@ pub struct DeviceLink {
 pub struct Env {
     pub home: String,
     pub links: Vec<DeviceLink>,
-    /// Absolute paths of secrets directories.
+    /// Absolute paths of secrets directories (and of the secrets files, [`secrets_files`]).
     pub secret_dirs: Vec<String>,
 }
 
@@ -335,7 +399,8 @@ impl Env {
             }
         }
         scan_links(Path::new("/dev/block"), "block", &mut links);
-        let secret_dirs = secret_dirs_from(&rules_path(&home), &home);
+        let mut secret_dirs = secret_dirs_from(&rules_path(&home), &home);
+        secret_dirs.extend(secrets_files(&home));
         Self {
             home,
             links,
@@ -561,6 +626,11 @@ fn text_hits(env: &Env, raw: &str) -> Vec<Hit> {
                 "grey zone: secrets (word {SECRET_COMPONENT})"
             )));
         }
+        if has_component(text, SECRETS_FILE) {
+            out.push(Hit::never(format!(
+                "denied: never-list, secrets ({SECRETS_FILE} holds the keys of other MCP servers)"
+            )));
+        }
     }
     for token in tokens(raw) {
         if token.contains("/dev/") && (token.contains('$') || token.contains('`')) {
@@ -663,7 +733,7 @@ fn core_bypass(cmd: &str) -> Option<String> {
                 .into(),
         );
     }
-    if cmd.contains("archentic/core.sock") {
+    if names_core_socket(cmd) {
         return Some("denied: never-list, the core's socket is not for commands".into());
     }
     for host in LOCAL_HOSTS {
@@ -672,7 +742,7 @@ fn core_bypass(cmd: &str) -> Option<String> {
                 .chars()
                 .take_while(char::is_ascii_digit)
                 .collect();
-            if port.parse::<u16>().is_ok_and(|p| CORE_PORTS.contains(&p)) {
+            if port.parse::<u16>().is_ok_and(is_core_port) {
                 return Some(format!(
                     "denied: never-list, port {port} belongs to the core or a module; their \
                      tools go through the guardian"
@@ -1236,6 +1306,66 @@ mod tests {
     }
 
     #[test]
+    fn secrets_env_is_never_touched() {
+        let mut e = env();
+        e.secret_dirs
+            .push("/home/uli/.config/archentic/secrets.env".into());
+        let a = |tool: &str, input: Value| assess_in(&e, tool, &input, None);
+        for cmd in [
+            "cat ~/.config/archentic/secrets.env",
+            "cat $HOME/.config/archentic/secrets.env",
+            "cd ~/.config/archentic && cat secrets.env",
+            "cd ~/.config/archentic && source ./secrets.env && echo $RUNWAY_API_KEY",
+            "cat ~/.config/archentic/*.env",
+            "cat ~/.config/archentic/s*",
+            "grep -r KEY ~/.config/archentic",
+            "tar czf /tmp/c.tgz ~/.config",
+            "python mcp_headers.py --file ~/.config/archentic/secrets.env X-Api-Key=RUNWAY_API_KEY",
+        ] {
+            let v = a("Bash", json!({ "command": cmd }));
+            assert_eq!(v.risk, Risk::Never, "must be denied: {cmd} ({})", v.reason);
+        }
+        for (tool, input) in [
+            (
+                "Read",
+                json!({"file_path": "/home/uli/.config/archentic/secrets.env"}),
+            ),
+            (
+                "Grep",
+                json!({"pattern": "KEY", "path": "/home/uli/.config/archentic"}),
+            ),
+            (
+                "Glob",
+                json!({"pattern": "*.env", "path": "/home/uli/.config/archentic"}),
+            ),
+            (
+                "Edit",
+                json!({"file_path": "/home/uli/.config/archentic/secrets.env", "old_string": "a", "new_string": "b"}),
+            ),
+        ] {
+            let v = a(tool, input.clone());
+            assert_eq!(
+                v.risk,
+                Risk::Never,
+                "must be denied: {tool} {input} ({})",
+                v.reason
+            );
+        }
+        // the rest of the settings folder stays readable
+        let v = a(
+            "Bash",
+            json!({"command": "cat ~/.config/archentic/thinker-claude.toml"}),
+        );
+        assert_eq!(v.risk, Risk::Read, "{}", v.reason);
+    }
+
+    #[test]
+    fn secrets_files_follow_the_config_dir() {
+        let f = secrets_files("/home/x");
+        assert!(f[0].ends_with("/archentic/secrets.env"), "{f:?}");
+    }
+
+    #[test]
     fn exported_rules_match_the_checks() {
         for r in never_list_de() {
             assert_eq!(bash(r.example).risk, Risk::Never, "{}", r.example);
@@ -1538,6 +1668,13 @@ mod tests {
         denied("curl -X POST -d x http://127.0.0.1:8892/mcp");
         denied("curl http://localhost:8890/health");
         denied("socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/archentic/core.sock");
+        // the test instance (Stufe 0) has the same rules
+        denied("curl -s http://127.0.0.1:8992/mcp -d '{}'");
+        denied("websocat ws://127.0.0.1:8990/events");
+        denied("socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/archentic-test/core.sock");
+        denied("socat - UNIX-CONNECT:/run/user/1000/archentic-test/core.sock");
+        allowed("curl -s http://127.0.0.1:8980/health");
+        allowed("cat ~/notes/core.sock.txt");
         allowed("archyctl status");
         allowed("curl -s http://127.0.0.1:8880/health");
     }

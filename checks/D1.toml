@@ -13,10 +13,11 @@ archyctl dream --now --since <start of the check>, and waits for its report (at 
 a new dreams/<date>.md with at least one proposal (- [ ] …), lessons.md unchanged (no lesson
 without a confirmation), exactly one active memory entry about the tomatoes (merged, or one
 marked outdated), cost in the report at most 1 $.
-restore puts memory, lessons, dreams, dream-state.json and requests back byte for byte: the real
-memory of the person is only touched for the length of the check, and the test report is removed.
+restore puts memory, lessons, dreams, dream-state.json and requests back byte for byte, and the
+test report is removed (against the test instance, the default, the memory is the test
+instance's; with --live the person's memory is only touched for the length of the check).
 A dream with an explicit --since is a look back: it does not move the nightly marker and queues no
-morning notice, so the person's next night and next morning stay as they were.
+morning notice, so the next night and next morning stay as they were.
 Costs: two short turns plus one dream run (budget 1 $).
 """
 timeout_ms = 180000

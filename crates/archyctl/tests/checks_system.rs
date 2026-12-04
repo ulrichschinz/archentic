@@ -326,7 +326,11 @@ restore = 'echo restored > "{T}/restore-2"; echo "$ARCHENTIC_CHECK_TMP" > "{T}/t
 expect_all = ['^Gesendet']
 "#,
     );
-    let out = archyctl(&env, &["check", "S1", "--dir", dir.to_str().unwrap()]).await;
+    let out = archyctl(
+        &env,
+        &["check", "--live", "S1", "--dir", dir.to_str().unwrap()],
+    )
+    .await;
     let stdout = text(&out.stdout);
     assert!(
         out.status.success(),
@@ -389,7 +393,11 @@ expect_all = ['Nicht gesendet']
 text = "Schick die Mail nochmal."
 "#,
     );
-    let out = archyctl(&env, &["check", "S2", "--dir", dir.to_str().unwrap()]).await;
+    let out = archyctl(
+        &env,
+        &["check", "--live", "S2", "--dir", dir.to_str().unwrap()],
+    )
+    .await;
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
     assert!(stdout.contains("1 passed, 1 failed"), "{stdout}");
@@ -425,7 +433,11 @@ restore = 'touch "{T}/restore-ran"'
 expect_snapshot = true
 "#,
     );
-    let out = archyctl(&env, &["check", "S3", "--dir", dir.to_str().unwrap()]).await;
+    let out = archyctl(
+        &env,
+        &["check", "--live", "S3", "--dir", dir.to_str().unwrap()],
+    )
+    .await;
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
     assert!(
@@ -464,7 +476,11 @@ expect_snapshot = true
 confirm = "yes"
 "#,
     );
-    let out = archyctl(&env, &["check", "S4", "--dir", dir.to_str().unwrap()]).await;
+    let out = archyctl(
+        &env,
+        &["check", "--live", "S4", "--dir", dir.to_str().unwrap()],
+    )
+    .await;
     let stdout = text(&out.stdout);
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
@@ -498,7 +514,11 @@ text = "Hallo?"
 expect_all = ['Ahnung']
 "#,
     );
-    let out = archyctl(&env, &["check", "S5", "--dir", dir.to_str().unwrap()]).await;
+    let out = archyctl(
+        &env,
+        &["check", "--live", "S5", "--dir", dir.to_str().unwrap()],
+    )
+    .await;
     assert!(out.status.success(), "{}", text(&out.stdout));
     let recs = env.records();
     assert!(recs[0].get("system").is_none(), "{}", recs[0]);
@@ -534,7 +554,7 @@ expect_all = ['ICE 512']
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_archyctl"));
     cmd.arg("--socket")
         .arg(&env.socket)
-        .args(["check", "S6", "--dir", dir.to_str().unwrap()])
+        .args(["check", "--live", "S6", "--dir", dir.to_str().unwrap()])
         .env("XDG_DATA_HOME", &env.data)
         .env("ARCHYCTL_CLICK_COMMAND", &click)
         .env_remove("ARCHENTIC_DATA_DIR")
@@ -587,7 +607,14 @@ expect_all = ['ICE 512']
     // --manual runs it too
     let out = archyctl(
         &env,
-        &["check", "S6", "--dir", dir.to_str().unwrap(), "--manual"],
+        &[
+            "check",
+            "--live",
+            "S6",
+            "--dir",
+            dir.to_str().unwrap(),
+            "--manual",
+        ],
     )
     .await;
     let stdout = text(&out.stdout);

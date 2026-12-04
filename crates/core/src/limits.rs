@@ -58,7 +58,7 @@ pub const SESSION_TOKENS: &str = "session_tokens";
 /// A Syncthing conflict copy in the brain folder was skipped (`value` = the file).
 pub const BRAIN_CONFLICT: &str = "brain_conflict";
 
-/// Every limit that is recorded (the names are fixed, see docs/plans/step7b-contract.md).
+/// Every limit that is recorded (the names are fixed, see docs/project/contracts/step7b-contract.md).
 pub const NAMES: [&str; 12] = [
     BACKGROUND_BUDGET_USD,
     BACKGROUND_DAILY_USD,

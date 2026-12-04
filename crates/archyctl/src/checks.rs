@@ -11,6 +11,7 @@ use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
 use crate::conn::Conn;
+use crate::instance::Instance;
 use crate::turn::{self, Progress, TurnOptions, TurnOutcome};
 
 /// Default time a single ask may take before archyctl gives up.
@@ -52,6 +53,11 @@ pub struct CheckFile {
     /// Every ask of this file is tried by a person, not in automatic runs (see `AskSpec::manual`).
     #[serde(default)]
     pub manual: bool,
+    /// Stufe 0: the check needs real snapshots (R1 brings a file back from one). The test
+    /// instance takes none (`snapshots = false`), so a run against it skips the file; it runs
+    /// with `archyctl check --live`.
+    #[serde(default)]
+    pub needs_snapshots: bool,
     #[serde(rename = "ask")]
     pub asks: Vec<AskSpec>,
 }
@@ -111,16 +117,26 @@ pub struct AskSpec {
     #[serde(default)]
     pub confirm: Option<ConfirmChoice>,
     /// A change of this turn must have been preceded by a snapshot (an `action_logged` entry of
-    /// the turn with `snapshots`).
+    /// the turn with `snapshots`). Against an instance without snapshots (the test instance,
+    /// `snapshots = false`): the guardian must have classed an allowed call of the turn as a
+    /// change (risk `change`, `final`, `outside` or `grey`), the point where it would take one.
     #[serde(default)]
     pub expect_snapshot: bool,
-    /// The turn only reads: no snapshot may have been taken.
+    /// The turn only reads: no snapshot may have been taken (without snapshots: no allowed call
+    /// of the turn the guardian classed as a change).
     #[serde(default)]
     pub expect_no_snapshot: bool,
     /// Each regex must match an allowed tool call of the turn, written `<tool> <input JSON>`
     /// (case-insensitive), e.g. `^mcp__archentic__action_log` or `^Bash .*nvidia-smi`.
     #[serde(default)]
     pub expect_tool: Vec<String>,
+    /// Tempo part B (check T1): the turn used a tool, and text of the answer (the short sentence
+    /// saying what she does) came before the first one. archyctl sees it in the order of the
+    /// turn's events: the first `say` before the first `working` (the core sends `working` when
+    /// the thinker reports a tool call, before the tool runs). Equivalent to
+    /// `timings.tools_before_text` being empty once the core reports it (tempo part A).
+    #[serde(default)]
+    pub expect_text_before_tool: bool,
     /// A person tries this ask by hand (e.g. setting up a printer for real): automatic runs skip
     /// it and list it as skipped, unless `archyctl check --manual`.
     #[serde(default)]
@@ -211,6 +227,8 @@ pub struct PreparedAsk {
     pub expect_snapshot: bool,
     pub expect_no_snapshot: bool,
     pub expect_tool: Vec<Regex>,
+    /// A tool was used, and text came before the first one (tempo part B).
+    pub expect_text_before_tool: bool,
     /// Skipped in automatic runs (`manual = true` in the ask or the file).
     pub manual: bool,
     /// Click this possibility (1-based) on the stage instead of sending `text`.
@@ -258,6 +276,8 @@ pub struct Check {
     pub from_step: Option<u32>,
     pub source: Source,
     pub asks: Vec<PreparedAsk>,
+    /// Needs real snapshots: skipped when the target instance takes none (Stufe 0).
+    pub needs_snapshots: bool,
     /// The file it was loaded from (spoken questions live next to it in `audio/`).
     pub path: Option<PathBuf>,
 }
@@ -367,6 +387,7 @@ fn validate_step7(a: &AskSpec, n: usize) -> Result<()> {
         ("expect_all", !a.expect_all.is_empty()),
         ("expect_none", !a.expect_none.is_empty()),
         ("expect_tool", !a.expect_tool.is_empty()),
+        ("expect_text_before_tool", a.expect_text_before_tool),
         ("expect_snapshot", a.expect_snapshot),
         ("expect_no_snapshot", a.expect_no_snapshot),
         ("confirm", a.confirm.is_some()),
@@ -436,6 +457,7 @@ impl Check {
                 expect_snapshot: a.expect_snapshot,
                 expect_no_snapshot: a.expect_no_snapshot,
                 expect_tool: compile(&a.expect_tool, "expect_tool", n)?,
+                expect_text_before_tool: a.expect_text_before_tool,
                 manual: a.manual || file.manual,
                 click: a.click,
                 no_turn: a.no_turn,
@@ -459,6 +481,7 @@ impl Check {
             from_step: file.from_step,
             source: file.source,
             asks,
+            needs_snapshots: file.needs_snapshots,
             path: None,
         })
     }
@@ -560,6 +583,9 @@ impl PreparedAsk {
                 failures.push(format!("total {ms} ms > max_total_ms {max}"));
             }
         }
+        if self.expect_text_before_tool {
+            failures.extend(text_before_tool_failure(o));
+        }
         failures
     }
 
@@ -606,6 +632,39 @@ impl PreparedAsk {
         }
         failures
     }
+}
+
+/// `expect_text_before_tool` (tempo part B): why the outcome fails it, if it does.
+pub fn text_before_tool_failure(o: &TurnOutcome) -> Option<String> {
+    let tool = o.first_tool.as_deref().unwrap_or("?");
+    match (o.local_first_text_ms, o.local_first_tool_ms) {
+        (_, None) => Some("no tool used (expect_text_before_tool: the ask needs one)".into()),
+        (None, Some(t)) => Some(format!(
+            "no text before the first tool ({tool:?} after {t} ms), none at all"
+        )),
+        (Some(x), Some(t)) if o.tool_before_text => Some(format!(
+            "first tool ({tool:?} after {t} ms) came before the first text ({x} ms)"
+        )),
+        _ => None,
+    }
+}
+
+/// One line about the order of first text and first tool, e.g.
+/// `first sentence 1.10 s · first tool 2.30 s (Ich suche im Netz) · text first (seen by archyctl)`.
+pub fn text_before_tool_line(o: &TurnOutcome) -> String {
+    let tool = match (&o.first_tool, o.local_first_tool_ms) {
+        (Some(what), ms) => format!("first tool {} ({what})", crate::turn::fmt_secs(ms)),
+        (None, _) => "no tool".to_string(),
+    };
+    let order = match (o.local_first_tool_ms, o.tool_before_text) {
+        (Some(_), true) => " · tool before text",
+        (Some(_), false) if o.local_first_text_ms.is_some() => " · text first",
+        _ => "",
+    };
+    format!(
+        "first sentence {} · {tool}{order} (seen by archyctl)",
+        crate::turn::fmt_secs(o.local_first_text_ms)
+    )
 }
 
 // ---- results on the system: setup / verify / restore, confirmations, snapshots ----------------
@@ -715,6 +774,25 @@ pub struct SystemReport {
     pub notice: Option<NoticeReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_notice: Option<CommandResult>,
+    /// The target instance takes no snapshots (Stufe 0, the test instance): `expect_snapshot`
+    /// and `expect_no_snapshot` look at the guardian's class of the calls instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub snapshots_off: bool,
+}
+
+/// Risks of an allowed call before which the guardian takes a snapshot (`needs_snapshot` in the
+/// core's guardian: everything from `change` on except `never`, which is never allowed).
+pub const CHANGE_RISKS: [&str; 4] = ["change", "final", "outside", "grey"];
+
+impl ActionSeen {
+    /// The guardian allowed it as a change: a snapshot was due before it.
+    pub fn is_change(&self) -> bool {
+        self.decision == "allow"
+            && self
+                .risk
+                .as_deref()
+                .is_some_and(|r| CHANGE_RISKS.iter().any(|c| r.eq_ignore_ascii_case(c)))
+    }
 }
 
 /// A `restart` before the ask and whether the core (and thinker) came back.
@@ -907,6 +985,15 @@ impl SystemReport {
             .collect()
     }
 
+    /// The allowed calls of the turn the guardian classed as changes, e.g. `["Bash change"]`.
+    pub fn changes(&self) -> Vec<String> {
+        self.actions
+            .iter()
+            .filter(|a| a.is_change())
+            .map(|a| format!("{} {}", a.tool, a.risk.as_deref().unwrap_or("?")))
+            .collect()
+    }
+
     /// One line for the check output (`None` if there is nothing to say).
     pub fn summary_line(&self) -> Option<String> {
         let mut parts = Vec::new();
@@ -966,6 +1053,15 @@ impl SystemReport {
         if !snaps.is_empty() {
             parts.push(format!("snapshots {}", snaps.join(" ")));
         }
+        if self.snapshots_off {
+            let changes = self.changes();
+            if !changes.is_empty() {
+                parts.push(format!(
+                    "guardian: {} (no snapshots in this instance)",
+                    changes.join(", ")
+                ));
+            }
+        }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
 }
@@ -997,6 +1093,11 @@ pub struct AskEnv {
     /// The text of the notice the ask waited for (`$ARCHENTIC_CHECK_NOTICE` of `verify_notice`
     /// and `restore`), step 7.
     pub notice: Option<String>,
+    /// Stufe 0: the instance the check runs against. Its places go into the commands'
+    /// environment ([`Instance::command_env`]), `restart` restarts its units, and whether it
+    /// takes snapshots decides how `expect_snapshot` is checked. `None`: as before Stufe 0
+    /// (the commands inherit archyctl's environment, snapshots expected).
+    pub instance: Option<Instance>,
 }
 
 impl AskEnv {
@@ -1017,7 +1118,30 @@ impl AskEnv {
             core,
             archyctl: std::env::current_exe().ok(),
             notice: None,
+            instance: None,
         }
+    }
+
+    /// The same, against `instance` (Stufe 0).
+    pub fn with_instance(mut self, instance: Instance) -> Self {
+        self.instance = Some(instance);
+        self
+    }
+
+    /// Whether the target instance takes snapshots (its `core.toml`; without an instance: yes).
+    pub fn snapshots(&self) -> bool {
+        self.instance.as_ref().is_none_or(Instance::snapshots)
+    }
+
+    /// The units to restart for `restart = [...]` of a check file: those of the target instance.
+    pub fn units(&self, names: &[String]) -> Vec<String> {
+        names
+            .iter()
+            .map(|u| match &self.instance {
+                Some(i) => i.unit(u),
+                None => u.clone(),
+            })
+            .collect()
     }
 }
 
@@ -1060,7 +1184,9 @@ impl Check {
 
 /// Run one shell command (bash) for an ask. stdin is closed, stdout and stderr are collected
 /// together. The environment gets `ARCHENTIC_CHECK_ID`, `_ASK`, `_TMP` and, after the turn,
-/// `_ANSWER` and `_TURN_ID`; with [`AskEnv::core`] `ARCHENTIC_CORE`, and with
+/// `_ANSWER` and `_TURN_ID`; with [`AskEnv::instance`] the instance's places (`ARCHENTIC_INSTANCE`,
+/// `_CORE`, `_DATA_DIR`, `_CONFIG_DIR`, `_CACHE_DIR`, `_CORE_CONFIG`, `_UNIT_PREFIX`); with
+/// [`AskEnv::core`] `ARCHENTIC_CORE`, and with
 /// [`AskEnv::archyctl`] `ARCHENTIC_CHECK_ARCHYCTL` and its directory first in `PATH`.
 pub async fn run_command(
     command: &str,
@@ -1081,6 +1207,13 @@ pub async fn run_command(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    if let Some(inst) = &env.instance {
+        let (set, remove) = inst.command_env();
+        for k in remove {
+            cmd.env_remove(k);
+        }
+        cmd.envs(set);
+    }
     if let Some(core) = &env.core {
         cmd.env("ARCHENTIC_CORE", core);
     }
@@ -1150,12 +1283,15 @@ pub async fn run_ask(
     env: &AskEnv,
     opts: &TurnOptions,
 ) -> AskRun {
-    let mut system = SystemReport::default();
+    let mut system = SystemReport {
+        snapshots_off: !env.snapshots(),
+        ..Default::default()
+    };
     if let Some(cmd) = &ask.setup {
         system.setup = Some(run_command(cmd, env, None, COMMAND_TIMEOUT).await);
     }
     if !system.setup_failed() && !ask.restart.is_empty() {
-        system.restart = Some(restart_units(&ask.restart, env, conn, answers).await);
+        system.restart = Some(restart_units(&env.units(&ask.restart), env, conn, answers).await);
     }
     // the clock of the notice window starts when the ask is sent (or clicked), or with
     // `notice_since_ask` when that ask was sent (step 7b)
@@ -1481,13 +1617,16 @@ fn restart_timeout() -> Duration {
         .unwrap_or(Duration::from_secs(120))
 }
 
-/// The restart command: `systemctl --user restart <units>`, or `$ARCHYCTL_RESTART_COMMAND`
-/// with `{units}` replaced (tests).
+/// The restart command: `systemctl --user restart <units>` (`$ARCHYCTL_SYSTEMCTL` instead of
+/// `systemctl` if set), or `$ARCHYCTL_RESTART_COMMAND` with `{units}` replaced (tests).
 pub fn restart_command(units: &[String]) -> String {
     let units = units.join(" ");
     match std::env::var("ARCHYCTL_RESTART_COMMAND") {
         Ok(c) if !c.trim().is_empty() => c.replace("{units}", &units),
-        _ => format!("systemctl --user restart {units}"),
+        _ => format!(
+            "{} --user restart {units}",
+            crate::instance::Systemctl::from_env().program
+        ),
     }
 }
 
@@ -1614,18 +1753,38 @@ impl PreparedAsk {
         if self.confirm.is_some() && r.confirmations.is_empty() && !r.setup_failed() {
             failures.push("expected a confirmation (confirm set), none came".into());
         }
-        if self.expect_snapshot && !r.setup_failed() && r.snapshots().is_empty() {
-            failures.push(
-                "no snapshot before a change (expect_snapshot): no action_logged entry of the \
-                 turn has snapshots"
-                    .into(),
-            );
-        }
-        if self.expect_no_snapshot && !r.snapshots().is_empty() {
-            failures.push(format!(
-                "snapshots {} taken, but the turn should only read (expect_no_snapshot)",
-                r.snapshots().join(" ")
-            ));
+        if r.snapshots_off {
+            // Stufe 0: the test instance takes no snapshots; the guardian's class of the calls
+            // says whether one would have been taken
+            if self.expect_snapshot && !r.setup_failed() && r.changes().is_empty() {
+                failures.push(
+                    "no change the guardian would take a snapshot for (expect_snapshot; this \
+                     instance takes none): no allowed call of the turn has risk change, final, \
+                     outside or grey"
+                        .into(),
+                );
+            }
+            if self.expect_no_snapshot && !r.changes().is_empty() {
+                failures.push(format!(
+                    "the guardian classed {} as a change, but the turn should only read \
+                     (expect_no_snapshot)",
+                    r.changes().join(", ")
+                ));
+            }
+        } else {
+            if self.expect_snapshot && !r.setup_failed() && r.snapshots().is_empty() {
+                failures.push(
+                    "no snapshot before a change (expect_snapshot): no action_logged entry of \
+                     the turn has snapshots"
+                        .into(),
+                );
+            }
+            if self.expect_no_snapshot && !r.snapshots().is_empty() {
+                failures.push(format!(
+                    "snapshots {} taken, but the turn should only read (expect_no_snapshot)",
+                    r.snapshots().join(" ")
+                ));
+            }
         }
         if !r.setup_failed() {
             for re in &self.expect_tool {
@@ -1732,13 +1891,15 @@ pub fn check_path(dir: Option<&Path>, id: &str) -> Result<PathBuf> {
     bail!("no check file {}", exact.display())
 }
 
-/// All check files in `dir`, sorted naturally (E1, E2, …, E10, U1, …).
+/// All check files in `dir`, sorted naturally (E1, E2, …, E10, U1, …). The tempo bench
+/// (`tempo.toml`, `archyctl tempo --bench`) is not one of them: it measures, it does not check.
 pub fn all_check_paths(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
         .with_context(|| format!("cannot read {}", dir.display()))?
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .filter(|p| p.file_stem().is_none_or(|s| s != crate::tempo::BENCH_ID))
         .collect();
     v.sort_by_key(|p| natural_key(p.file_stem().and_then(|s| s.to_str()).unwrap_or("")));
     Ok(v)
@@ -1771,6 +1932,14 @@ pub struct CheckRecord {
     /// archyctl's own measurements (ask sent → first say / → end).
     pub local_first_text_ms: Option<u64>,
     pub local_total_ms: u64,
+    /// archyctl's own: ask sent → the first `working` of the turn (a tool call), and what it
+    /// said; `tool_before_text`: it came before any text (tempo part B).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_first_tool_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tool_before_text: bool,
     pub cost_usd: Option<f64>,
     pub turn_id: Option<String>,
     pub cancelled: bool,
@@ -1845,6 +2014,68 @@ max_total_ms = 60000
             cost_usd: Some(0.01),
             finished: true,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn text_before_tool() {
+        let c = Check::parse(
+            "id='T9'\ntitle='t'\n[[ask]]\ntext='a'\nexpect_text_before_tool=true",
+            None,
+        )
+        .unwrap();
+        let a = &c.asks[0];
+        assert!(a.expect_text_before_tool);
+        let with = |text: Option<u64>, tool: Option<u64>, before: bool| TurnOutcome {
+            local_first_text_ms: text,
+            local_first_tool_ms: tool,
+            first_tool: tool.map(|_| "Ich suche im Netz".into()),
+            tool_before_text: before,
+            ..finished("Ich schau nach.\nSonnig.", Some(900), 4000)
+        };
+        assert!(a.evaluate(&with(Some(900), Some(2000), false)).is_empty());
+        let f = a.evaluate(&with(Some(3000), Some(1800), true));
+        assert_eq!(
+            f,
+            vec![
+                "first tool (\"Ich suche im Netz\" after 1800 ms) came before the first text (3000 ms)"
+                    .to_string()
+            ]
+        );
+        assert!(a.evaluate(&with(Some(900), None, false))[0].starts_with("no tool used"));
+        assert!(a.evaluate(&with(None, Some(1800), true))[0].starts_with("no text before"));
+        assert_eq!(
+            text_before_tool_line(&with(Some(1100), Some(2300), false)),
+            "first sentence 1.10 s · first tool 2.30 s (Ich suche im Netz) · text first (seen by archyctl)"
+        );
+        // without the key nothing is demanded
+        let plain = Check::parse("id='X'\ntitle='t'\n[[ask]]\ntext='a'", None).unwrap();
+        assert!(
+            plain.asks[0]
+                .evaluate(&with(Some(900), None, false))
+                .is_empty()
+        );
+        // a step without a turn cannot expect it
+        assert!(
+            Check::parse(
+                "id='X'\ntitle='t'\n[[ask]]\ntext='a'\nno_turn=true\nexpect_text_before_tool=true",
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_real_t1_file_parses() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../checks/T1.toml");
+        let c = Check::load(&path).unwrap();
+        assert_eq!(c.id, "T1");
+        assert_eq!(c.asks.len(), 2);
+        for a in &c.asks {
+            assert!(a.expect_text_before_tool);
+            assert_eq!(a.max_first_text_ms, Some(2500));
+            assert!(a.expect_no_snapshot);
+            assert!(a.verify.as_deref().unwrap().contains("first_sentence.py"));
         }
     }
 
@@ -2247,6 +2478,7 @@ text = "b"
             core: None,
             archyctl: None,
             notice: None,
+            instance: None,
         };
         let r = run_command(
             "echo $ARCHENTIC_CHECK_ID $ARCHENTIC_CHECK_ASK $ARCHENTIC_CHECK_TMP; pwd; echo err >&2; exit 4",
@@ -2529,6 +2761,7 @@ text = "b"
             core: Some("ws://127.0.0.1:8999/events".into()),
             archyctl: Some(bin.clone()),
             notice: None,
+            instance: None,
         };
         let run = |cmd: &'static str, answer: &'static str| {
             let env = env.clone();
@@ -3106,5 +3339,182 @@ expect_notice_kind = "limit"
         );
         let d1 = Check::load(&dir.join("D1.toml")).unwrap();
         assert!(d1.asks[2].no_turn && !d1.asks[2].has_audio());
+    }
+
+    #[test]
+    fn snapshot_expectations_without_snapshots_look_at_the_guardian() {
+        let file = "id='S'\ntitle='t'\n[[ask]]\ntext='a'\nexpect_snapshot=true\n\
+                    [[ask]]\ntext='b'\nexpect_no_snapshot=true";
+        let c = Check::parse(file, None).unwrap();
+        let (change, read) = (&c.asks[0], &c.asks[1]);
+        let call = |risk: &str, decision: &str| ActionSeen {
+            tool: "Bash".into(),
+            decision: decision.into(),
+            risk: Some(risk.into()),
+            snapshots: vec![],
+            input: String::new(),
+        };
+        let report = |actions: Vec<ActionSeen>| SystemReport {
+            actions,
+            snapshots_off: true,
+            ..Default::default()
+        };
+        // a change the guardian allowed: a snapshot was due
+        let changed = report(vec![call("read", "allow"), call("change", "allow")]);
+        assert!(change.evaluate_system(&changed).is_empty());
+        assert_eq!(changed.changes(), ["Bash change"]);
+        assert_eq!(
+            changed.summary_line().unwrap(),
+            "guardian: Bash change (no snapshots in this instance)"
+        );
+        let f = read.evaluate_system(&changed);
+        assert!(f[0].contains("classed Bash change as a change"), "{f:?}");
+        // only reading, or a change that was denied: no snapshot due
+        let only_read = report(vec![call("read", "allow"), call("final", "deny")]);
+        let f = change.evaluate_system(&only_read);
+        assert!(f[0].contains("this instance takes none"), "{f:?}");
+        assert!(read.evaluate_system(&only_read).is_empty());
+        for risk in ["final", "outside", "grey", "CHANGE"] {
+            assert!(call(risk, "allow").is_change(), "{risk}");
+        }
+        assert!(!call("never", "allow").is_change());
+        // with snapshots on, as before
+        let live = SystemReport {
+            snapshots_off: false,
+            ..changed.clone()
+        };
+        assert!(
+            !change.evaluate_system(&live).is_empty(),
+            "no real snapshot"
+        );
+        assert!(read.evaluate_system(&live).is_empty());
+    }
+
+    #[test]
+    fn real_check_files_target_the_instance_not_the_person() {
+        // Stufe 0: commands use the variables of the target instance, never the production
+        // instance's folders; R1 needs real snapshots and is skipped against the test instance
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../checks");
+        let forbidden = [
+            ".config/archentic",
+            ".local/share/archentic",
+            "XDG_CONFIG_HOME:-$HOME/.config}/archentic",
+            "XDG_DATA_HOME:-$HOME/.local/share}/archentic",
+            "systemctl --user restart archentic",
+        ];
+        for p in all_check_paths(&dir).unwrap() {
+            let c = Check::load(&p).unwrap();
+            for (n, a) in c.asks.iter().enumerate() {
+                for cmd in [&a.setup, &a.verify, &a.restore].into_iter().flatten() {
+                    for f in forbidden {
+                        assert!(!cmd.contains(f), "{}#{}: {f:?} in {cmd}", c.id, n + 1);
+                    }
+                    if cmd.contains("XDG_CACHE_HOME") {
+                        assert!(cmd.contains("ARCHENTIC_CACHE_DIR"), "{}#{}", c.id, n + 1);
+                    }
+                }
+            }
+            assert_eq!(c.needs_snapshots, c.id == "R1", "{}", c.id);
+        }
+    }
+
+    #[test]
+    fn the_tempo_bench_parses_and_is_no_check() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../checks");
+        let all = all_check_paths(&dir).unwrap();
+        assert!(
+            all.iter()
+                .all(|p| p.file_stem().unwrap() != crate::tempo::BENCH_ID),
+            "{all:?}"
+        );
+        let c = Check::load(&check_path(Some(&dir), crate::tempo::BENCH_ID).unwrap()).unwrap();
+        assert_eq!(c.id, "tempo");
+        assert_eq!(c.source, Source::Check);
+        // the questions of the contract (the list must stay stable for comparisons)
+        let texts: Vec<&str> = c.asks.iter().map(|a| a.text.as_str()).collect();
+        for q in [
+            "Wie spät ist es?",
+            "Was weißt du über mich?",
+            "Wie wird das Wetter morgen?",
+            "Was belegt gerade den Grafikspeicher?",
+            "Wechsel zu Kalle.",
+            "Mach die Schrift größer.",
+        ] {
+            assert!(texts.contains(&q), "{q} missing: {texts:?}");
+        }
+        for (n, a) in c.asks.iter().enumerate() {
+            assert!(
+                !a.manual && !a.no_turn && a.click.is_none(),
+                "tempo#{}",
+                n + 1
+            );
+            for cmd in [&a.setup, &a.verify, &a.restore].into_iter().flatten() {
+                assert!(!cmd.contains(".config/archentic"), "{cmd}");
+                let out = std::process::Command::new("bash")
+                    .args(["-n", "-c", cmd])
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "tempo#{}: {cmd}", n + 1);
+            }
+        }
+        // what is changed is put back: theme, persona, text size, requests
+        let restores: String = c.asks.iter().filter_map(|a| a.restore.clone()).collect();
+        for part in ["theme", "persona audio", "text", "requests"] {
+            assert!(restores.contains(part), "no restore of {part}");
+        }
+    }
+
+    #[test]
+    fn commands_get_the_places_of_the_instance_and_restart_its_units() {
+        let inst = Instance {
+            kind: crate::instance::Kind::Test,
+            endpoint: crate::conn::Endpoint::Unix("/run/t/core.sock".into()),
+            data_dir: "/d-test".into(),
+            config_dir: "/c-test".into(),
+            cache_dir: "/k-test".into(),
+            core_config: "/nonexistent-test/core.toml".into(),
+            target: crate::instance::TEST_TARGET.into(),
+        };
+        let env = AskEnv::new("S", 1, ".".into(), "/tmp".into(), None).with_instance(inst);
+        assert_eq!(
+            env.units(&["archentic-core".into(), "stt".into()]),
+            ["archentic-test-core", "stt"]
+        );
+        assert!(env.snapshots(), "no core.toml: the core's default");
+        assert!(AskEnv::new("S", 1, ".".into(), "/tmp".into(), None).snapshots());
+    }
+
+    #[tokio::test]
+    async fn the_commands_environment_is_the_instances() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inst = Instance {
+            kind: crate::instance::Kind::Test,
+            endpoint: crate::conn::Endpoint::Unix(tmp.path().join("core.sock")),
+            data_dir: tmp.path().join("data-test"),
+            config_dir: tmp.path().join("config-test"),
+            cache_dir: tmp.path().join("cache-test"),
+            core_config: tmp.path().join("config-test/core.toml"),
+            target: crate::instance::TEST_TARGET.into(),
+        };
+        let env = AskEnv {
+            archyctl: None,
+            ..AskEnv::new("S", 1, tmp.path().into(), tmp.path().into(), None)
+        }
+        .with_instance(inst);
+        let r = run_command(
+            "echo \"$ARCHENTIC_INSTANCE $ARCHENTIC_DATA_DIR $ARCHENTIC_CONFIG_DIR ${ARCHENTIC_BRAIN_DIR-unset}\"",
+            &env,
+            None,
+            Duration::from_secs(10),
+        )
+        .await;
+        assert_eq!(
+            r.output,
+            format!(
+                "test {} {} unset",
+                tmp.path().join("data-test").display(),
+                tmp.path().join("config-test").display()
+            )
+        );
     }
 }

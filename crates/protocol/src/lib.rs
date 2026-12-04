@@ -344,6 +344,52 @@ pub struct Usage {
     pub context_tokens: Option<u64>,
 }
 
+/// One tool the thinker used before the first text of its answer (Tempo, part A).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS, Default)]
+pub struct ToolTiming {
+    /// Tool name as the thinker sees it, e.g. `Bash`, `mcp__archentic__now`.
+    pub tool: String,
+    /// Tool call complete → its result came back (includes the guardian's decision). Missing if
+    /// no result came before the turn ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub ms: Option<u64>,
+}
+
+/// How a turn went inside the thinker (Tempo, part A): what came before the first word. Sent with
+/// `think_done`; the core writes it to `timings.jsonl` (`archyctl tempo`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS, Default)]
+pub struct TurnTempo {
+    /// Model calls up to and including the one that wrote the first text (1 = answered at
+    /// once). Without any text: all model calls of the turn.
+    pub model_calls_before_text: u32,
+    /// Model calls of the whole turn (sub-agents not counted).
+    #[serde(default)]
+    pub model_calls: u32,
+    /// Tools called before the first text, in order.
+    #[serde(default)]
+    pub tools_before_text: Vec<ToolTiming>,
+    /// Tools called in the whole turn (sub-agents not counted).
+    #[serde(default)]
+    pub tools: u32,
+    /// `think` received → first text sent to the core (thinker's clock).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub first_text_ms: Option<u64>,
+    /// `think` received → the turn ended (thinker's clock).
+    #[ts(type = "number")]
+    pub total_ms: u64,
+    /// Context of the last model call: input + cache_creation + cache_read tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub context_tokens: Option<u64>,
+    /// Context of the first model call of the turn (for a session's first turn: what a fresh
+    /// session costs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub first_call_tokens: Option<u64>,
+}
+
 /// What `archyctl session` asks of the core (step 7b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS, Default)]
 #[serde(rename_all = "snake_case")]
@@ -792,6 +838,9 @@ pub enum Event {
         session_id: Option<String>,
         #[serde(default)]
         cancelled: bool,
+        /// What came before the first word (Tempo, part A). Missing from older thinkers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tempo: Option<TurnTempo>,
     },
     /// The thinker failed on this turn. `cost_usd`: what it cost up to the error, if known.
     ThinkError {

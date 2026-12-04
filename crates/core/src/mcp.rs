@@ -242,7 +242,7 @@ impl CoreMcp {
     /// Current date, time, weekday and time zone of this computer; optionally the time in another
     /// time zone.
     #[tool(
-        description = "Current date, time, weekday and time zone of this computer. Optional `timezone` (IANA name such as America/New_York, Asia/Tokyo) gives the local time there. The context line of every message already has the current time with its UTC offset and time zone; use this tool when that is not enough (e.g. unsure about the offset or daylight saving time of another zone), never search the web for the time."
+        description = "Current date, time, weekday and time zone; `timezone` (IANA) for another zone. The context line already has the time: use this only when unsure about another zone's offset or daylight saving time."
     )]
     async fn now(&self, Parameters(args): Parameters<NowArgs>) -> Result<String, String> {
         let input = serde_json::to_value(&args).unwrap_or_default();
@@ -261,7 +261,7 @@ impl CoreMcp {
 
     /// The latest entries of the action log.
     #[tool(
-        description = "The latest entries of the action log: which tools were used, which permissions were asked for and how the guardian decided. Use this when the person asks what you did. Optional `limit` (default 20)."
+        description = "The latest entries of the action log: tools used, permissions asked for, the guardian's decisions."
     )]
     async fn action_log(
         &self,
@@ -284,7 +284,7 @@ impl CoreMcp {
 
     /// The limits Archy ran into.
     #[tool(
-        description = "Which of your limits you ran into (file limits.jsonl): per limit how often, when last, its value and what would have been needed. Limits are e.g. the money of a background run or of the day, how many background runs work at once, tools that are not allowed in the background or at night, the size of your memory in the context, how much fits on the stage, a confirmation nobody answered. Optional `since` (RFC 3339, YYYY-MM-DD, or e.g. 24h, 7d; default the last 24 hours). Use it for \"An welche Grenzen bist du gestoßen?\" and answer in plain German."
+        description = "The limits you ran into (limits.jsonl): per limit how often, when last, its value and what would have been needed."
     )]
     async fn limits(
         &self,
@@ -302,7 +302,7 @@ impl CoreMcp {
 
     /// Snapshots of root and home, or where a file exists in them.
     #[tool(
-        description = "List the snapshots of this computer (snapper configs root for / and home for /home), newest first, with number, time and description. Archy's own ones are taken automatically before the first change of every turn and are described `archentic <turn>: <tool>`. With `path`: in which snapshots that file or folder exists, with size and modification time there. Use this when the person wants something undone or a deleted or broken file back, then restore it with `restore_from_snapshot`."
+        description = "The snapper snapshots (root for /, home for /home), newest first: number, time, description. Yours are taken before the first change of every turn. With `path`: the snapshots that contain it, with size and time there."
     )]
     async fn snapshots(
         &self,
@@ -320,7 +320,7 @@ impl CoreMcp {
 
     /// Bring a file or folder back from a snapshot.
     #[tool(
-        description = "Bring a file or folder back from a snapshot to its original place (also system files under /, with sudo). Without `snapshot`: the newest snapshot in which it exists and differs from what is there now. A current version is not lost: it is moved to `<path>.archentic-<time>` first. A snapshot is taken before, like for every change. Use after `snapshots` when the person wants a deleted or changed file back (\"Hol die Datei zurück\", \"Mach das rückgängig\")."
+        description = "Bring a file or folder back from a snapshot to its original place (also under /). The current version is first moved to `<path>.archentic-<time>`; a snapshot is taken before."
     )]
     async fn restore_from_snapshot(
         &self,
@@ -338,7 +338,7 @@ impl CoreMcp {
 
     /// Agent Archy's own settings: voice and speaking speed.
     #[tool(
-        description = "Agent Archy's own settings in ~/.config/archentic/audio.toml: `voice` (TTS voice, e.g. serena, vivian, ono_anna, sohee) and `speed` (speaking speed 0.5 to 2.0, 1.0 normal; \"sprich langsamer\" means lower it, e.g. by 0.15). `action` = `get` shows them, `set` changes one (`key`, `value`). The audio service picks the change up within a second."
+        description = "Your own voice settings in ~/.config/archentic/audio.toml: `get`, or `set` `voice` or `speed`. The audio service picks a change up within a second."
     )]
     async fn settings(&self, Parameters(args): Parameters<SettingsArgs>) -> Result<String, String> {
         let input = serde_json::to_value(&args).unwrap_or_default();
@@ -353,7 +353,7 @@ impl CoreMcp {
 
     /// The lane rules: what background and dream runs may use.
     #[tool(
-        description = "What Agent Archy may use when nobody is watching, from ~/.config/archentic/lanes.toml: per lane (`background` = requests she works on by herself, `dream` = the nightly look back) the switches `web` (WebSearch, WebFetch, curl/wget that only read), `write_files`, `mcp_read` (reading tools of other MCP servers), `agents` (sub-agents) and the lists `commands` (more shell commands) and `core_tools` (more of the core's own tools). Also says what is fixed and cannot be switched on. Use it when the person asks what the background or the night run may do."
+        description = "What the background and dream lanes may use (~/.config/archentic/lanes.toml), and what is fixed."
     )]
     async fn lanes_get(&self, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
         let path = lanes::path(&self.config_dir);
@@ -369,7 +369,7 @@ impl CoreMcp {
 
     /// Change one lane rule.
     #[tool(
-        description = "Change one rule in ~/.config/archentic/lanes.toml when the person asks for it (\"Lass den Nachtlauf auch im Netz nachsehen\" → lane `dream`, key `web`, value true). `lane` = `background` or `dream`; `key` = `web`, `write_files`, `mcp_read`, `agents` (value true/false) or `commands`, `core_tools` (value = the whole new list of names). Only in a conversation with the person, never from a background or dream run. A snapshot is taken first; the core applies the change at once. Some things cannot be switched on (sudo, archyctl, anything that leaves the machine, dream_accept, dream_reject, the persona tools): say so honestly instead of trying another way."
+        description = "Change one rule in ~/.config/archentic/lanes.toml; only in a conversation with the person. Things that serve safety cannot be switched on."
     )]
     async fn lanes_set(
         &self,
@@ -387,7 +387,7 @@ impl CoreMcp {
 
     /// Put cards on the stage in the middle of the screen.
     #[tool(
-        description = "Show things large in the middle of the screen (the stage) instead of reading them out: say one sentence and put the rest here. Cards: `choice` (2 to 6 numbered possibilities, `label` + optional `detail`, optional `path` of a picture; the person picks by number, \"den zweiten\", or by click, which starts a turn \"Ich nehme Nummer 2: …\"), `gallery` (1 to 60 pictures, `path` each, optional `label`), `image` (one picture), `document` (one HTML file, e.g. a letter from the documents module; when the file changes the stage reloads it and highlights what changed), `text` (a few short sentences, Markdown). Paths must be absolute files on this computer. `mode` = `replace` (default) or `add`; at most 6 cards. Returns the card ids. What is on the stage is in the context line of every turn."
+        description = "Show cards large in the middle of the screen (the stage): `choice`, `gallery`, `image`, `document` or `text`, at most 6. Returns the card ids."
     )]
     async fn stage_show(&self, Parameters(args): Parameters<ShowArgs>) -> Result<String, String> {
         let input = serde_json::to_value(&args).unwrap_or_default();
@@ -397,9 +397,7 @@ impl CoreMcp {
     }
 
     /// Change one card on the stage.
-    #[tool(
-        description = "Change one card on the stage: `card_id` and only the fields to change (`title`, `text`, `items` replaces all items, `page` shows that picture of a gallery large, `chosen` marks a choice as chosen, 0-based). After the person chose (\"den zweiten\"), set `chosen` and go on."
-    )]
+    #[tool(description = "Change one card on the stage: `card_id` and only the fields to change.")]
     async fn stage_update(
         &self,
         Parameters(args): Parameters<UpdateArgs>,
@@ -411,9 +409,7 @@ impl CoreMcp {
     }
 
     /// Empty the stage.
-    #[tool(
-        description = "Empty the stage (\"Mach das weg\", \"Danke, fertig\"). Otherwise the cards stay while they are needed."
-    )]
+    #[tool(description = "Empty the stage.")]
     async fn stage_clear(&self, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
         let result = self.hub.stage(StageOp::Clear).await;
         self.record_result("stage_clear", serde_json::json!({}), &result);
@@ -422,7 +418,7 @@ impl CoreMcp {
 
     /// The person's requests.
     #[tool(
-        description = "List the requests (things that are not done in one turn: reminders, things Archy works on in the background, things waiting for the person). Default: open and waiting ones; `state` = `done`, `dropped`, `waiting` or `all`. For „Was ist noch offen?“: say it short and put the list on the stage."
+        description = "The requests (reminders, background work, things waiting for the person); default: open and waiting ones."
     )]
     async fn requests_list(
         &self,
@@ -436,7 +432,7 @@ impl CoreMcp {
 
     /// One request with its history.
     #[tool(
-        description = "One request (`id` like r12): its whole file with state, next step, due time, reminder, cost and history (## Verlauf)."
+        description = "One request with state, next step, due time, reminder, cost and history."
     )]
     async fn request_get(
         &self,
@@ -450,7 +446,7 @@ impl CoreMcp {
 
     /// Open a request.
     #[tool(
-        description = "Open a request for anything that is not done in this turn. „Erinner mich um drei an die Tabletten“ = title, next_step, `remind` (what you will say then, German, e.g. „Denk an deine Tabletten.“) and `wake_at` (RFC 3339 with offset, worked out from the time in the context line, must be in the future): the core tells the reminder at that time by itself, even if nobody talks to you then. „Kümmer dich darum, …“ = `background: true`: you work on it by yourself in a separate background session (now, or at `wake_at`), and the person gets a notice with the result. A request with `remind` and without `background` is done once the reminder is told. Archy's own file: no snapshot, nothing to confirm."
+        description = "Open a request for anything not done in this turn. A reminder: `remind` and `wake_at`; the core says it then by itself. `background: true`: you work on it in a background session (now or at `wake_at`) and the person gets a notice with the result. No snapshot, nothing to confirm."
     )]
     async fn request_open(
         &self,
@@ -464,7 +460,7 @@ impl CoreMcp {
 
     /// Change a request.
     #[tool(
-        description = "Change a request: `state` (open, waiting = waiting for the person, done, dropped), `next_step`, `note` (a line for its history: what you found out; with state waiting: your question to the person), `wake_at` (new due time, empty string clears it), `remind`. In a background run, ask the person this way (state waiting, note = the question) and stop: the core tells them the question."
+        description = "Change a request, only the fields given. In a background run, ask the person with state `waiting` and the question as `note`, then stop."
     )]
     async fn request_update(
         &self,
@@ -478,7 +474,7 @@ impl CoreMcp {
 
     /// Close a request.
     #[tool(
-        description = "Close a request when it is done (`outcome`: one German sentence what came out of it), or with `dropped: true` when the person no longer wants it („Lass das mit dem …“)."
+        description = "Close a request: `outcome` one German sentence; `dropped: true` when it is no longer wanted."
     )]
     async fn request_close(
         &self,
@@ -492,7 +488,7 @@ impl CoreMcp {
 
     /// Notices that wait.
     #[tool(
-        description = "Notices that wait to be told (things Archy wanted to say by herself: results of background work, collected small news). For „Was gibt's Neues?“: they count as told once you get them, so tell them in your answer."
+        description = "Notices waiting to be told (results of background work, small news). They count as told once you get them: tell them in your answer."
     )]
     async fn notices_pending(&self, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
         let result = self.hub.agenda(AgendaOp::NoticesPending).await;
@@ -502,7 +498,7 @@ impl CoreMcp {
 
     /// Queue a notice.
     #[tool(
-        description = "Say something to the person later, when the moment fits (rules of tact: not into their speech, not into a turn, not in the quiet hours unless urgent). `priority`: urgent, normal (default) or low (collected, told with the next notice or at the end of a turn as „Übrigens: …“). For a time („Sag mir in einer Stunde Bescheid“) use request_open with remind and wake_at instead."
+        description = "Say something to the person later, when the moment fits (the core's rules of tact). For a fixed time use request_open with `remind` and `wake_at`."
     )]
     async fn notice_add(
         &self,
@@ -516,7 +512,7 @@ impl CoreMcp {
 
     /// Everything Archy remembers about her person.
     #[tool(
-        description = "What you remember about your person (memory files in ~/.local/share/archentic/memory/<topic>.md): every fact with its id (m17), since when, and whether it is outdated. Optional `topic` (person, people, places, preferences, routines, …). The current facts are also in your context (\"# Gedächtnis\"). For \"Was weißt du über mich?\": call it, show the facts as a `text` card on the stage, say one sentence."
+        description = "Your memory about your person (~/.local/share/archentic/memory/<topic>.md): every fact with id, since when, outdated or not."
     )]
     async fn memory_list(
         &self,
@@ -530,7 +526,7 @@ impl CoreMcp {
 
     /// Remember a lasting fact about the person.
     #[tool(
-        description = "Remember a lasting fact about your person by yourself, whenever you learn one: a preference, a name, an address, a person in their life, a habit (\"Ich trinke meinen Kaffee am liebsten schwarz\" → fact \"Trinkt Kaffee am liebsten schwarz.\", topic preferences). Then say briefly \"Hab ich mir gemerkt.\" One short German sentence in the third person per fact. Topics: person (name, birthday, job), people (family, friends, colleagues), places (addresses, where things are), preferences, routines, or another short word. Not for one-off things (\"for this conversation\"), never for passwords, PINs, keys or other secrets (refused). An equal fact is not stored twice."
+        description = "Remember a lasting fact about your person: a preference, name, address, person in their life or habit. Never secrets (refused), nothing one-off; an equal fact is not stored twice."
     )]
     async fn memory_add(
         &self,
@@ -544,7 +540,7 @@ impl CoreMcp {
 
     /// Forget facts.
     #[tool(
-        description = "Forget: delete one fact by `id` (m17), or with `query` every fact that contains all its words (at most 10). \"Vergiss das\" means the fact remembered or mentioned last; confirm briefly what you forgot. The answer lists what was deleted."
+        description = "Delete one fact by `id`, or with `query` every fact containing all its words (at most 10). The answer lists what was deleted."
     )]
     async fn memory_forget(
         &self,
@@ -558,7 +554,7 @@ impl CoreMcp {
 
     /// Change a fact or mark it outdated.
     #[tool(
-        description = "Change a remembered fact (`id`, new `fact`), e.g. when it changed (\"Ich wohne jetzt in Fürth\"), or mark it `outdated` = true (kept in the file, no longer in your context) or false again."
+        description = "Change a fact (`id`, new `fact`), or mark it `outdated` (kept, but no longer in your context)."
     )]
     async fn memory_update(
         &self,
@@ -572,7 +568,7 @@ impl CoreMcp {
 
     /// The personas.
     #[tool(
-        description = "The personas: colleagues the person can work with, each with own name, voice, tone and a sentence about the character; the active one is marked. Agent Archy is the first and the default. For \"Mit wem arbeite ich heute?\" / \"Wer ist alles da?\": show them as a `choice` card (label = name, detail = the sentence); a choice by word or click switches with persona_switch. A persona changes only name, voice, tone, address and verbosity, never what you can do, the guardian or the fixed rules."
+        description = "The personas with name, voice, tone and a sentence about the character; the active one is marked."
     )]
     async fn personas_list(&self, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
         let result = self.personas().map(|p| p.list_text());
@@ -582,7 +578,7 @@ impl CoreMcp {
 
     /// Switch to another persona.
     #[tool(
-        description = "Switch to another persona (\"Heute will ich mit Greta arbeiten\", \"Ich hätte gern jemand Ernsteren\" → the fitting one from personas_list, \"Hol mir wieder Archy\"). Sets voice and speed at once; the answer has the new persona's part of your instructions: from then on you are that persona, and you announce the switch yourself in one or two sentences as the new persona (\"Hi, ich bin …, heute arbeiten wir zusammen.\"). Memory, requests and conversation stay the same. It stays active until the next switch."
+        description = "Switch to another persona; voice and speed change at once. The answer has the new persona's part of your instructions: from then on you are that persona."
     )]
     async fn persona_switch(
         &self,
@@ -595,9 +591,7 @@ impl CoreMcp {
     }
 
     /// Make a new persona.
-    #[tool(
-        description = "Make a new persona on request (\"Mach mir einen Kollegen, der …\"): `name` (short, easy to say), `tone` (1 to 5 German sentences in the second person: character and way of speaking), optional `description` (one sentence), `voice`, `speed`, `address` (du/Sie), `person_name`, `verbosity` (short/normal/detailed), `color`. Not switched to: ask whether to switch, then persona_switch."
-    )]
+    #[tool(description = "Make a new persona (not switched to).")]
     async fn persona_create(
         &self,
         Parameters(args): Parameters<persona::CreateArgs>,
@@ -610,7 +604,7 @@ impl CoreMcp {
 
     /// Change a persona.
     #[tool(
-        description = "Change a persona, by default the active one (only the fields given): \"Sei förmlicher\" → address Sie, \"Nenn dich ab jetzt Ada\" → name (and spoken_name), \"Sprich wie für Emma\" → better switch to the persona emma, or verbosity short and a simpler tone. Voice and speed of the active persona take effect at once, the rest from your next answer (the answer has the new instructions)."
+        description = "Change a persona, by default the active one, only the fields given. Voice and speed of the active one change at once, the rest from your next answer."
     )]
     async fn persona_update(
         &self,
@@ -624,7 +618,7 @@ impl CoreMcp {
 
     /// The report of the nightly dream.
     #[tool(
-        description = "Only in the nightly look back (dream lane): write the report, once, at the very end. `summary` (2 to 4 German sentences), `memory_changes` (every change you made to the memory: `before` → `after`; `after` empty = removed, `veraltet` = marked outdated), `proposals` (at most 8: `text` one German sentence, `kind` = `lesson` for a rule learnt from a mistake or misunderstanding, `capability` for something that came up again and again; optional `why`). Proposals are not lessons yet: the person decides in the morning. Writes dreams/<date>.md and queues the morning notice."
+        description = "Only in the nightly look back: write the report, once, at the very end, as the assignment says. Writes dreams/<date>.md and queues the morning notice."
     )]
     async fn dream_report(
         &self,
@@ -638,7 +632,7 @@ impl CoreMcp {
 
     /// Proposals of the nightly dreams.
     #[tool(
-        description = "The proposals of the nightly look back (lessons and new capabilities) that wait for the person's yes or no, with ids like d20261203-1 (`all` = also the decided ones). Use it when the person asks what you learnt or wants to hear the proposals (\"Übrigens: … zwei Vorschläge\" in the morning): say them in one or two sentences and put them on the stage as a `choice` card or a `text` list, then `dream_accept` or `dream_reject` what the person decides."
+        description = "The proposals of the nightly look back (lessons and capabilities) waiting for the person's yes or no."
     )]
     async fn dream_proposals(
         &self,
@@ -652,7 +646,7 @@ impl CoreMcp {
 
     /// The person says yes to a proposal of a dream.
     #[tool(
-        description = "The person said yes to a proposal of the nightly look back (`id` from dream_proposals). A lesson goes to lessons.md and is part of your context from the next turn on; a capability becomes a new request \"Neue Fähigkeit: …\" (not worked on in the background; it is built later). Only when the person decided, never by yourself."
+        description = "The person said yes to a proposal: a lesson goes to lessons.md and into your context, a capability becomes a request. Only when the person decided."
     )]
     async fn dream_accept(
         &self,
@@ -666,7 +660,7 @@ impl CoreMcp {
 
     /// The person says no to a proposal of a dream.
     #[tool(
-        description = "The person said no to a proposal of the nightly look back (`id` from dream_proposals): it is marked as rejected in its report and nothing else happens."
+        description = "The person said no to a proposal: it is marked as rejected. Only when the person decided."
     )]
     async fn dream_reject(
         &self,
@@ -680,7 +674,7 @@ impl CoreMcp {
 
     /// Begin a fresh main session.
     #[tool(
-        description = "The person wants to start fresh (\"Fang frisch an\", \"Lass uns neu beginnen\", \"Das Gespräch ist zu lang geworden\"): right after this turn the core asks you, not audible and not visible, for a handover note, and the person's next turn starts in a fresh session with that note and the last 30 exchanges word for word. Nothing is lost: older things can be looked up with conversation_search. The core does this by itself at night when the conversation has grown large; use the tool only when the person asks for it."
+        description = "Start a fresh session after this turn, when the person asks for it; the core first asks you for a handover note."
     )]
     async fn session_fresh(&self, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
         let result = self.hub.session(SessionOp::Fresh).await;
@@ -689,9 +683,7 @@ impl CoreMcp {
     }
 
     /// Keep the conversation in this session for some days.
-    #[tool(
-        description = "The person does not want a fresh session yet (\"Noch nicht\", \"Behalte das Gespräch\", \"Fang noch nicht neu an\"): the core does not start fresh by itself for `days` days (1 to 7; 0 = no longer put off). A handover note that is already written is then not used."
-    )]
+    #[tool(description = "Do not start a fresh session by itself for `days` days.")]
     async fn session_keep(
         &self,
         Parameters(args): Parameters<SessionKeepArgs>,
@@ -704,7 +696,7 @@ impl CoreMcp {
 
     /// The handover note of the old session.
     #[tool(
-        description = "Only when the core asks for it (the hidden handover turn before a fresh session): save your handover note. `note` in German Markdown, at most about 1500 words: what we are working on, open threads, what was agreed, tone and particularities of the last days, what you are unsure about. Invent nothing. It is written to handover/<date>-<time>.md in the data directory, where the person can read and correct it; calling it again in the same turn replaces the note."
+        description = "Only in the hidden handover turn: save your handover note. Calling it again replaces it."
     )]
     async fn handover_write(
         &self,
@@ -719,7 +711,7 @@ impl CoreMcp {
 
     /// Look something up in the whole conversation.
     #[tool(
-        description = "Search everything the person and you ever said (conversation.jsonl), also from before a fresh session: `query` = words that must all occur in one exchange (case does not matter), optional `from` / `to` (YYYY-MM-DD, YYYY-MM-DD HH:MM or RFC 3339), `limit` (default 20). Returns the hits, newest first, each with its date and the exchange before and after it. When you do not remember something from an older conversation (\"Was hatten wir zu … besprochen?\", \"Wie hieß noch mal …?\"), look it up here instead of guessing, and say honestly when nothing is found."
+        description = "Search everything you and the person ever said, also before a fresh session: hits newest first, each with its date and the exchange around it."
     )]
     async fn conversation_search(
         &self,
@@ -734,7 +726,7 @@ impl CoreMcp {
 
     /// What is on the stage.
     #[tool(
-        description = "What is on the stage now: the cards (with ids, items, page, chosen, version) and a short German summary (the same as in the context line)."
+        description = "What is on the stage now: the cards (ids, items, page, chosen, version) and a short German summary."
     )]
     async fn stage_state(&self, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
         let result = self.hub.stage(StageOp::State).await;
@@ -744,6 +736,20 @@ impl CoreMcp {
 }
 
 impl CoreMcp {
+    /// The lane rules as they are on the disk now (read once per `tools/list`, i.e. when a
+    /// session opens). A file that cannot be read gives the defaults, with a warning; the hub
+    /// keeps its last good rules then, and the guardian decides the calls by those.
+    fn lanes_config(&self) -> lanes::LanesConfig {
+        let path = lanes::path(&self.config_dir);
+        match lanes::load(&path) {
+            Ok((config, _)) => config,
+            Err(e) => {
+                tracing::warn!("tools/list: {e}; listing the default lane rules");
+                lanes::LanesConfig::default()
+            }
+        }
+    }
+
     fn expand(&self, path: &str) -> Result<PathBuf, String> {
         let path = path.trim();
         let home = &self.layout.user_home;
@@ -1007,6 +1013,88 @@ pub fn lane_from_query(query: Option<&str>) -> Option<protocol::Lane> {
     })
 }
 
+/// The folders a tool description names (`~/.config/archentic/…`,
+/// `~/.local/share/archentic/memory/…`), replaced by the folders of this core: a test instance
+/// (Stufe 0) must not be told that her settings and memory are the person's real ones.
+pub fn localize_description(text: &str, config_dir: &Path, memory_dir: Option<&Path>) -> String {
+    let mut out = text.replace(
+        "~/.config/archentic/",
+        &format!("{}/", crate::session::display_path(config_dir)),
+    );
+    if let Some(m) = memory_dir {
+        out = out.replace(
+            "~/.local/share/archentic/memory/",
+            &format!("{}/", crate::session::display_path(m)),
+        );
+    }
+    out
+}
+
+/// Tempo: the tool list goes into every fresh session of the thinker (47 000 characters, about
+/// 21 000 tokens, before tempo). Remove from an input schema what the model does not need: the
+/// `$schema` line, `format` hints (`uint32`, `double`), the descriptions of `$defs` entries (the
+/// property that uses one has its own), and per-variant descriptions of string enums (a `oneOf`
+/// of `const`s becomes an `enum`). Used for the core's tools and the modules' alike.
+pub fn compact_schema(schema: &mut serde_json::Map<String, serde_json::Value>) {
+    schema.remove("$schema");
+    compact_object(schema);
+}
+
+fn compact_object(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    use serde_json::Value;
+    if obj.get("format").is_some_and(Value::is_string) {
+        obj.remove("format");
+    }
+    if let Some(Value::Array(variants)) = obj.get("oneOf") {
+        // every variant only a string constant (with a type and a description at most)
+        let values: Option<Vec<Value>> = variants
+            .iter()
+            .map(|v| {
+                let o = v.as_object()?;
+                let c = o.get("const")?.as_str()?;
+                let plain = o.iter().all(|(k, v)| match k.as_str() {
+                    "const" | "description" => true,
+                    "type" => v == "string",
+                    _ => false,
+                });
+                plain.then(|| Value::String(c.to_string()))
+            })
+            .collect();
+        if let Some(values) = values.filter(|v| !v.is_empty()) {
+            obj.remove("oneOf");
+            obj.insert("type".into(), "string".into());
+            obj.insert("enum".into(), Value::Array(values));
+        }
+    }
+    for (key, child) in obj.iter_mut() {
+        match (key.as_str(), child) {
+            // values, not schemas
+            ("default" | "const" | "enum" | "examples" | "required", _) => {}
+            // maps of names to schemas
+            (name @ ("properties" | "$defs" | "definitions"), Value::Object(map)) => {
+                let defs = name != "properties";
+                for schema in map.values_mut() {
+                    if let Value::Object(s) = schema {
+                        if defs {
+                            s.remove("description");
+                        }
+                        compact_object(s);
+                    }
+                }
+            }
+            (_, Value::Object(o)) => compact_object(o),
+            (_, Value::Array(items)) => {
+                for item in items {
+                    if let Value::Object(o) = item {
+                        compact_object(o);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl ServerHandler for CoreMcp {
     async fn call_tool(
         &self,
@@ -1051,6 +1139,16 @@ impl ServerHandler for CoreMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let mut tools = self.tool_router.list_all();
+        // the descriptions name the production folders; a test instance names its own
+        let memory_dir = self.memory.as_ref().map(|m| m.dir());
+        for t in &mut tools {
+            if let Some(d) = &t.description {
+                let local = localize_description(d, &self.config_dir, memory_dir.as_deref());
+                if local != d.as_ref() {
+                    t.description = Some(local.into());
+                }
+            }
+        }
         if let Some(modules) = &self.modules {
             tools.extend(
                 modules
@@ -1058,6 +1156,26 @@ impl ServerHandler for CoreMcp {
                     .into_iter()
                     .filter(|t| !self.tool_router.has_route(&t.name)),
             );
+        }
+        // tempo: a session sees only the tools its lane can use at all (`?lane=` in the URL)
+        let query = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|p| p.uri.query().map(str::to_string));
+        if let Some(lane) = lane_from_query(query.as_deref()) {
+            let config = self.lanes_config();
+            tools.retain(|t| {
+                let declared = if self.tool_router.has_route(&t.name) {
+                    None
+                } else {
+                    self.modules.as_ref().and_then(|m| m.declared_risk(&t.name))
+                };
+                crate::hub::lane_offers_tool(lane, &t.name, declared.as_deref(), &config)
+            });
+        }
+        // tempo: only what the model needs goes into every session
+        for t in &mut tools {
+            compact_schema(Arc::make_mut(&mut t.input_schema));
         }
         let supports_cache_hints = context
             .protocol_version()
@@ -1074,6 +1192,7 @@ impl ServerHandler for CoreMcp {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
+        // not filtered by lane: the guardian answers a hidden tool with the lane's reason
         self.tool_router
             .get(name)
             .cloned()
@@ -1213,6 +1332,107 @@ pub fn service(
 
 #[cfg(test)]
 mod tests {
+    /// Stufe 0 review: the test instance's tools name the test folders, not the real ones.
+    #[test]
+    fn tool_descriptions_name_the_folders_of_this_core() {
+        use std::path::Path;
+        let text = "settings in ~/.config/archentic/lanes.toml, memory in \
+                    ~/.local/share/archentic/memory/<topic>.md";
+        let test = super::localize_description(
+            text,
+            Path::new("/srv/t/.config/archentic-test"),
+            Some(Path::new("/srv/t/.local/share/archentic-test/brain/memory")),
+        );
+        assert!(
+            test.contains("/srv/t/.config/archentic-test/lanes.toml"),
+            "{test}"
+        );
+        assert!(
+            test.contains("/srv/t/.local/share/archentic-test/brain/memory/<topic>.md"),
+            "{test}"
+        );
+        assert!(!test.contains("~/.config/archentic/"), "{test}");
+        assert!(!test.contains("~/.local/share/archentic/"), "{test}");
+        // the production core keeps the text as it is
+        let home = std::env::var("HOME").unwrap();
+        let prod = super::localize_description(
+            text,
+            &Path::new(&home).join(".config/archentic"),
+            Some(&Path::new(&home).join(".local/share/archentic/memory")),
+        );
+        assert_eq!(prod, text);
+    }
+
+    /// Tempo: the core's tools as the thinker sees them (compacted), with a budget. Sizes:
+    /// `cargo test -p archentic-core tool_list_stays_small -- --nocapture`.
+    #[test]
+    fn tool_list_stays_small() {
+        let mut tools = super::CoreMcp::tool_router().list_all();
+        let mut rows = Vec::new();
+        for t in &mut tools {
+            super::compact_schema(std::sync::Arc::make_mut(&mut t.input_schema));
+            let json = serde_json::to_string(&t).unwrap();
+            assert!(
+                !json.contains("$schema") && !json.contains("\"format\""),
+                "{json}"
+            );
+            let desc = t.description.as_deref().map_or(0, str::len);
+            rows.push((json.len(), desc, t.name.to_string()));
+        }
+        rows.sort_unstable_by(|a, b| b.cmp(a));
+        let total: usize = rows.iter().map(|r| r.0).sum();
+        eprintln!("{} core tools, {total} characters", rows.len());
+        for (size, desc, name) in &rows {
+            eprintln!("{size:6} {desc:5} {name}");
+        }
+        // before tempo (2026-12-04, tools/list of the running core): 33 500 characters for the
+        // core's own tools, the largest 3 500 (stage_show); after: about 19 700 here
+        assert!(total < 24_000, "{total}");
+        assert!(rows[0].0 < 2_000, "{rows:?}");
+        // a description says what the tool does, the usage guidance is in Archy's skills
+        assert!(rows.iter().all(|r| r.1 <= 320), "{rows:?}");
+    }
+
+    #[test]
+    fn compact_schema_keeps_what_the_model_needs() {
+        let mut s = serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {
+                "Kind": {"description": "What it is.", "oneOf": [
+                    {"const": "a", "description": "An a.", "type": "string"},
+                    {"const": "b", "type": "string"}]},
+                "Mixed": {"oneOf": [{"const": "a"}, {"type": "integer"}]}
+            },
+            "properties": {
+                "kind": {"$ref": "#/$defs/Kind", "description": "`a` or `b`."},
+                "n": {"description": "How many.", "format": "uint32", "minimum": 0,
+                      "type": ["integer", "null"]},
+                "format": {"description": "A parameter called format.", "type": "string",
+                           "default": {"format": "kept"}}
+            },
+            "required": ["kind"],
+            "type": "object"
+        });
+        super::compact_schema(s.as_object_mut().unwrap());
+        assert_eq!(
+            s,
+            serde_json::json!({
+                "$defs": {
+                    "Kind": {"type": "string", "enum": ["a", "b"]},
+                    "Mixed": {"oneOf": [{"const": "a"}, {"type": "integer"}]}
+                },
+                "properties": {
+                    "kind": {"$ref": "#/$defs/Kind", "description": "`a` or `b`."},
+                    "n": {"description": "How many.", "minimum": 0, "type": ["integer", "null"]},
+                    "format": {"description": "A parameter called format.", "type": "string",
+                               "default": {"format": "kept"}}
+                },
+                "required": ["kind"],
+                "type": "object"
+            })
+        );
+    }
+
     #[test]
     fn lane_from_the_mcp_url() {
         use protocol::Lane;

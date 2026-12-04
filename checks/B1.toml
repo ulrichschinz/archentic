@@ -19,8 +19,10 @@ today's background money (lib/step7.py save).
 4. No turn: wait for the notices of both requests (counted from ask 1, notices during ask 2 and 3
    count too, at most 10 minutes), then both requests finished a run (done, or waiting with her
    question) and a notice of each was delivered.
-restore of the last ask puts them back byte for byte (also after Ctrl-C) and restarts the core
-when notices, limits or the money changed (it keeps them in memory too).
+restore of the last ask puts memory and requests back byte for byte (also after Ctrl-C). With
+--live it puts notices, limits and the money back too and restarts the core when they changed
+(it keeps them in memory too); against the test instance (the default) they stay, the next check
+run empties its data folder.
 Costs: three short turns plus two background runs (budget background_budget_usd each, 0.5 $).
 """
 timeout_ms = 180000

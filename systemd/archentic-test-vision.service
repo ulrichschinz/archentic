@@ -1,0 +1,20 @@
+# archentic test instance: capability "vision" on 127.0.0.1:8993/mcp. Settings
+# ~/.config/archentic-test/vision.toml (no camera: checks set test_image), pictures in
+# ~/.cache/archentic-test/vision/.
+[Unit]
+Description=archentic test vision (MCP :8993, test pictures only)
+Documentation=file://@REPO@/docs/project/contracts/stufe0-contract.md
+PartOf=archentic-test.target
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/archentic-vision
+Environment=ARCHENTIC_VISION_ADDR=127.0.0.1:8993
+Environment=ARCHENTIC_CONFIG_DIR=%h/.config/archentic-test
+Environment=ARCHENTIC_VISION_CACHE_DIR=%h/.cache/archentic-test/vision
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=10

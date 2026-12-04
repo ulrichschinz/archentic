@@ -266,6 +266,7 @@ async fn stage_end_to_end() {
             usage: Usage::default(),
             session_id: None,
             cancelled: false,
+            tempo: None,
         },
     )
     .await;

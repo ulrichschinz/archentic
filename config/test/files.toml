@@ -1,0 +1,4 @@
+# files.toml of the archentic TEST instance (Stufe 0). Installed to
+# ~/.config/archentic-test/files.toml if missing. The test instance searches only its own test
+# folder (the checks put their test photos there, e.g. E7), never the person's photos and documents.
+roots = ["~/.local/share/archentic-test/files"]

@@ -80,6 +80,7 @@ async fn turn(surface: &mut Ws, thinker: &mut Ws, question: &str) -> ThinkContex
                     usage: Default::default(),
                     session_id: None,
                     cancelled: false,
+                    tempo: None,
                 },
             )
             .await;

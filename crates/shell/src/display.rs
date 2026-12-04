@@ -28,6 +28,11 @@
 //! initial. A `notice` (Archy speaks up by herself) is shown like an answer, with the figure
 //! `05-fertig`, for [`NOTICE_MS`] (longer if it is still being spoken).
 //!
+//! Tempo (part B): when no text of the answer has come [`WAITING_AFTER_MS`] after the input
+//! ended (the recording stopped: `audio_state transcribing`, else `understood`), the strip shows a
+//! quiet sign that Archy is working ([`View::waiting`], three softly pulsing dots); it goes with
+//! the first text, the end of the turn or an error. Only visible, never a sound.
+//!
 //! Step 7b: a `notice` of `kind = "limit"` („Grenze erreicht: …“) is no answer: it goes into a
 //! line of its own with a brass border ([`View::limit`]) and leaves whatever the strip shows
 //! (a running turn, an answer) as it is. Low ones are not spoken by the core; the strip only
@@ -50,6 +55,11 @@ pub const STALE_AFTER_MS: u64 = 120_000;
 /// answer shows its last lines.
 pub const MAX_ANSWER_CHARS: usize = 320;
 
+/// After this long without text of the answer (from the end of the input) the quiet working
+/// sign appears (tempo, part B).
+pub const WAITING_AFTER_MS: u64 = 2_500;
+/// The quiet working sign: three dots, pulsing softly (style `archy-waiting`).
+pub const TEXT_WAITING: &str = "• • •";
 /// Text shown while recording.
 pub const TEXT_LISTENING: &str = "Ich höre …";
 /// Text shown while the recording is transcribed.
@@ -122,6 +132,8 @@ pub struct View {
     pub answer: String,
     /// What is going on in the background ("Sucht im Netz …").
     pub working: String,
+    /// No text yet, [`WAITING_AFTER_MS`] after the input ended: show the quiet working sign.
+    pub waiting: bool,
     /// A limit Archy ran into („Grenze erreicht: …“, step 7b), shown with a brass border.
     pub limit: String,
     /// The open confirmation, shown with "Ja"/"Nein".
@@ -160,6 +172,10 @@ pub struct Display {
     persona: Option<protocol::ActivePersona>,
     /// A `notice` is shown: do not hide before this (ms).
     notice_until: Option<u64>,
+    /// When the input of the coming turn ended (the recording stopped), ms.
+    input_ended: Option<u64>,
+    /// When to show the quiet working sign if no text has come by then (ms).
+    waiting_at: Option<u64>,
 }
 
 impl Display {
@@ -174,7 +190,11 @@ impl Display {
     /// When [`Display::tick`] should be called next (ms), if at all. While a confirmation is
     /// open only its own limit counts.
     pub fn deadline(&self) -> Option<u64> {
-        self.confirm_until.or(self.deadline)
+        let hide = self.confirm_until.or(self.deadline);
+        match (self.waiting_at, hide) {
+            (Some(w), Some(h)) => Some(w.min(h)),
+            (w, h) => w.or(h),
+        }
     }
 
     /// The person clicked "Ja" (`allow`) or "Nein". Returns the `confirm_answer` to send, or
@@ -217,6 +237,7 @@ impl Display {
             Input::Event(ev) => self.on_event(ev, now_ms),
             Input::Disconnected => {
                 self.audio = None;
+                self.stop_waiting();
                 // the core decides the open question by itself (timeout)
                 self.drop_confirm();
                 if self.view.visible {
@@ -234,6 +255,18 @@ impl Display {
 
     /// The timer fired. Returns true when the view changed.
     pub fn tick(&mut self, now_ms: u64) -> bool {
+        let mut changed = false;
+        if self.waiting_at.is_some_and(|w| now_ms >= w) {
+            self.waiting_at = None;
+            if self.turn_runs() && self.view.answer.trim().is_empty() && !self.view.waiting {
+                self.view.waiting = true;
+                changed = true;
+            }
+        }
+        changed | self.tick_hide(now_ms)
+    }
+
+    fn tick_hide(&mut self, now_ms: u64) -> bool {
         if let Some(until) = self.confirm_until {
             if now_ms < until {
                 return false;
@@ -283,10 +316,20 @@ impl Display {
                     confirm: self.view.confirm.take(),
                     ..View::default()
                 };
+                let at = self.input_ended.take().unwrap_or(now) + WAITING_AFTER_MS;
+                if now >= at {
+                    // the transcription itself took that long: show it at once
+                    self.view.waiting = true;
+                } else {
+                    self.waiting_at = Some(at);
+                }
                 self.refresh_details();
                 self.keep_alive(now);
             }
             Event::Say { turn_id, text } if self.is_shown_turn(turn_id) => {
+                if !text.trim().is_empty() {
+                    self.stop_waiting();
+                }
                 self.view.answer.push_str(text);
                 self.view.answer = tail_chars(&self.view.answer, MAX_ANSWER_CHARS);
                 self.view.working.clear();
@@ -300,6 +343,7 @@ impl Display {
             }
             Event::Done { turn_id, text, .. } if self.is_shown_turn(turn_id) => {
                 self.turn_done = true;
+                self.stop_waiting();
                 self.view.working.clear();
                 if self.view.answer.trim().is_empty() && !text.trim().is_empty() {
                     self.view.answer = tail_chars(text, MAX_ANSWER_CHARS);
@@ -422,6 +466,7 @@ impl Display {
                     Some(t) => self.is_shown_turn(t),
                 };
                 if ours {
+                    self.stop_waiting();
                     self.view.visible = true;
                     self.view.status = message.trim().to_string();
                     self.view.status_kind = StatusKind::Error;
@@ -446,6 +491,9 @@ impl Display {
                 self.turn_id = None;
                 self.turn_done = false;
                 self.notice_until = None;
+                self.waiting_at = None;
+                // the recording is over: the 2.5 s of the working sign count from here
+                self.input_ended = Some(now);
                 self.view = View {
                     visible: true,
                     status: detail.unwrap_or(TEXT_TRANSCRIBING).to_string(),
@@ -485,6 +533,8 @@ impl Display {
         self.turn_id = None;
         self.turn_done = false;
         self.notice_until = None;
+        self.input_ended = None;
+        self.waiting_at = None;
         self.view = View {
             visible: true,
             status: TEXT_LISTENING.into(),
@@ -522,6 +572,17 @@ impl Display {
         } else {
             Figure::Thinking
         };
+    }
+
+    /// A voice turn is shown and not done yet.
+    fn turn_runs(&self) -> bool {
+        self.view.visible && self.turn_id.is_some() && !self.turn_done
+    }
+
+    /// Text came (or the turn ended): no working sign, and none later.
+    fn stop_waiting(&mut self) {
+        self.waiting_at = None;
+        self.view.waiting = false;
     }
 
     fn drop_confirm(&mut self) {
@@ -862,6 +923,102 @@ mod tests {
         d.handle(&say("t1", "Sonnig."), 300);
         assert_eq!(d.view().working, "");
         assert_eq!(d.view().answer, "Sonnig.");
+    }
+
+    #[test]
+    fn working_sign_after_2_5_s_without_text() {
+        let mut d = Display::new();
+        d.handle(&listen(true), 0);
+        d.handle(&listen(false), 2_000);
+        d.handle(&audio(AudioPhase::Transcribing, None), 2_010);
+        d.handle(
+            &understood("t1", "Wie wird das Wetter morgen?", Source::Voice),
+            2_300,
+        );
+        // counted from the end of the recording, not from `understood`
+        assert_eq!(d.deadline(), Some(2_010 + WAITING_AFTER_MS));
+        assert!(!d.tick(2_010 + WAITING_AFTER_MS - 1));
+        assert!(!d.view().waiting);
+        // a tool started: its line comes, the sign does not yet
+        d.handle(&working("t1", "Ich suche im Netz"), 3_000);
+        assert!(!d.view().waiting);
+        assert!(d.tick(2_010 + WAITING_AFTER_MS));
+        assert!(d.view().waiting);
+        assert_eq!(d.view().figure, Figure::Thinking);
+        // back to the safety net only
+        assert_eq!(d.deadline(), Some(3_000 + STALE_AFTER_MS));
+        // goes with the first text
+        assert!(d.handle(&say("t1", "Morgen wird es sonnig."), 5_000));
+        assert!(!d.view().waiting);
+        assert_eq!(d.view().working, "");
+    }
+
+    #[test]
+    fn no_working_sign_when_text_comes_in_time() {
+        let mut d = Display::new();
+        voice_turn(&mut d);
+        assert!(!d.view().waiting);
+        // the first text at 2.8 s cancelled it: nothing due at 4.51 s
+        assert_eq!(d.deadline(), Some(3_100 + STALE_AFTER_MS));
+        assert!(!d.tick(2_010 + WAITING_AFTER_MS));
+        assert!(!d.view().waiting);
+    }
+
+    #[test]
+    fn whitespace_is_no_text_for_the_working_sign() {
+        let mut d = Display::new();
+        d.handle(&understood("t1", "Hallo", Source::Voice), 0);
+        d.handle(&say("t1", "\n"), 100);
+        assert!(d.tick(WAITING_AFTER_MS));
+        assert!(d.view().waiting);
+    }
+
+    #[test]
+    fn working_sign_goes_with_done_and_error() {
+        for end in [done("t1", ""), error(Some("t1"), "Das hat nicht geklappt.")] {
+            let mut d = Display::new();
+            d.handle(&understood("t1", "Hallo", Source::Voice), 0);
+            assert!(d.tick(WAITING_AFTER_MS));
+            assert!(d.view().waiting);
+            d.handle(&end, 4_000);
+            assert!(!d.view().waiting);
+        }
+        // done before the sign was due: it never comes
+        let mut d = Display::new();
+        d.handle(&understood("t1", "Hallo", Source::Voice), 0);
+        d.handle(&done("t1", ""), 1_000);
+        assert_eq!(d.deadline(), Some(1_000 + HIDE_AFTER_MS));
+        assert!(!d.tick(WAITING_AFTER_MS));
+        assert!(!d.view().waiting);
+    }
+
+    #[test]
+    fn slow_transcription_shows_the_sign_at_once() {
+        let mut d = Display::new();
+        d.handle(&audio(AudioPhase::Transcribing, None), 0);
+        d.handle(&understood("t1", "Hallo", Source::Voice), 3_000);
+        assert!(d.view().waiting);
+    }
+
+    #[test]
+    fn working_sign_while_a_question_is_open() {
+        let mut d = Display::new();
+        d.handle(&understood("t1", "Installier cowsay", Source::Voice), 0);
+        d.handle(&confirm_req("c1", Some("t1")), 500);
+        // the question's own limit is later; the sign still comes on time
+        assert_eq!(d.deadline(), Some(WAITING_AFTER_MS));
+        assert!(d.tick(WAITING_AFTER_MS));
+        assert!(d.view().waiting);
+        assert!(d.view().confirm.is_some());
+    }
+
+    #[test]
+    fn no_working_sign_for_text_turns() {
+        let mut d = Display::new();
+        d.handle(&understood("x", "getippt", Source::Text), 0);
+        assert_eq!(d.deadline(), None);
+        assert!(!d.tick(WAITING_AFTER_MS));
+        assert!(!d.view().waiting);
     }
 
     #[test]

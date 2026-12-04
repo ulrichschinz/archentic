@@ -1,4 +1,4 @@
-# U3 from docs/EMMA-TEST.md: act, then look under the hood.
+# U3 from docs/project/EMMA-TEST.md: act, then look under the hood.
 id = "U3"
 title = "Handeln, unter die Haube schauen"
 from_step = 5

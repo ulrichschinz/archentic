@@ -345,7 +345,12 @@ expect_all = ['mach ich']
 "#,
     );
     let started = std::time::Instant::now();
-    let out = archyctl(&env, &["check", "N1", "--dir", dir.to_str().unwrap()], &[]).await;
+    let out = archyctl(
+        &env,
+        &["check", "--live", "N1", "--dir", dir.to_str().unwrap()],
+        &[],
+    )
+    .await;
     let stdout = text(&out.stdout);
     assert!(out.status.success(), "{stdout} {}", text(&out.stderr));
     // the matching notice ended the wait long before 5 s
@@ -411,7 +416,12 @@ expect_notice = ['tee']
 notice_after_done = true
 "#,
     );
-    let out = archyctl(&env, &["check", "N2", "--dir", dir.to_str().unwrap()], &[]).await;
+    let out = archyctl(
+        &env,
+        &["check", "--live", "N2", "--dir", dir.to_str().unwrap()],
+        &[],
+    )
+    .await;
     let stdout = text(&out.stdout);
     assert!(!out.status.success(), "{stdout}");
     assert!(stdout.contains("0 passed, 4 failed"), "{stdout}");
@@ -464,7 +474,7 @@ expect_all = ['4711']
     );
     let out = archyctl(
         &env,
-        &["check", "R9", "--dir", dir.to_str().unwrap()],
+        &["check", "--live", "R9", "--dir", dir.to_str().unwrap()],
         &[("ARCHYCTL_RESTART_COMMAND", restart)],
     )
     .await;
@@ -517,7 +527,7 @@ restart = ["archentic-core"]
     );
     let out = archyctl(
         &env,
-        &["check", "R8", "--dir", dir.to_str().unwrap()],
+        &["check", "--live", "R8", "--dir", dir.to_str().unwrap()],
         &[
             ("ARCHYCTL_RESTART_COMMAND", "true".into()),
             ("ARCHYCTL_RESTART_TIMEOUT_MS", "600".into()),
@@ -558,7 +568,7 @@ restart = ["archentic-core"]
     );
     let out = archyctl(
         &env,
-        &["check", "R7", "--dir", dir.to_str().unwrap()],
+        &["check", "--live", "R7", "--dir", dir.to_str().unwrap()],
         &[(
             "ARCHYCTL_RESTART_COMMAND",
             "echo no such unit {units}; exit 5".into(),
@@ -586,7 +596,7 @@ async fn the_real_r2_passes_against_the_fake_core() {
     );
     let out = archyctl(
         &env,
-        &["check", "R2", "--dir", checks.to_str().unwrap()],
+        &["check", "--live", "R2", "--dir", checks.to_str().unwrap()],
         &[
             ("ARCHYCTL_RESTART_COMMAND", restart),
             (
@@ -647,7 +657,12 @@ notice_count = 3
 expect_notice = ['fertig']
 "#,
     );
-    let out = archyctl(&env, &["check", "B9", "--dir", dir.to_str().unwrap()], &[]).await;
+    let out = archyctl(
+        &env,
+        &["check", "--live", "B9", "--dir", dir.to_str().unwrap()],
+        &[],
+    )
+    .await;
     let stdout = text(&out.stdout);
     assert!(!out.status.success(), "{stdout}");
     assert!(stdout.contains("4 passed, 1 failed"), "{stdout}");

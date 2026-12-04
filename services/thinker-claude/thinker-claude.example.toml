@@ -1,5 +1,6 @@
 # Settings for thinker-claude. Copy to ~/.config/archentic/thinker-claude.toml and change what you
-# need; every key is optional, a missing file means all defaults (shown here).
+# need; every key is optional, a missing file means all defaults (shown here). Another file:
+# env ARCHENTIC_THINKER_CONFIG, or thinker-claude.toml in $ARCHENTIC_CONFIG_DIR (test instance).
 
 # Claude model for Agent Archy.
 model = "claude-opus-5-5"
@@ -9,16 +10,23 @@ model = "claude-opus-5-5"
 # instead of 2.6 to 3.5 s to the first word).
 effort = ""
 
-# Working directory of the Claude Code session. Its .claude/settings.json and CLAUDE.md apply.
+# Working directory of the Claude Code session (its .claude/ and CLAUDE.md apply only with
+# "project" in setting_sources).
 cwd = "~"
 
 # The core: WebSocket events and its own MCP tools (env ARCHENTIC_CORE_WS / ARCHENTIC_MCP_URL win).
 core_ws = "ws://127.0.0.1:8890/events"
 mcp_url = "http://127.0.0.1:8890/mcp"
 
-# Only the core's MCP server (true), or also the MCP servers from ~/.claude and claude.ai
-# connectors as in the terminal (false, decision 8).
-strict_mcp = false
+# Only the core's MCP server and those under [mcp_servers] below (true), or also the MCP servers
+# from ~/.claude and the claude.ai connectors as in the terminal (false).
+strict_mcp = true
+
+# Which of Claude Code's own settings apply: "user" (~/.claude: skills, plugins, CLAUDE.md, MCP
+# servers), "project" (.claude/ and CLAUDE.md in cwd; cwd is ~, so that is ~/.claude again),
+# "local". Empty: none, Agent Archy has a lean setup of her own (about 12 500 tokens less per
+# session, measured 2026-12-04); the person's Claude Code in the terminal is not affected.
+setting_sources = []
 
 # Agent Archy's system prompt from a file instead of the built-in one (German text).
 # system_prompt_file = "~/.config/archentic/archy-prompt.txt"
@@ -45,11 +53,35 @@ background_parallel = 8
 # Seconds between attempts to reach the core.
 reconnect_s = 2.0
 
-# Tools that need a terminal to answer and therefore stay off.
-disallowed_tools = ["AskUserQuestion", "ExitPlanMode", "EnterPlanMode"]
+# Agent Archy's skills: a local Claude Code plugin ("archy", skills archy:<name>), loaded through
+# the SDK's plugins option. Empty: archy-plugin/ next to thinker.py in the repo; "off": none.
+plugin_dir = ""
+
+# Claude Code tools Agent Archy does not get (why, tool by tool: DISALLOWED_TOOLS in thinker.py).
+disallowed_tools = ["AskUserQuestion", "ExitPlanMode", "EnterPlanMode", "NotebookEdit",
+                    "EnterWorktree", "ExitWorktree", "CronCreate", "CronDelete", "CronList",
+                    "ScheduleWakeup", "RemoteTrigger", "PushNotification", "SendMessage",
+                    "ListAgents", "Workflow", "Monitor", "DesignSync", "ReportFindings"]
 
 # Extra environment for the Claude Code CLI. Example: ENABLE_TOOL_SEARCH = "false" loads all MCP
 # tools up front instead of through ToolSearch (saves a round trip on the first time question,
 # but puts every connector tool into the prompt).
 [claude_env]
 # ENABLE_TOOL_SEARCH = "false"
+
+# Other MCP servers for Agent Archy, one table each (none by default; the test instance has none).
+# Their tools are mcp__<name>__<tool>: the guardian lets those that only read (by their name) run,
+# asks for everything else, and lanes.toml decides for background and dream runs (mcp_read).
+#   type        "http" (default) or "sse"
+#   url         the server's address
+#   headers_env header = name of a variable in ~/.config/archentic/secrets.env (chmod 600, one
+#               VAR=value per line) holding its value. Secrets never go into this file. The
+#               header helper mcp_headers.py reads the file each time Claude Code connects; it is
+#               not loaded into any environment, so the commands Agent Archy runs cannot see it.
+#               A missing variable leaves the server out (one warning, without any value).
+#   always_load true: its tools are in the prompt from the start (default: found by ToolSearch).
+# Example: runway (GTD lists), its key in secrets.env as RUNWAY_API_KEY=…
+# [mcp_servers.runway]
+# type = "http"
+# url = "https://runway.example.com/api/mcp"
+# headers_env = { "X-Api-Key" = "RUNWAY_API_KEY" }

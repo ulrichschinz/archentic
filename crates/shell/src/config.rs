@@ -179,6 +179,17 @@ label.archy-working {{
     color: {petrol_light};
     font-size: {working};
 }}
+/* the quiet working sign (tempo part B): dots that slowly brighten and fade, no sound */
+@keyframes archy-pulse {{
+    from {{ opacity: 0.25; }}
+    to {{ opacity: 0.85; }}
+}}
+label.archy-waiting {{
+    color: {petrol_light};
+    font-size: {answer};
+    letter-spacing: 0.2em;
+    animation: archy-pulse 1.2s ease-in-out infinite alternate;
+}}
 label.archy-limit {{
     color: {cream};
     font-size: {working};
@@ -327,6 +338,14 @@ mod tests {
         // clamped
         assert_eq!(css(10.0), css(MAX_TEXT_SCALE));
         assert_eq!(css(f64::NAN), css(1.0));
+    }
+
+    #[test]
+    fn css_has_the_quiet_working_sign() {
+        let c = css(1.0);
+        assert!(c.contains("@keyframes archy-pulse {"));
+        assert!(c.contains("label.archy-waiting {"));
+        assert!(c.contains("animation: archy-pulse 1.2s ease-in-out infinite alternate;"));
     }
 
     #[test]

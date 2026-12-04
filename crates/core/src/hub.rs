@@ -15,7 +15,7 @@ use std::{
 
 use protocol::{
     ActionEntry, Envelope, Event, Lane, PROTOCOL_VERSION, Role, Source, TalkAction, ThinkContext,
-    Timings, Usage, VoiceInfo, VoiceTimings,
+    Timings, TurnTempo, Usage, VoiceInfo, VoiceTimings,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -37,7 +37,7 @@ use crate::{
 pub mod agenda;
 pub mod session;
 
-pub use agenda::{AgendaConfig, AgendaOp, LaneDenial, lane_policy};
+pub use agenda::{AgendaConfig, AgendaOp, LaneDenial, lane_offers_tool, lane_policy};
 pub use session::SessionOp;
 
 pub type ClientId = u64;
@@ -167,7 +167,7 @@ pub enum HubMsg {
     /// applies the same guardian rules as for the thinker's `permission_request` (risk class,
     /// snapshot before `change`, confirmation for `outside`/grey zone) and answers on `reply`.
     /// `declared_risk` is the `risk` from the module's manifest (`read`, `change`, `final`,
-    /// `outside`). See docs/plans/step5-contract.md.
+    /// `outside`). See docs/project/contracts/step5-contract.md.
     Authorize {
         tool: String,
         input: serde_json::Value,
@@ -509,6 +509,31 @@ struct VoiceRound {
     timings: VoiceTimings,
     /// The turn is done (its timeout is scheduled).
     done: bool,
+    /// Tempo of the turn (from `think_done`), written into the same line of `timings.jsonl`.
+    tempo: Option<TempoLine>,
+}
+
+/// The thinker's tempo of a main turn and what goes with it into `timings.jsonl` (Tempo, part A,
+/// read by `archyctl tempo`).
+#[derive(Debug, Clone)]
+struct TempoLine {
+    tempo: TurnTempo,
+    /// The core's own timings of the turn (from receiving `ask`).
+    turn: Timings,
+    session_id: Option<String>,
+    cancelled: bool,
+}
+
+impl TempoLine {
+    /// Add the fields to a `timings.jsonl` record.
+    fn add_to(&self, record: &mut serde_json::Value) {
+        record["tempo"] = json!(self.tempo);
+        record["turn"] = json!(self.turn);
+        record["session_id"] = json!(self.session_id);
+        if self.cancelled {
+            record["cancelled"] = json!(true);
+        }
+    }
 }
 
 impl Turn {
@@ -525,6 +550,8 @@ struct Outcome {
     session_id: Option<String>,
     cancelled: bool,
     error: Option<String>,
+    /// What came before the first word (Tempo, part A), from the thinker's `think_done`.
+    tempo: Option<TurnTempo>,
 }
 
 /// All state of the core.
@@ -1144,6 +1171,7 @@ impl Hub {
                 usage,
                 session_id,
                 cancelled,
+                tempo,
             } => {
                 if self.running.as_ref().is_none_or(|t| t.id != turn_id) {
                     debug!(
@@ -1157,6 +1185,7 @@ impl Hub {
                     usage,
                     session_id,
                     cancelled,
+                    tempo,
                     error: None,
                 });
                 self.try_start();
@@ -1364,6 +1393,7 @@ impl Hub {
                     voice,
                     timings,
                     done: false,
+                    tempo: None,
                 },
             );
         }
@@ -1527,13 +1557,16 @@ impl Hub {
             tts_first_chunk_ms = t.tts_first_chunk_ms,
             "turn voice"
         );
-        let record = json!({
+        let mut record = json!({
             "ts_ms": clock::now_ms(),
             "turn_id": turn_id,
             "source": round.source,
             "text": round.text,
             "timings": round.timings,
         });
+        if let Some(line) = &round.tempo {
+            line.add_to(&mut record);
+        }
         if let Err(e) = self.store.append_timing(&record) {
             warn!("cannot write timings: {e:#}");
         }
@@ -1541,6 +1574,30 @@ impl Hub {
             turn_id,
             timings: round.timings,
         });
+    }
+
+    /// A line of its own in `timings.jsonl` with the tempo of a turn whose voice timings are
+    /// already written (or that was not spoken), and a journal line.
+    fn write_tempo(&mut self, turn: &Turn, line: &TempoLine) {
+        let t = &line.tempo;
+        info!(
+            turn_id = turn.id,
+            model_calls_before_text = t.model_calls_before_text,
+            tools_before_text = t.tools_before_text.len(),
+            first_text_ms = ?t.first_text_ms,
+            context_tokens = ?t.context_tokens,
+            "turn tempo"
+        );
+        let mut record = json!({
+            "ts_ms": clock::now_ms(),
+            "turn_id": turn.id,
+            "source": turn.source,
+            "text": turn.text,
+        });
+        line.add_to(&mut record);
+        if let Err(e) = self.store.append_timing(&record) {
+            warn!("cannot write timings: {e:#}");
+        }
     }
 
     /// Start the next waiting turn if nothing runs and a thinker is there.
@@ -1656,6 +1713,25 @@ impl Hub {
         } else {
             self.lows_at_turn_end(&mut turn)
         };
+        // Tempo, part A: what came before the first word goes to timings.jsonl, with the voice
+        // timings when they are still to be written, else in a line of its own
+        let tempo_line = outcome.tempo.clone().map(|tempo| TempoLine {
+            tempo,
+            turn: timings.clone(),
+            session_id: outcome.session_id.clone(),
+            cancelled: outcome.cancelled,
+        });
+        let pending_voice = self
+            .voice_rounds
+            .get(&turn.id)
+            .is_some_and(|round| !round.done);
+        if let Some(line) = tempo_line {
+            if pending_voice && let Some(round) = self.voice_rounds.get_mut(&turn.id) {
+                round.tempo = Some(line);
+            } else {
+                self.write_tempo(&turn, &line);
+            }
+        }
         if let Some(round) = self.voice_rounds.get_mut(&turn.id)
             && !round.done
         {
@@ -2838,6 +2914,7 @@ mod tests {
                 usage: Usage::default(),
                 session_id: None,
                 cancelled: false,
+                tempo: None,
             },
         );
         let sev = drain(&mut s);
@@ -2892,6 +2969,7 @@ mod tests {
                 usage: Usage::default(),
                 session_id: None,
                 cancelled: false,
+                tempo: None,
             },
         );
         let second = drain(&mut t);
@@ -3041,6 +3119,7 @@ mod tests {
                 usage: Usage::default(),
                 session_id: None,
                 cancelled: true,
+                tempo: None,
             },
         );
         let sev = drain(&mut s);
@@ -3345,6 +3424,7 @@ mod tests {
             usage: Usage::default(),
             session_id: None,
             cancelled,
+            tempo: None,
         }
     }
 
@@ -3783,6 +3863,118 @@ mod tests {
         assert!(drain(&mut s).is_empty());
         let lines = std::fs::read_to_string(f.hub.store.timings_path()).unwrap();
         assert_eq!(lines.lines().count(), 1);
+    }
+
+    fn done_with_tempo(turn: &str, calls: u32) -> Event {
+        Event::ThinkDone {
+            turn_id: turn.into(),
+            cost_usd: Some(0.01),
+            usage: Usage::default(),
+            session_id: Some("s1".into()),
+            cancelled: false,
+            tempo: Some(TurnTempo {
+                model_calls_before_text: calls,
+                model_calls: calls + 1,
+                tools_before_text: vec![protocol::ToolTiming {
+                    tool: "WebSearch".into(),
+                    ms: Some(1200),
+                }],
+                tools: 1,
+                first_text_ms: Some(2500),
+                total_ms: 4000,
+                context_tokens: Some(31_000),
+                first_call_tokens: Some(30_000),
+            }),
+        }
+    }
+
+    fn timing_lines(f: &Fixture) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(f.hub.store.timings_path())
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn tempo_of_a_typed_turn_gets_a_line_of_its_own() {
+        let mut f = fixture();
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(&mut f.hub, 1, ask("Wie wird das Wetter?"));
+        let turn = think_turn_id(&drain(&mut t));
+        send(&mut f.hub, 2, delta(&turn, "Morgen wird es trocken."));
+        send(&mut f.hub, 2, done_with_tempo(&turn, 2));
+        drain(&mut s);
+        let lines = timing_lines(&f);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let l = &lines[0];
+        assert_eq!(l["turn_id"], turn.as_str());
+        assert_eq!(l["text"], "Wie wird das Wetter?");
+        assert_eq!(l["source"], "text");
+        assert_eq!(l["session_id"], "s1");
+        assert!(l.get("timings").is_none(), "{l}");
+        assert_eq!(l["tempo"]["model_calls_before_text"], 2);
+        assert_eq!(l["tempo"]["tools_before_text"][0]["tool"], "WebSearch");
+        assert_eq!(l["tempo"]["context_tokens"], 31_000);
+        assert!(l["turn"]["first_text_ms"].as_u64().is_some(), "{l}");
+        // a turn without tempo (older thinker) writes nothing
+        send(&mut f.hub, 1, ask("Hallo"));
+        let turn = think_turn_id(&drain(&mut t));
+        send(&mut f.hub, 2, think_done(&turn, false));
+        assert_eq!(timing_lines(&f).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tempo_of_a_spoken_turn_goes_into_its_voice_line() {
+        let mut f = fixture();
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        let released = clock::now_ms() - 500;
+        send(&mut f.hub, 1, voice_ask("Wie spät?", released, true));
+        let turn = think_turn_id(&drain(&mut t));
+        send(&mut f.hub, 2, delta(&turn, "Acht Uhr."));
+        send(&mut f.hub, 2, done_with_tempo(&turn, 1));
+        assert!(timing_lines(&f).is_empty(), "waits for the first sound");
+        send(
+            &mut f.hub,
+            1,
+            Event::Sounding {
+                turn_id: turn.clone(),
+                seq: 0,
+                sound_ts_ms: released + 1500,
+                tts_ms: 300,
+            },
+        );
+        drain(&mut s);
+        let lines = timing_lines(&f);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["timings"]["to_first_sound_ms"], 1500);
+        assert_eq!(lines[0]["tempo"]["model_calls_before_text"], 1);
+        assert_eq!(lines[0]["session_id"], "s1");
+
+        // the first sound before done: voice line first, tempo in a line of its own
+        send(&mut f.hub, 1, voice_ask("Und morgen?", released, true));
+        let turn = think_turn_id(&drain(&mut t));
+        send(&mut f.hub, 2, delta(&turn, "Sonnig."));
+        send(
+            &mut f.hub,
+            1,
+            Event::Sounding {
+                turn_id: turn.clone(),
+                seq: 0,
+                sound_ts_ms: released + 900,
+                tts_ms: 200,
+            },
+        );
+        send(&mut f.hub, 2, done_with_tempo(&turn, 3));
+        drain(&mut s);
+        let lines = timing_lines(&f);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[1].get("tempo").is_none());
+        assert_eq!(lines[2]["turn_id"], turn.as_str());
+        assert_eq!(lines[2]["tempo"]["model_calls_before_text"], 3);
+        assert!(lines[2].get("timings").is_none());
     }
 
     // ---- step 5: guardian, snapshots, confirmations, filler ----
@@ -4769,6 +4961,7 @@ mod tests {
                 usage: Usage::default(),
                 session_id: None,
                 cancelled: false,
+                tempo: None,
             },
         );
         assert_eq!(f.hub.dream.running_turn(), None);
@@ -4855,6 +5048,7 @@ mod tests {
                 usage: Usage::default(),
                 session_id: None,
                 cancelled: false,
+                tempo: None,
             },
         );
         let state = dream::read_state(&dir);

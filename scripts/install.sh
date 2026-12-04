@@ -32,6 +32,11 @@
 #      archentic.target, those that are installed) and archentic-shell.service (wanted by
 #      graphical-session.target, not part of archentic.target); install the nightly dream
 #      (archentic-dream.service and .timer, 03:00) and enable and start its timer
+#   6b. the test instance (Stufe 0): render archentic-test.target and archentic-test-*.service
+#      like the other units (never enabled, never started here: `archyctl check` starts it),
+#      create ~/.config/archentic-test/ with scripts/make-test-config.sh (only what is missing;
+#      its manifests are refreshed) and copy the test brain checks/fixtures/brain/ to
+#      ~/.local/share/archentic-test/brain/ if it is not there
 #   7. with --start: restart archentic.target (restarts core, thinker, audio and the modules,
 #      starts stt/tts if needed) and, inside a graphical session, archentic-shell.service
 set -euo pipefail
@@ -82,6 +87,12 @@ for u in archentic-dream.service archentic-dream.timer; do
         echo "note: systemd/$u missing, not installed" >&2
     fi
 done
+# The test instance (Stufe 0): its own units, never enabled; skipped if not in this checkout.
+TEST_UNITS=()
+for u in "$REPO"/systemd/archentic-test.target "$REPO"/systemd/archentic-test-*.service; do
+    [[ -f "$u" ]] && TEST_UNITS+=("$(basename "$u")")
+done
+TEST_DATA_DIR="$HOME/.local/share/archentic-test"
 DREAM_TIMER=""
 [[ -f "$REPO/systemd/archentic-dream.timer" && -f "$REPO/systemd/archentic-dream.service" ]] \
     && DREAM_TIMER=archentic-dream.timer
@@ -92,7 +103,7 @@ for arg in "$@"; do
     case "$arg" in
         --start) start=1 ;;
         --no-build) build=0 ;;
-        -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "install.sh: unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -130,7 +141,8 @@ mirror=0
 [[ -d "$REPO/home/.config" ]] && mirror=1 && mkdir -p "$MIRROR_UNIT_DIR"
 render() { sed "s#@REPO@#$REPO#g" "$1"; }
 for src in "${UNITS[@]/#/$REPO/systemd/}" "${SESSION_UNITS[@]/#/$REPO/systemd/}" \
-           "${DREAM_UNITS[@]/#/$REPO/systemd/}" "$REPO/services/stt/stt.service"; do
+           "${DREAM_UNITS[@]/#/$REPO/systemd/}" "${TEST_UNITS[@]/#/$REPO/systemd/}" \
+           "$REPO/services/stt/stt.service"; do
     u="$(basename "$src")"
     render "$src" > "$UNIT_DIR/$u"
     [[ $mirror -eq 1 ]] && command cp -f "$UNIT_DIR/$u" "$MIRROR_UNIT_DIR/$u"
@@ -267,6 +279,19 @@ systemctl --user enable "${SESSION_UNITS[@]}"
 if [[ -n "$DREAM_TIMER" ]]; then
     log "enable and start $DREAM_TIMER"
     systemctl --user enable --now "$DREAM_TIMER"
+fi
+
+# The test instance (Stufe 0): units are installed above (not enabled); its settings folder and
+# the test brain are created if missing. Nothing of it is started here.
+if [[ ${#TEST_UNITS[@]} -gt 0 ]]; then
+    log "test instance: settings in ~/.config/archentic-test (only what is missing)"
+    "$REPO/scripts/make-test-config.sh" "$HOME/.config/archentic-test"
+    mkdir -p "$TEST_DATA_DIR"
+    if [[ -d "$REPO/checks/fixtures/brain" && ! -e "$TEST_DATA_DIR/brain" ]]; then
+        log "test instance: copy the test brain to $TEST_DATA_DIR/brain"
+        command cp -a "$REPO/checks/fixtures/brain" "$TEST_DATA_DIR/brain"
+    fi
+    log "test instance: ${TEST_UNITS[*]} installed, not enabled (start: systemctl --user start archentic-test.target)"
 fi
 
 if [[ $start -eq 1 ]]; then

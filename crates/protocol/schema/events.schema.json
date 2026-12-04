@@ -1116,6 +1116,17 @@
             "null"
           ]
         },
+        "tempo": {
+          "description": "What came before the first word (Tempo, part A). Missing from older thinkers.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnTempo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "turn_id": {
           "type": "string"
         },
@@ -1776,6 +1787,99 @@
         }
       },
       "required": [
+        "total_ms"
+      ]
+    },
+    "ToolTiming": {
+      "description": "One tool the thinker used before the first text of its answer (Tempo, part A).",
+      "type": "object",
+      "properties": {
+        "ms": {
+          "description": "Tool call complete → its result came back (includes the guardian's decision). Missing if\nno result came before the turn ended.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tool": {
+          "description": "Tool name as the thinker sees it, e.g. `Bash`, `mcp__archentic__now`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ]
+    },
+    "TurnTempo": {
+      "description": "How a turn went inside the thinker (Tempo, part A): what came before the first word. Sent with\n`think_done`; the core writes it to `timings.jsonl` (`archyctl tempo`).",
+      "type": "object",
+      "properties": {
+        "context_tokens": {
+          "description": "Context of the last model call: input + cache_creation + cache_read tokens.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "first_call_tokens": {
+          "description": "Context of the first model call of the turn (for a session's first turn: what a fresh\nsession costs).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "first_text_ms": {
+          "description": "`think` received → first text sent to the core (thinker's clock).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "model_calls": {
+          "description": "Model calls of the whole turn (sub-agents not counted).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "model_calls_before_text": {
+          "description": "Model calls up to and including the one that wrote the first text (1 = answered at\nonce). Without any text: all model calls of the turn.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "tools": {
+          "description": "Tools called in the whole turn (sub-agents not counted).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "tools_before_text": {
+          "description": "Tools called before the first text, in order.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ToolTiming"
+          }
+        },
+        "total_ms": {
+          "description": "`think` received → the turn ended (thinker's clock).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "model_calls_before_text",
         "total_ms"
       ]
     },

@@ -11,10 +11,13 @@ use archyctl::brain;
 use archyctl::checks::{self, Check, CheckRecord};
 use archyctl::conn::{self, Conn, Endpoint};
 use archyctl::format;
+use archyctl::instance::{self, Instance};
 use archyctl::limits;
 use archyctl::modules;
 use archyctl::personal;
 use archyctl::stage;
+use archyctl::tempo;
+use archyctl::tempo_context;
 use archyctl::timings;
 use archyctl::turn::{self, AudioInput, ConfirmPolicy, Progress, TurnOptions, TurnOutcome};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -41,6 +44,12 @@ struct Cli {
     /// Unix socket of the core (default $XDG_RUNTIME_DIR/archentic/core.sock).
     #[arg(long, global = true, value_name = "PATH")]
     socket: Option<PathBuf>,
+    /// Talk to the test instance (archentic-test.target: core $XDG_RUNTIME_DIR/archentic-test/
+    /// core.sock or ws://127.0.0.1:8990/events, data ~/.local/share/archentic-test, settings
+    /// ~/.config/archentic-test). Every output then starts with a line `[test]` (on stderr for
+    /// --json). `archyctl check` targets the test instance anyway.
+    #[arg(long, global = true)]
+    test: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -104,6 +113,43 @@ enum Cmd {
         /// Print turns and statistics as one JSON object.
         #[arg(long)]
         json: bool,
+    },
+    /// Tempo: what comes before Agent Archy's first word. Without options: the last turns from
+    /// timings.jsonl (first word, first sound, stt, model calls and tools before the first text,
+    /// context), then the median per number of model calls and the share of turns answered at
+    /// once. Against the production instance unless --test.
+    Tempo {
+        /// How many turns (0 = all).
+        #[arg(short = 'n', long = "last", default_value_t = 20, value_name = "N")]
+        n: usize,
+        /// Print as JSON.
+        #[arg(long)]
+        json: bool,
+        /// What the context of the main session is made of: Archy's prompt per section, the
+        /// core's tools per group and per lane (MCP tools/list), foreign MCP servers, skills,
+        /// and the measured size of the running session.
+        #[arg(long, conflicts_with = "bench")]
+        context: bool,
+        /// Ask the fixed questions of checks/tempo.toml (by default against the test instance,
+        /// reset and started like `check`), write the result to tempo-bench.jsonl in the
+        /// instance's data folder and compare it with the run before.
+        #[arg(long)]
+        bench: bool,
+        /// A note stored with the bench run, e.g. "vorher".
+        #[arg(long, requires = "bench", value_name = "TEXT")]
+        label: Option<String>,
+        /// Bench against the production instance (the person's real conversation and desktop).
+        #[arg(long, requires = "bench")]
+        live: bool,
+        /// Leave the test instance running after the bench (if it started it).
+        #[arg(long, requires = "bench", conflicts_with = "live")]
+        keep: bool,
+        /// Do not reset the test instance before the bench (then no fresh session).
+        #[arg(long, requires = "bench", conflicts_with = "live")]
+        keep_state: bool,
+        /// Directory with tempo.toml (default: $ARCHENTIC_CHECKS, ./checks or the repo's).
+        #[arg(long, requires = "bench", value_name = "DIR")]
+        dir: Option<PathBuf>,
     },
     /// Show what is on the stage (the cards in the middle of the screen); `choose` picks a choice
     /// like a click, `clear` empties the stage like the close button.
@@ -200,7 +246,10 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<BrainAction>,
     },
-    /// Run test requests from checks/<ID>.toml and record the results.
+    /// Run test requests from checks/<ID>.toml and record the results. By default against the
+    /// test instance (archentic-test.target): it is put back to a clean state first, started if
+    /// it does not run (and stopped again afterwards), and the commands of the checks get its
+    /// places. --live runs against the production instance.
     Check {
         /// Check ids, e.g. E1 (or paths to .toml files).
         #[arg(required_unless_present = "all")]
@@ -224,6 +273,17 @@ enum Cmd {
         /// Also run the asks marked `manual = true` (normally skipped: a person tries them).
         #[arg(long)]
         manual: bool,
+        /// Run against the production instance (the person's real conversation, memory and
+        /// settings) instead of the test instance. Only for checks that need it on purpose
+        /// (the real talk key, real snapshots).
+        #[arg(long)]
+        live: bool,
+        /// Leave the test instance running after the run (if this run started it).
+        #[arg(long, conflicts_with = "live")]
+        keep: bool,
+        /// Do not put the test instance back to a clean state before the run.
+        #[arg(long, conflicts_with = "live")]
+        keep_state: bool,
     },
 }
 
@@ -273,14 +333,114 @@ enum TalkArg {
     Stop,
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let endpoint = conn::choose_endpoint(
-        cli.ws.as_deref(),
-        cli.socket.clone(),
-        std::env::var("ARCHENTIC_CORE").ok(),
+/// The instance a command talks to: the test instance for `--test` and for `check` without
+/// `--live`, else the production instance (as before Stufe 0).
+fn choose_instance(cli: &Cli) -> Result<Instance> {
+    let check_live = matches!(
+        cli.cmd,
+        Cmd::Check { live: true, .. }
+            | Cmd::Tempo {
+                bench: true,
+                live: true,
+                ..
+            }
     );
+    if cli.test && check_live {
+        anyhow::bail!("--test and --live contradict each other");
+    }
+    let test = match cli.cmd {
+        Cmd::Check { live, .. } => !live,
+        // the bench targets the test instance like `check`
+        Cmd::Tempo {
+            bench: true, live, ..
+        } => !live,
+        _ => cli.test,
+    };
+    if test {
+        // --ws / --socket still name the core (then of the test instance)
+        let endpoint = match (&cli.ws, &cli.socket) {
+            (Some(u), _) if u.is_empty() => Some(Endpoint::Ws(instance::test_ws_url())),
+            (Some(u), _) => Some(Endpoint::Ws(u.clone())),
+            (None, Some(p)) => Some(Endpoint::Unix(p.clone())),
+            (None, None) => None,
+        };
+        let inst = Instance::test(endpoint);
+        if instance::is_live_endpoint(&inst.endpoint) {
+            anyhow::bail!(
+                "{} is the production core, not the test instance; use --live for that",
+                inst.endpoint
+            );
+        }
+        Ok(inst)
+    } else {
+        Ok(Instance::live(conn::choose_endpoint(
+            cli.ws.as_deref(),
+            cli.socket.clone(),
+            std::env::var("ARCHENTIC_CORE").ok(),
+        )))
+    }
+}
+
+/// Whether the command prints JSON (or nothing) on stdout: the `[test]` line then goes to stderr.
+fn quiet_stdout(cmd: &Cmd) -> bool {
+    match cmd {
+        Cmd::Status { json }
+        | Cmd::Ask { json, .. }
+        | Cmd::Watch { json }
+        | Cmd::Modules { json, .. }
+        | Cmd::Timings { json, .. }
+        | Cmd::Tempo { json, .. }
+        | Cmd::Stage { json, .. }
+        | Cmd::Requests { json, .. }
+        | Cmd::Limits { json, .. }
+        | Cmd::Memory { json, .. }
+        | Cmd::Persona { json, .. }
+        | Cmd::Dream { json, .. }
+        | Cmd::Session { json, .. }
+        | Cmd::Brain { json, .. } => *json,
+        Cmd::Talk { .. } => true,
+        Cmd::Confirm { .. } | Cmd::Notices { .. } | Cmd::Check { .. } => false,
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let instance = match choose_instance(&cli) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("archyctl: {e:#}");
+            return ExitCode::from(2);
+        }
+    };
+    if instance.is_test() {
+        // the reset must know the production folders as the environment named them
+        instance::remember_protected_dirs();
+        // SAFETY: no other thread exists yet (the runtime is built below).
+        unsafe { instance.apply_to_process() };
+    }
+    if instance.is_test() || instance::test_from_env() {
+        // never mix up where one speaks
+        if quiet_stdout(&cli.cmd) {
+            eprintln!("[test]");
+        } else {
+            println!("[test]");
+        }
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("archyctl: cannot start the runtime: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    runtime.block_on(run(cli, instance))
+}
+
+async fn run(cli: Cli, instance: Instance) -> ExitCode {
+    let endpoint = instance.endpoint.clone();
     let result = match cli.cmd {
         Cmd::Status { json } => status(&endpoint, json).await,
         Cmd::Ask {
@@ -295,6 +455,25 @@ async fn main() -> ExitCode {
         }
         Cmd::Modules { dir, costly, json } => show_modules(&endpoint, dir, costly, json).await,
         Cmd::Timings { n, json } => show_timings(n, json),
+        Cmd::Tempo {
+            n,
+            json,
+            context,
+            bench,
+            label,
+            live: _,
+            keep,
+            keep_state,
+            dir,
+        } => {
+            if bench {
+                tempo_bench(&instance, dir, label, keep, keep_state, json).await
+            } else if context {
+                show_tempo_context(&instance, json).await
+            } else {
+                show_tempo(&instance, n, json)
+            }
+        }
         Cmd::Stage { json, action } => stage_cmd(&endpoint, json, action).await,
         Cmd::Requests { all, id, json } => show_requests(&endpoint, all, id, json).await,
         Cmd::Limits { since, json } => show_limits(since, json),
@@ -328,14 +507,20 @@ async fn main() -> ExitCode {
             audio,
             play,
             manual,
+            live: _,
+            keep,
+            keep_state,
         } => {
             let opts = CheckOpts {
                 runs: runs.max(1),
                 audio,
                 play,
                 manual,
+                keep,
+                keep_state,
+                record: true,
             };
-            check(&endpoint, ids, all, dir, opts).await
+            check(&instance, ids, all, dir, opts).await
         }
     };
     match result {
@@ -1189,6 +1374,21 @@ struct CheckOpts {
     play: bool,
     /// Run `manual` asks too.
     manual: bool,
+    /// Leave the test instance running.
+    keep: bool,
+    /// Do not reset the test instance.
+    keep_state: bool,
+    /// Append the results to checks.jsonl (not for the tempo bench).
+    record: bool,
+}
+
+/// One ask of a check run, for the tempo bench.
+struct AskResult {
+    /// `tempo#3`
+    label: String,
+    text: String,
+    pass: bool,
+    outcome: TurnOutcome,
 }
 
 /// After `done` of a spoken check, how long to wait for `timed` (the core sends it at the
@@ -1207,14 +1407,92 @@ fn median(v: &[u64]) -> Option<u64> {
     (!s.is_empty()).then(|| s[s.len() / 2])
 }
 
+/// The test instance as `archyctl check` found and left it.
+struct TestRun {
+    systemctl: instance::Systemctl,
+    /// This run started it (it did not run before): stopped again afterwards unless --keep.
+    started_here: bool,
+}
+
+/// Get the test instance ready for a check run: reset it (stopped, unless --keep-state), start
+/// it, wait until core, thinker, audio and the modules are connected.
+async fn prepare_test_instance(inst: &Instance, opts: &CheckOpts) -> Result<TestRun> {
+    let systemctl = instance::Systemctl::from_env();
+    let target = inst.target.as_str();
+    let was_active = systemctl
+        .is_active(target)
+        .await
+        .context("cannot ask systemd whether the test instance runs")?;
+    let mut run = TestRun {
+        systemctl,
+        started_here: false,
+    };
+    if !opts.keep_state {
+        if was_active {
+            println!("test instance: stopping {target} for the reset");
+            run.systemctl.stop(target).await?;
+        }
+        let sources = instance::Sources::of_repo(instance::find_repo());
+        for line in instance::reset(inst, &sources)? {
+            println!("test instance: reset {line}");
+        }
+    } else {
+        println!("test instance: state kept (--keep-state)");
+    }
+    if !was_active || !opts.keep_state {
+        println!("test instance: starting {target}");
+        run.systemctl.start(target).await?;
+        run.started_here = !was_active;
+    }
+    let mut clients = vec!["audio".to_string()];
+    clients.extend(inst.expected_modules());
+    let ready = tokio::select! {
+        r = instance::wait_ready(&inst.endpoint, &clients, instance::ready_timeout()) => r,
+        _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("interrupted")),
+    };
+    match ready {
+        Ok(r) => {
+            println!(
+                "test instance: ready after {:.1} s ({})",
+                r.after.as_secs_f64(),
+                inst.endpoint
+            );
+            if !r.missing.is_empty() {
+                println!(
+                    "test instance: WARNING: not connected: {} (checks that need them fail)",
+                    r.missing.join(", ")
+                );
+            }
+            Ok(run)
+        }
+        Err(e) => {
+            finish_test_instance(inst, &run, opts.keep).await;
+            Err(e.context("the test instance did not get ready"))
+        }
+    }
+}
+
+/// After the run: stop the test instance if this run started it (not with --keep).
+async fn finish_test_instance(inst: &Instance, run: &TestRun, keep: bool) {
+    if !run.started_here {
+        println!("test instance: left running (it ran before)");
+    } else if keep {
+        println!("test instance: left running (--keep)");
+    } else {
+        match run.systemctl.stop(&inst.target).await {
+            Ok(()) => println!("test instance: stopped {}", inst.target),
+            Err(e) => eprintln!("archyctl: WARNING: cannot stop the test instance: {e:#}"),
+        }
+    }
+}
+
 async fn check(
-    endpoint: &Endpoint,
+    inst: &Instance,
     ids: Vec<String>,
     all: bool,
     dir: Option<PathBuf>,
     opts: CheckOpts,
 ) -> Result<ExitCode> {
-    let runs = opts.runs;
     let dir = dir.or_else(checks::find_checks_dir);
     let paths = if all {
         let d = dir
@@ -1254,6 +1532,42 @@ async fn check(
             );
         }
     }
+    run_on_instance(inst, &loaded, &opts)
+        .await
+        .map(|(code, _)| code)
+}
+
+/// Run the checks against the instance: the test instance is reset, started and stopped around
+/// them; for the production instance it says so loudly.
+async fn run_on_instance(
+    inst: &Instance,
+    loaded: &[Check],
+    opts: &CheckOpts,
+) -> Result<(ExitCode, Vec<AskResult>)> {
+    if inst.is_test() {
+        let test_run = prepare_test_instance(inst, opts).await?;
+        let result = run_checks(inst, loaded, opts).await;
+        finish_test_instance(inst, &test_run, opts.keep).await;
+        result
+    } else {
+        println!(
+            "[live] LIVE: running against the PRODUCTION instance ({}): the person's real \
+             conversation, memory and settings",
+            inst.endpoint
+        );
+        run_checks(inst, loaded, opts).await
+    }
+}
+
+/// Run the loaded checks against `inst` (ready). Also returns every ask that ran.
+async fn run_checks(
+    inst: &Instance,
+    loaded: &[Check],
+    opts: &CheckOpts,
+) -> Result<(ExitCode, Vec<AskResult>)> {
+    let runs = opts.runs;
+    let endpoint = &inst.endpoint;
+    let snapshots = inst.snapshots();
     let results_path = checks::results_path();
     let mut conn = Conn::connect(endpoint, "archyctl").await?;
     // A second connection only for answering confirmation requests while a turn runs.
@@ -1291,21 +1605,40 @@ async fn check(
         })
         .collect();
     let (mut passed, mut failed, mut skipped) = (0u32, 0u32, 0u32);
+    let mut skipped_snapshots = 0u32;
     // `archyctl` inside setup/verify/restore talks to the same core
     let core = Some(endpoint.to_string());
     let mut cost = 0.0f64;
     let mut cost_known = true;
     let mut interrupted = false;
+    let mut results: Vec<AskResult> = Vec::new();
 
     'runs: for run in 1..=runs {
         let mut k = 0;
-        for c in &loaded {
+        for c in loaded {
             let run_note = if runs > 1 {
                 format!(" (run {run}/{runs})")
             } else {
                 String::new()
             };
             println!("{} — {}{run_note}", c.id, c.title);
+            if c.needs_snapshots && !snapshots {
+                // R1: brings a file back from a snapshot; this instance takes none
+                for (i, a) in c.asks.iter().enumerate() {
+                    println!(
+                        "  SKIP  {}#{}  needs snapshots (archyctl check --live)  {}",
+                        c.id,
+                        i + 1,
+                        a.text
+                    );
+                    if run == 1 {
+                        stats[k].label.push_str(" (needs snapshots)");
+                    }
+                    k += 1;
+                    skipped_snapshots += 1;
+                }
+                continue;
+            }
             // shared by the asks of this check file: setup remembers, restore puts back
             let scratch = checks::Scratch::new(&c.id, run)?;
             for (i, a) in c.asks.iter().enumerate() {
@@ -1337,7 +1670,8 @@ async fn check(
                     c.dir(),
                     scratch.path().to_path_buf(),
                     core.clone(),
-                );
+                )
+                .with_instance(inst.clone());
                 let ask_run =
                     checks::run_ask(&mut conn, &mut answers, a, &ask_env, &turn_opts).await;
                 let failures = a.evaluate_run(&ask_run, spoken);
@@ -1431,6 +1765,9 @@ async fn check(
                             .unwrap_or_else(|| "no voice timings".into())
                     );
                 }
+                if a.expect_text_before_tool && !a.no_turn {
+                    println!("        {}", checks::text_before_tool_line(&o));
+                }
                 if let Some(line) = system.summary_line() {
                     println!("        {line}");
                 }
@@ -1449,6 +1786,9 @@ async fn check(
                     timings: o.timings.clone(),
                     local_first_text_ms: o.local_first_text_ms,
                     local_total_ms: o.local_total_ms,
+                    local_first_tool_ms: o.local_first_tool_ms,
+                    first_tool: o.first_tool.clone(),
+                    tool_before_text: o.tool_before_text,
                     cost_usd: o.cost_usd,
                     turn_id: o.turn_id.clone(),
                     cancelled: o.cancelled,
@@ -1462,13 +1802,22 @@ async fn check(
                     voice: o.voice.clone(),
                     system: (!system.is_empty()).then_some(system),
                 };
-                if let Err(e) = checks::append_record(&results_path, &rec) {
+                if opts.record
+                    && let Err(e) = checks::append_record(&results_path, &rec)
+                {
                     eprintln!("archyctl: cannot record result: {e:#}");
                 }
-                if o.errors
+                let lost = o
+                    .errors
                     .iter()
-                    .any(|e| e.contains("connection to the core closed"))
-                {
+                    .any(|e| e.contains("connection to the core closed"));
+                results.push(AskResult {
+                    label: format!("{}#{}", c.id, i + 1),
+                    text: a.text.clone(),
+                    pass,
+                    outcome: o,
+                });
+                if lost {
                     eprintln!("archyctl: lost the core, stopping");
                     break 'runs;
                 }
@@ -1505,26 +1854,173 @@ async fn check(
             }
         }
     }
-    let skipped_note = if skipped > 0 {
-        format!(", {skipped} skipped (manual)")
-    } else {
-        String::new()
-    };
+    let mut skipped_note = String::new();
+    if skipped > 0 {
+        skipped_note.push_str(&format!(", {skipped} skipped (manual)"));
+    }
+    if skipped_snapshots > 0 {
+        skipped_note.push_str(&format!(
+            ", {skipped_snapshots} skipped (needs snapshots: --live)"
+        ));
+    }
     println!(
-        "{} passed, {} failed{skipped_note} · cost {}{} · results in {}",
+        "{} passed, {} failed{skipped_note} · cost {}{}{}",
         passed,
         failed,
         turn::fmt_cost(Some(cost)),
         if cost_known { "" } else { " (some unknown)" },
-        results_path.display()
+        if opts.record {
+            format!(" · results in {}", results_path.display())
+        } else {
+            String::new()
+        }
     );
-    Ok(if interrupted {
+    let code = if interrupted {
         ExitCode::from(130)
-    } else if failed == 0 && (passed > 0 || skipped > 0) {
+    } else if failed == 0 && (passed > 0 || skipped > 0 || skipped_snapshots > 0) {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
-    })
+    };
+    Ok((code, results))
+}
+
+/// `archyctl tempo`: the last turns with what came before the first word.
+fn show_tempo(inst: &Instance, n: usize, json: bool) -> Result<ExitCode> {
+    let path = inst.data_dir.join(archentic_core::store::TIMINGS_FILE);
+    let (turns, skipped) = tempo::read_last(&path, n)?;
+    if json {
+        let report = tempo::JsonReport {
+            path: path.display().to_string(),
+            turns: &turns,
+            summary: tempo::summary(&turns),
+            skipped,
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if turns.is_empty() {
+        println!(
+            "noch keine Runden mit Tempo-Messwerten in {} (der Denker liefert sie seit Tempo, Teil A)",
+            path.display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    print!("{}", tempo::table(&turns));
+    if skipped > 0 {
+        eprintln!(
+            "{}",
+            dim(&format!(
+                "{skipped} unlesbare Zeile(n) in {}",
+                path.display()
+            ))
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `archyctl tempo --context`: what the context of the main session is made of.
+async fn show_tempo_context(inst: &Instance, json: bool) -> Result<ExitCode> {
+    let path = inst.data_dir.join(archentic_core::store::TIMINGS_FILE);
+    let turns = tempo::read_last(&path, 0)
+        .map(|(t, _)| t)
+        .unwrap_or_default();
+    let report = tempo_context::report(inst, &turns).await;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", tempo_context::text(&report));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `git describe` of the repository archyctl belongs to, if there is one.
+fn repo_version() -> Option<String> {
+    let repo = instance::find_repo()?;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["describe", "--always", "--dirty"])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// `archyctl tempo --bench`: the questions of checks/tempo.toml against the instance (the test
+/// instance by default, reset and started like `check`), recorded in tempo-bench.jsonl and
+/// compared with the run before.
+async fn tempo_bench(
+    inst: &Instance,
+    dir: Option<PathBuf>,
+    label: Option<String>,
+    keep: bool,
+    keep_state: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    let dir = dir
+        .or_else(checks::find_checks_dir)
+        .context("no checks directory found (set ARCHENTIC_CHECKS or use --dir)")?;
+    let check = Check::load(&checks::check_path(Some(&dir), tempo::BENCH_ID)?)?;
+    let opts = CheckOpts {
+        runs: 1,
+        audio: false,
+        play: false,
+        manual: false,
+        keep,
+        keep_state,
+        record: false,
+    };
+    let (code, asks) = run_on_instance(inst, std::slice::from_ref(&check), &opts).await?;
+    let timings_path = inst.data_dir.join(archentic_core::store::TIMINGS_FILE);
+    let turns = tempo::read_last(&timings_path, 0)
+        .map(|(t, _)| t)
+        .unwrap_or_default();
+    let mut bench: Vec<tempo::BenchTurn> = asks
+        .iter()
+        .filter(|a| a.outcome.turn_id.is_some())
+        .map(|a| tempo::BenchTurn {
+            ask: a.label.clone(),
+            text: a.text.clone(),
+            turn_id: a.outcome.turn_id.clone(),
+            first_text_ms: a.outcome.first_text_ms(),
+            total_ms: a.outcome.total_ms(),
+            cost_usd: a.outcome.cost_usd,
+            ok: a.pass,
+            tempo: None,
+        })
+        .collect();
+    tempo::attach_tempo(&mut bench, &turns);
+    let missing = bench.iter().filter(|b| b.tempo.is_none()).count();
+    let mut run = tempo::BenchRun::new(
+        inst.kind.as_str(),
+        label,
+        inst.is_test() && !keep_state,
+        bench,
+    );
+    run.version = repo_version();
+    let path = tempo::bench_path(&inst.data_dir);
+    let previous = tempo::read_bench(&path).pop();
+    if !run.turns.is_empty() {
+        tempo::append_bench(&path, &run)?;
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&run)?);
+        return Ok(code);
+    }
+    println!();
+    print!("{}", tempo::bench_text(&run));
+    if missing > 0 {
+        println!("{missing} Frage(n) ohne Tempo-Messwerte (Denker oder Kern vor Tempo, Teil A?)");
+    }
+    if let Some(before) = &previous {
+        println!();
+        print!("{}", tempo::compare(before, &run));
+    }
+    println!("Ergebnis in {}", path.display());
+    Ok(code)
 }
 
 #[cfg(test)]

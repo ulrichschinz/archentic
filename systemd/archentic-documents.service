@@ -4,7 +4,7 @@
 # the core offers them to the thinker as documents_<tool>.
 [Unit]
 Description=archentic documents (letters, texts, PDF, printing)
-Documentation=file://@REPO@/docs/plans/step6-contract.md
+Documentation=file://@REPO@/docs/project/contracts/step6-contract.md
 PartOf=archentic.target
 # Never give up restarting (Restart=always every 2 s).
 StartLimitIntervalSec=0

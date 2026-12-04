@@ -224,6 +224,7 @@ fn done(turn: &str, cost: Option<f64>, session: Option<&str>) -> Event {
         usage: Usage::default(),
         session_id: session.map(String::from),
         cancelled: false,
+        tempo: None,
     }
 }
 
@@ -1252,6 +1253,7 @@ async fn cancel_with_the_turn_id_interrupts_a_background_run() {
             usage: Usage::default(),
             session_id: None,
             cancelled: true,
+            tempo: None,
         },
     );
     let req = f.hub.agenda.requests.get("r1").unwrap();
@@ -1655,6 +1657,7 @@ async fn a_run_out_of_budget_asks_and_an_error_keeps_its_cost() {
             usage: Usage::default(),
             session_id: Some("sess-b".into()),
             cancelled: true,
+            tempo: None,
         },
     );
     let req = f.hub.agenda.requests.get("r1").unwrap();
@@ -2567,4 +2570,145 @@ async fn a_cancelled_runs_late_call_is_not_taken_as_another_runs() {
     });
     let auth = rx.await.unwrap();
     assert!(auth.allow, "{:?}", auth.message);
+}
+
+// ---- tempo: tools/list per lane ----
+
+fn offered(lane: Lane, rules: &LanesConfig) -> Vec<&'static str> {
+    risk::CORE_TOOLS
+        .iter()
+        .copied()
+        .filter(|t| lane_offers_tool(lane, t, None, rules))
+        .collect()
+}
+
+#[test]
+fn tools_list_per_lane_with_the_default_rules() {
+    let rules = LanesConfig::default();
+    // the conversation: everything but the dream's report
+    let main = offered(Lane::Main, &rules);
+    assert_eq!(main.len(), risk::CORE_TOOLS.len() - 1);
+    assert!(!main.contains(&"dream_report"));
+    // the dream: exactly its fixed list
+    let mut dream = offered(Lane::Dream, &rules);
+    let mut want = DREAM_CORE_TOOLS.to_vec();
+    dream.sort();
+    want.sort();
+    assert_eq!(dream, want);
+    for t in [
+        "stage_show",
+        "persona_create",
+        "persona_switch",
+        "lanes_set",
+        "settings",
+        "dream_accept",
+        "memory_add",
+    ] {
+        assert!(!dream.contains(&t), "{t} in the dream");
+    }
+    // the background: exactly its fixed list (no stage, no dream report, no personas)
+    let mut background = offered(Lane::Background, &rules);
+    let mut want = BACKGROUND_CORE_TOOLS.to_vec();
+    background.sort();
+    want.sort();
+    assert_eq!(background, want);
+}
+
+#[test]
+fn tools_list_follows_core_tools_of_lanes_toml_but_not_past_the_floor() {
+    let mut rules = LanesConfig::default();
+    rules.background.core_tools = vec!["stage_show".into(), "settings".into(), "lanes_set".into()];
+    rules.dream.core_tools = vec!["dream_report".into(), "conversation_search".into()];
+    let background = offered(Lane::Background, &rules);
+    assert!(background.contains(&"stage_show"));
+    assert!(background.contains(&"settings"));
+    assert!(
+        !background.contains(&"lanes_set"),
+        "locked whatever the file says"
+    );
+    assert!(!background.contains(&"dream_report"), "only in the dream");
+    assert!(offered(Lane::Dream, &rules).contains(&"conversation_search"));
+}
+
+#[test]
+fn tools_list_of_module_tools_by_their_declared_risk() {
+    let rules = LanesConfig::default();
+    let (read, change, outside) = (Some("read"), Some("change"), Some("outside"));
+    assert!(lane_offers_tool(
+        Lane::Main,
+        "desktop_theme_set",
+        change,
+        &rules
+    ));
+    assert!(lane_offers_tool(Lane::Main, "mail_send", outside, &rules));
+    assert!(lane_offers_tool(
+        Lane::Background,
+        "desktop_windows",
+        read,
+        &rules
+    ));
+    assert!(!lane_offers_tool(
+        Lane::Background,
+        "desktop_theme_set",
+        change,
+        &rules
+    ));
+    assert!(!lane_offers_tool(
+        Lane::Background,
+        "mail_send",
+        outside,
+        &rules
+    ));
+    assert!(!lane_offers_tool(
+        Lane::Dream,
+        "desktop_windows",
+        read,
+        &rules
+    ));
+    let mut listed = LanesConfig::default();
+    listed.background.core_tools = vec!["desktop_theme_set".into(), "mail_send".into()];
+    listed.dream.core_tools = vec!["desktop_windows".into()];
+    assert!(lane_offers_tool(
+        Lane::Background,
+        "desktop_theme_set",
+        change,
+        &listed
+    ));
+    assert!(
+        !lane_offers_tool(Lane::Background, "mail_send", outside, &listed),
+        "outside never"
+    );
+    assert!(lane_offers_tool(
+        Lane::Dream,
+        "desktop_windows",
+        read,
+        &listed
+    ));
+}
+
+/// One source of truth: the list offers a core tool exactly when the guardian's lane rules let
+/// it through with no arguments, and what the list leaves out stays denied with arguments too.
+#[test]
+fn tools_list_and_lane_policy_agree() {
+    for rules in [LanesConfig::default(), dream_with_web()] {
+        for lane in [Lane::Background, Lane::Dream] {
+            for t in risk::CORE_TOOLS {
+                if t == "dream_report" {
+                    continue;
+                }
+                let tool = format!("mcp__archentic__{t}");
+                let allowed = verdict(lane, &rules, &tool, &json!({})).is_none();
+                let listed = lane_offers_tool(lane, t, None, &rules);
+                assert_eq!(listed, allowed, "{lane:?} {t}");
+                if !listed {
+                    for input in [json!({"action": "get"}), json!({"background": false})] {
+                        assert!(
+                            verdict(lane, &rules, &tool, &input).is_some(),
+                            "{lane:?} {t}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

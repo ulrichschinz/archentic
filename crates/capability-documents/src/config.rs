@@ -56,12 +56,22 @@ impl Config {
         let config_home = get("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".config"));
-        let data_home = get("XDG_DATA_HOME")
+        // the settings folder of the instance (a test instance has its own)
+        let archentic_config = get("ARCHENTIC_CONFIG_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local/share"));
+            .unwrap_or_else(|| config_home.join("archentic"));
+        // the data folder of the instance (a test instance has its own)
+        let data_dir = get("ARCHENTIC_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                get("XDG_DATA_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".local/share"))
+                    .join("archentic")
+            });
         let settings_file = get("ARCHENTIC_DOCUMENTS_CONFIG")
             .map(PathBuf::from)
-            .unwrap_or_else(|| config_home.join("archentic/documents.toml"));
+            .unwrap_or_else(|| archentic_config.join("documents.toml"));
         let settings: Settings = match std::fs::read_to_string(&settings_file) {
             Ok(text) => toml::from_str(&text)
                 .with_context(|| format!("invalid settings in {}", settings_file.display()))?,
@@ -73,7 +83,7 @@ impl Config {
         let dir = get("ARCHENTIC_DOCUMENTS_DIR")
             .map(PathBuf::from)
             .or(settings.dir.map(|d| expand_home(&d, &home)))
-            .unwrap_or_else(|| data_home.join("archentic/documents"));
+            .unwrap_or_else(|| data_dir.join("documents"));
         let sbin_dirs = match get("ARCHENTIC_DOCUMENTS_SBIN") {
             Some(s) => std::env::split_paths(&s).collect(),
             None => vec![
@@ -130,6 +140,18 @@ pub fn which_in(program: &str, search_path: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn instance_folders_from_env() {
+        let env: HashMap<&str, &str> = [
+            ("HOME", "/home/x"),
+            ("ARCHENTIC_CONFIG_DIR", "/t/cfg"),
+            ("ARCHENTIC_DATA_DIR", "/t/data"),
+        ]
+        .into();
+        let c = Config::from_lookup(|k| env.get(k).map(|v| v.to_string()), None).unwrap();
+        assert_eq!(c.dir, PathBuf::from("/t/data/documents"));
+    }
 
     #[test]
     fn defaults_follow_home() {

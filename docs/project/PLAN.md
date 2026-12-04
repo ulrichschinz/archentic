@@ -1,6 +1,6 @@
 # Umsetzungsplan: archentic
 
-_Erstellt: 2026-12-01 · zweite Fassung vom selben Tag (größerer Anspruch, Module und Dienste von Anfang an, Fundament in Rust) · Status: **Schritte 1 bis 4 erledigt (Etappe 1 fertig); Schritt 5 gebaut ohne Backup, Test durch Uli steht aus. Alle Grundentscheidungen sind bestätigt; offen ist nur der Rechner für das Backup (Schritt 5)**_
+_Erstellt: 2026-12-01 · zweite Fassung vom selben Tag (größerer Anspruch, Module und Dienste von Anfang an, Fundament in Rust) · Status: **Schritte 1 bis 4 erledigt (Etappe 1 fertig); Schritte 5 (ohne Backup), 6, 7 und Nachtrag 7b gebaut, Test durch Uli steht aus; Zwischenschritte Stufe 0 und Tempo erledigt (2026-12-04). Alle Grundentscheidungen sind bestätigt; offen ist nur der Rechner für das Backup (Schritt 5)**_
 _Fortschritt: Checkboxen abhaken, Datum und Testergebnis unter dem Schritt eintragen._
 
 ## Ziel
@@ -23,7 +23,7 @@ gemessen wird an den Anliegen in `EMMA-TEST.md`.
 | Baustein | Zustand |
 |---|---|
 | Ohren | Dienst `stt` (whisper.cpp, `127.0.0.1:8881`, Schritt 2); voxtype tippt Diktat ins aktive Fenster (seit Schritt 4 Scroll Lock). Modell in `~/.local/share/voxtype/models/ggml-large-v3-turbo.bin`. Zeigt seinen Zustand mit einer eigenen GTK4-Einblendung (`voxtype-osd-gtk4`) |
-| Stimme | TTS-Server (Qwen3-TTS, Python) auf `127.0.0.1:8880`, im Tailnet unter `https://<machine>.<tailnet>.ts.net`; erster Ton nach etwa 0,4 s. Anleitung: `../services/tts/CLIENT.md` |
+| Stimme | TTS-Server (Qwen3-TTS, Python) auf `127.0.0.1:8880`, im Tailnet unter `https://<machine>.<tailnet>.ts.net`; erster Ton nach etwa 0,4 s. Anleitung: `../../services/tts/CLIENT.md` |
 | Denken | Dienst `archentic-thinker-claude`: Claude Code über das Claude Agent SDK, Sitzung bleibt offen (Schritt 3) |
 | Kern | Dienst `archentic-core` (Rust) auf `127.0.0.1:8890` und `$XDG_RUNTIME_DIR/archentic/core.sock`; `archyctl` als Kommandozeile (Schritt 3) |
 | Fläche | Hyprland 0.57 mit Lua-Config; `gtk4` und `gtk4-layer-shell` 1.3 installiert (für Einblendungen über allen Fenstern) |
@@ -370,7 +370,7 @@ entschieden haben, ob Entscheidung 7 so bleibt. Ergebnisse hier eintragen.
 **Ergebnis 2026-12-01:**
 - Gebaut mit einem Workflow aus elf Agenten: sechs bauten parallel (Kern, Denker, `archyctl`, Units,
   Proben a/b, Probe c), einer führte zusammen, drei suchten unabhängig Fehler, einer behob sie.
-  Gemeinsame Grundlage war der Vertrag `docs/plans/step3-contract.md`. 64 Rust-Tests und
+  Gemeinsame Grundlage war der Vertrag `docs/project/contracts/step3-contract.md`. 64 Rust-Tests und
   21 Python-Tests laufen durch
 - `archyctl ask "Wie spät ist es in New York?"` läuft durch den Kern, die Antwort stimmt
   („In New York ist es jetzt vierzehn Uhr siebenunddreißig.“). Erstes Wort in einer frischen
@@ -431,7 +431,7 @@ Loslassen kommt. Hier entscheidet sich, ob sich das Ganze nach Gespräch anfühl
 
 **Ergebnis 2026-12-01:**
 - **Test durch Uli** mit echter Menü-Taste und Mikrofon: alles hat gut geklappt. Stimme bleibt serena
-- Gebaut mit einem Workflow aus zehn Agenten nach dem Vertrag `docs/plans/step4-contract.md`: fünf
+- Gebaut mit einem Workflow aus zehn Agenten nach dem Vertrag `docs/project/contracts/step4-contract.md`: fünf
   bauten parallel in eigenen Arbeitskopien (Kern, `audio`, `shell`, `archyctl`, Stimme/Tasten/Installation),
   einer führte zusammen und installierte, drei prüften unabhängig (Ablauf, Betrieb, Vertrag), einer
   behob die Befunde. 148 Rust-Tests und 25 Python-Tests grün, clippy ohne Warnungen
@@ -503,7 +503,7 @@ Was die Stelle im Kern anfangs entscheidet:
 und Backup zurückgeholt wurde.
 
 **Ergebnis 2026-12-01 (ohne Backup, Test durch Uli steht aus):**
-- Gebaut mit einem Workflow aus zehn Agenten nach `docs/plans/step5-contract.md` (fünf parallel:
+- Gebaut mit einem Workflow aus zehn Agenten nach `docs/project/contracts/step5-contract.md` (fünf parallel:
   Wächter, Module, `desktop`, Oberflächen, Denker und Prüf-Anliegen; Zusammenführung, drei Prüfer
   für Sicherheit, Ablauf und Vertrag, Behebung). 263 Rust- und 40 Python-Tests grün
 - **Wächter:** ordnet jede Handlung ein (lesen, ändern, verlässt den Rechner, Grauzone, nie). Ein
@@ -545,7 +545,7 @@ und Backup zurückgeholt wurde.
 **Fertig, wenn:** E4 bis E7 klappen.
 
 **Ergebnis 2026-12-02 (Test durch Uli steht aus):**
-- Gebaut mit einem Workflow aus zehn Agenten nach `docs/plans/step6-contract.md` (fünf parallel:
+- Gebaut mit einem Workflow aus zehn Agenten nach `docs/project/contracts/step6-contract.md` (fünf parallel:
   Bühne, `shell` v1, `vision` und `files`, `documents` mit Snapshots in zwei Töpfen, Denker und
   Prüf-Anliegen; Zusammenführung, drei Prüfer, Behebung). 345 Rust-, 42 Python- und 5 Node-Tests grün
 - **Bühne:** Der Kern hält, was in der Mitte liegt (Karten: Text, Bild, Galerie, Dokument, Auswahl),
@@ -596,7 +596,7 @@ und Backup zurückgeholt wurde.
 - [x] Gedächtnis über den Menschen, ebenfalls lesbare Dateien: „Was weißt du über mich?“ zeigt sie,
       „Vergiss das“ löscht daraus
 - [x] Das Gespräch übersteht einen Neustart von Kern und Denker
-- [x] Wünsche von Uli (2026-12-02), besprochen und entschieden am selben Tag (siehe `docs/plans/step7-contract.md`):
+- [x] Wünsche von Uli (2026-12-02), besprochen und entschieden am selben Tag (siehe `docs/project/contracts/step7-contract.md`):
       - Gedächtnis ausbauen: Was darf Agent Archy sich ungefragt merken?
       - Persona, die Uli einstellen kann: Was darf sich ändern, was bleibt fest an der Figur?
         Reibung mit `VISION.md` (feste Figur; Grundsatz 11 „keine Einstellungen, nur Wünsche“)
@@ -608,7 +608,7 @@ und Backup zurückgeholt wurde.
 und „Vergiss das“.
 
 **Ergebnis 2026-12-02 (Test durch Uli steht aus):**
-- Gebaut mit einem Workflow aus zehn Agenten nach `docs/plans/step7-contract.md`. 442 Rust- und
+- Gebaut mit einem Workflow aus zehn Agenten nach `docs/project/contracts/step7-contract.md`. 442 Rust- und
   79 Python-Tests grün. Entscheidungen von Uli: Archy merkt sich Dinge von selbst und sagt es kurz;
   mehrere Personas als Kollegen; der nächtliche Lauf verdichtet das Gedächtnis selbst und schlägt
   Lehren und Fähigkeiten nur vor; nachts um 03:00, höchstens 1 $
@@ -640,7 +640,7 @@ und „Vergiss das“.
 - **Offen:** Test durch Uli (Erinnerung mit Stimme, Kollegen wählen per Wort und Klick, „Was weißt
   du über mich?“, die erste echte Dream-Nacht, ein Hintergrund-Auftrag mit Rückfrage)
 
-**Nachtrag 7b (2026-12-03, nach Ulis Rückmeldung; Vertrag `docs/plans/step7b-contract.md`, gebaut, Test durch Uli steht aus):**
+**Nachtrag 7b (2026-12-03, nach Ulis Rückmeldung; Vertrag `docs/project/contracts/step7b-contract.md`, gebaut, Test durch Uli steht aus):**
 - **Mehrere Hintergrund-Läufe gleichzeitig** (`background_parallel = 3`, bis 8), je Anliegen einer;
   im Test überlappten zwei Läufe, Meldungen nach 17 und 43 s. Das Tagesbudget wird für laufende
   Läufe reserviert, damit parallele Läufe es nicht überschreiten
@@ -669,6 +669,57 @@ und „Vergiss das“.
   unter 2 s); auch eine frische Sitzung beginnt schon mit rund 65 000 Tokens (Übergabe, Gedächtnis,
   Werkzeug-Beschreibungen). Prüfungen im echten Gespräch hinterlassen Test-Zustand, den Archy für wahr
   hält, und der landet in Übergabe-Notizen — Prüfungen brauchen eine eigene Sitzung (offen seit Schritt 4)
+
+**Zwischenschritt Stufe 0 (2026-12-04, Stufe 0 des Cockpit-Konzepts; Vertrag `docs/project/contracts/stufe0-contract.md`, erledigt):**
+- **Testsystem getrennt vom Betrieb:** eine eigene Test-Instanz (`archentic-test.target`, Kern auf
+  8990, eigene Ordner, eigene Claude-Sitzung, kein Ton im Raum, kein Nachtlauf, keine Snapshots) mit
+  einem Test-Brain aus erfundenen Daten. `archyctl check` setzt sie zurück, startet sie (gut 2 s),
+  prüft und stoppt sie wieder; `--live` prüft bewusst den Betrieb
+- Der Betrieb war nach allen Prüfläufen byte-gleich (Gespräch, Sitzung, Gedächtnis, Einstellungen);
+  nur die Desktop-Checks wirken wie gewollt auf den echten Bildschirm
+- **Archys Gedächtnis zurückgesetzt**, das alte liegt lesbar im Archiv
+  `~/.local/share/archentic-archive/2026-12-04-vor-stufe0/`. Das Backup kommt später
+
+**Zwischenschritt Tempo (2026-12-04, Punkt 2 der Reihenfolge; Vertrag `docs/project/contracts/tempo-contract.md`, erledigt):**
+- Ausgangslage: Nur ein Drittel der bisherigen Runden fing sofort an zu sprechen. Jeder
+  Werkzeugaufruf vor dem ersten Satz kostet einen weiteren vollen Modellaufruf; eine frische Sitzung
+  begann mit 56 000 Tokens, auch weil Ulis eigene Claude-Code-Ausstattung mitkam
+- **Messen:** `archyctl tempo` zeigt je Runde, was vor dem ersten Wort passiert ist (Modellaufrufe,
+  Werkzeuge); `tempo --context`, woraus der Kontext besteht; `tempo --bench` stellt 11 feste
+  Alltagsfragen an die Test-Instanz und hebt das Ergebnis zum Vergleichen auf
+- **Erst ein Satz, dann Werkzeuge:** Muss Archy erst etwas tun, sagt sie zuerst kurz, was sie tut
+  („Ich schau nach, wie das Wetter morgen wird.“). Kommt nach 2,5 s noch kein Text, zeigen Streifen
+  und Bühnen-Seite leise Punkte, ohne Ton
+- **Schlanke Ausstattung:** nichts aus Ulis eigenem Claude Code (Skills, Plugins, Connectoren,
+  Ontology); 18 Werkzeuge von Claude Code aus, die Archy nicht braucht; je Spur nur die Werkzeuge des
+  Kerns, die dort erlaubt sein können. Fremde MCP-Server stehen in Archys eigener Einstellung, der
+  erste ist runway (Ulis Listen, nur im Betrieb); der Schlüssel liegt nur in
+  `~/.config/archentic/secrets.env` und wird erst beim Verbinden gelesen
+- **Anleitungen als Skills:** acht Skills (Bühne, Fotos, Dokumente, Personas, Rückgängig, Sitzung,
+  Spuren, Nachtlauf-Vorschläge) werden nur geladen, wenn sie gebraucht werden, und gehen mit in den
+  Markdown-Export für andere Agenten
+- Gemessen mit `tempo --bench` auf der Test-Instanz:
+
+  | | vorher | nachher |
+  |---|---|---|
+  | erstes Wort (Median) | 2,5 s | 1,1 s |
+  | erstes Wort bei Fragen mit Werkzeug (Median) | 2,5 s | 1,1 s |
+  | Runden, die sofort sprechen | 18 % | 100 % |
+  | Kontext einer frischen Sitzung | 56 300 Tokens | 33 700 Tokens |
+  | Werkzeuge des Kerns im Gespräch | 20 000 Tokens | 11 800 Tokens (Hintergrund 21, Nachtlauf 13 Werkzeuge) |
+  | Archys eigener Text | 19 100 Zeichen | 15 400 Zeichen |
+  | eigene Werkzeuge von Claude Code | 27 | 12 |
+  | Skills | 48 | 29 |
+
+- Prüf-Anliegen: `check --all` 50 bestanden, nur E6 (fremder Fahrplandienst) durchgefallen; neuer
+  Check T1 („erst ein Satz“) als Text bestanden
+- Aus dem Review behoben: Der runway-Schlüssel war für Archys Befehle sichtbar (jetzt liest ihn ein
+  kleines Hilfsprogramm erst beim Verbinden, und der Wächter sperrt `secrets.env`); ein falsch
+  eingetragener Schlüssel hätte im Journal landen können; eine Regel zu getippten Auswahlen war mit in einen Skill gewandert und steht wieder
+  im Prompt
+- **Offen:** Gesprochen verfehlt die erste Runde einer frischen Sitzung die 2,5 s noch (2,7 bis
+  3,2 s, E1#1 und T1#1); runway braucht noch den echten Schlüssel; Claude Code bringt trotz allem
+  noch einige eigene Plugins mit; `grep -r` über ganz `~/.config` lehnt der Wächter jetzt ab
 
 ### Schritt 8 — Nichts geht kaputt
 Fester Punkt aus Entscheidung 9: Bevor Agent Archy Mails liest und verschickt, ist die Sicherheit

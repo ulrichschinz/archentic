@@ -1,0 +1,5 @@
+# guardian.toml of the archentic TEST instance (Stufe 0): the same rules as the real instance,
+# pointing at the same real secrets directory. scripts/make-test-config.sh copies the real
+# ~/.config/archentic/guardian.toml if there is one and uses this template (@REPO@ = this
+# checkout) only otherwise. ~ and $HOME are expanded; the core reads this file at every decision.
+secret_dirs = ["@REPO@/secrets"]

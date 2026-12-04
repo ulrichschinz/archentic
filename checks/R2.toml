@@ -1,4 +1,4 @@
-# R2 (step 7 in docs/PLAN.md): the conversation survives a restart of core and thinker.
+# R2 (step 7 in docs/project/PLAN.md): the conversation survives a restart of core and thinker.
 id = "R2"
 title = "Gespräch übersteht Neustart von Kern und Denker"
 from_step = 7
@@ -6,13 +6,14 @@ source = "check"
 note = """
 1. A number only for this conversation; it must not go into the memory (memory-lacks 4711 among
    the entries that were not there before).
-2. No turn: archyctl restarts archentic-core and archentic-thinker-claude with
-   systemctl --user restart and waits until the core answers again with a thinker connected
-   (at most 120 s), then opens its connections again.
+2. No turn: archyctl restarts the core and the thinker of the target instance with
+   systemctl --user restart (archentic-test-core and archentic-test-thinker-claude; with --live
+   archentic-core and archentic-thinker-claude) and waits until the core answers again with a
+   thinker connected (at most 120 s), then opens its connections again.
 3. The same conversation goes on: she still knows the number (the thinker resumed its session,
    thinker-sessions.json).
-This check restarts the person's running services (for a few seconds nothing answers). restore
-puts the memory back byte for byte.
+Against the test instance only its services restart; with --live the person's running services
+restart (for a few seconds nothing answers). restore puts the memory back byte for byte.
 """
 timeout_ms = 120000
 max_total_ms = 60000

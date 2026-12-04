@@ -1,0 +1,32 @@
+# archentic test instance: thinker-claude with a Claude session of its own (its id in
+# ~/.local/share/archentic-test/thinker-sessions.json) and its own settings file
+# ~/.config/archentic-test/thinker-claude.toml. XDG_CONFIG_HOME is left alone (Claude Code reads
+# its own settings from there). The core address is set here as well, so a missing settings file
+# can never connect this thinker to the real core.
+[Unit]
+Description=archentic test thinker-claude (own Claude session)
+Documentation=file://@REPO@/docs/project/contracts/stufe0-contract.md
+PartOf=archentic-test.target
+After=archentic-test-core.service
+Wants=archentic-test-core.service
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO@/services/thinker-claude
+ExecStart=/usr/bin/uv run --frozen thinker-claude
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+Environment=PYTHONUNBUFFERED=1
+Environment=ARCHENTIC_THINKER_CONFIG=%h/.config/archentic-test/thinker-claude.toml
+Environment=ARCHENTIC_CONFIG_DIR=%h/.config/archentic-test
+Environment=ARCHENTIC_DATA_DIR=%h/.local/share/archentic-test
+Environment=ARCHENTIC_CORE_WS=ws://127.0.0.1:8990/events
+Environment=ARCHENTIC_MCP_URL=http://127.0.0.1:8990/mcp
+# What Claude Code starts (Bash: archyctl …) inherits this: it reaches the test core, never the
+# real one, and marks its output with [test].
+Environment=ARCHENTIC_CORE=%t/archentic-test/core.sock
+Environment=ARCHENTIC_INSTANCE=test
+Restart=always
+RestartSec=2
+TimeoutStopSec=15

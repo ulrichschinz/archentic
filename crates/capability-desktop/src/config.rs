@@ -90,6 +90,10 @@ impl Config {
         let config_home = get("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".config"));
+        // the settings folder of the instance (a test instance has its own)
+        let archentic_config = get("ARCHENTIC_CONFIG_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| config_home.join("archentic"));
         let data_dir = get("ARCHENTIC_DATA_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local/share/archentic"));
@@ -110,7 +114,7 @@ impl Config {
             ),
             shell_config: path(
                 "ARCHENTIC_DESKTOP_SHELL_CONFIG",
-                config_home.join("archentic/shell.toml"),
+                archentic_config.join("shell.toml"),
             ),
             base_file: path(
                 "ARCHENTIC_DESKTOP_BASE_FILE",
@@ -121,7 +125,7 @@ impl Config {
 
         let settings_file = path(
             "ARCHENTIC_DESKTOP_CONFIG",
-            config_home.join("archentic/desktop.toml"),
+            archentic_config.join("desktop.toml"),
         );
         let settings = match std::fs::read_to_string(&settings_file) {
             Ok(text) => toml::from_str(&text)
@@ -146,6 +150,27 @@ impl Config {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn instance_folders_from_env() {
+        let env: HashMap<&str, &str> = [
+            ("HOME", "/home/x"),
+            ("ARCHENTIC_CONFIG_DIR", "/t/cfg"),
+            ("ARCHENTIC_DATA_DIR", "/t/data"),
+        ]
+        .into();
+        let c = Config::from_lookup(|k| env.get(k).map(|v| v.to_string()), None).unwrap();
+        assert_eq!(c.paths.shell_config, PathBuf::from("/t/cfg/shell.toml"));
+        assert_eq!(
+            c.paths.base_file,
+            PathBuf::from("/t/data/desktop-base.json")
+        );
+        // the person's real programs stay where they are
+        assert_eq!(
+            c.paths.ghostty_config,
+            PathBuf::from("/home/x/.config/ghostty/config")
+        );
+    }
 
     #[test]
     fn defaults_follow_home() {

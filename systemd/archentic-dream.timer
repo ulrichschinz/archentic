@@ -2,7 +2,7 @@
 # up after the next start (Persistent=true).
 [Unit]
 Description=archentic nightly dream at 03:00
-Documentation=file://@REPO@/docs/plans/step7-contract.md
+Documentation=file://@REPO@/docs/project/contracts/step7-contract.md
 
 [Timer]
 OnCalendar=*-*-* 03:00:00

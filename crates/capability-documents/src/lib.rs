@@ -3,7 +3,7 @@
 //! a TOML header in `~/.local/share/archentic/documents/<id>.md`; after every change the module
 //! writes `<id>.html` (standalone, for a `document` card on the stage), on request `<id>.pdf`,
 //! and it prints with `lp`.
-//! Contract: `docs/plans/step6-contract.md` ("Fähigkeit documents"), module rules:
+//! Contract: `docs/project/contracts/step6-contract.md` ("Fähigkeit documents"), module rules:
 //! `docs/MODULES.md`.
 
 pub mod config;

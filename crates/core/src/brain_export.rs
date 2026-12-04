@@ -1,4 +1,4 @@
-//! The Markdown export of the shared brain (step 7b, `docs/plans/step7b-contract.md`, section 5):
+//! The Markdown export of the shared brain (step 7b, `docs/project/contracts/step7b-contract.md`, section 5):
 //! personas and the rules archentic enforces in code, written so that other agents (Claude Code,
 //! OpenClaw, …) understand and follow them.
 //!
@@ -12,6 +12,10 @@
 //! - `rules/lanes.md`: what background and night runs may do (`lanes.toml`) and the fixed floor.
 //! - `rules/memory.md`, `rules/requests.md`, `rules/tact.md`: file formats and rules.
 //! - `agents-section.md`: a short text for the `AGENTS.md` of the cockpit.
+//! - `skills/<name>/SKILL.md` and `skills/README.md` (tempo part D): Agent Archy's instructions as
+//!   Claude Code skills, the same files the thinker loads as its plugin
+//!   (`services/thinker-claude/archy-plugin/skills/`, built into the binary), so that Claude Code
+//!   and OpenClaw can read them too.
 //!
 //! A file is written only when its content changed (Syncthing and git would see a change every
 //! time otherwise), always atomically. The export has no time stamp in it; when it last ran is
@@ -26,6 +30,7 @@ use std::{
     sync::Mutex,
 };
 
+use include_dir::{Dir, include_dir};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -42,6 +47,36 @@ use crate::{
     requests,
     risk::{self, Risk},
 };
+
+/// Agent Archy's skills, the plugin of the thinker (see `crates/core/build.rs`).
+static SKILLS: Dir<'_> =
+    include_dir!("$CARGO_MANIFEST_DIR/../../services/thinker-claude/archy-plugin/skills");
+
+/// Agent Archy's skills: (name, text of its `SKILL.md`), sorted by name.
+pub fn skills() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = SKILLS
+        .dirs()
+        .filter_map(|d| {
+            let name = d.path().file_name()?.to_str()?.to_string();
+            let text = d
+                .files()
+                .find(|f| f.path().file_name().is_some_and(|n| n == "SKILL.md"))?
+                .contents_utf8()?;
+            Some((name, text.to_string()))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The `description` of a skill's front matter.
+fn skill_description(text: &str) -> Option<&str> {
+    let front = text.strip_prefix("---\n")?.split("\n---").next()?;
+    front
+        .lines()
+        .find_map(|l| l.strip_prefix("description:"))
+        .map(str::trim)
+}
 
 /// Machine-local record of the last export.
 pub const STATE_FILE: &str = "brain-export.json";
@@ -186,6 +221,22 @@ pub fn write_export(brain: &Brain, agenda: &AgendaConfig) -> Result<ExportReport
             }
         }
     }
+    // skills that are gone (their folder goes too, if nothing else is in it)
+    if let Ok(rd) = std::fs::read_dir(dir.join("skills")) {
+        for e in rd.flatten().filter(|e| e.path().is_dir()) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let rel = format!("skills/{name}/SKILL.md");
+            let file = e.path().join("SKILL.md");
+            if file.is_file() && !files.iter().any(|(r, _)| *r == rel) {
+                if let Err(err) = std::fs::remove_file(&file) {
+                    warn!(path = %file.display(), "cannot remove old skill export: {err}");
+                } else {
+                    let _ = std::fs::remove_dir(e.path());
+                    report.removed.push(rel);
+                }
+            }
+        }
+    }
     report.written.sort();
     report.removed.sort();
     let now = crate::clock::rfc3339(&chrono::Local::now().fixed_offset());
@@ -229,7 +280,35 @@ pub fn render(brain: &Brain, agenda: &AgendaConfig) -> Vec<(String, String)> {
             persona_md(p, p.id == active),
         ));
     }
+    let skills = skills();
+    out.push(("skills/README.md".to_string(), skills_readme(&skills)));
+    for (name, text) in skills {
+        out.push((format!("skills/{name}/SKILL.md"), text));
+    }
     out
+}
+
+fn skills_readme(skills: &[(String, String)]) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "{GENERATED}\n");
+    let _ = writeln!(s, "# Agent Archys Skills\n");
+    let _ = writeln!(
+        s,
+        "Anleitungen, nach denen Agent Archy bestimmte Aufgaben erledigt. Sie lädt eine davon erst, \
+         wenn sie gebraucht wird. Jeder Ordner ist ein Skill im Format von Claude Code \
+         (`<name>/SKILL.md` mit `name` und `description` vorne); im Repo liegen sie als Plugin \
+         `archy` unter `services/thinker-claude/archy-plugin/skills/`. Werkzeuge \
+         `mcp__archentic__…` sind die des MCP-Servers `archentic` (der Kern von archentic).\n"
+    );
+    let _ = writeln!(s, "| Skill | wann |\n|---|---|");
+    for (name, text) in skills {
+        let _ = writeln!(
+            s,
+            "| [`{name}`]({name}/SKILL.md) | {} |",
+            skill_description(text).unwrap_or("").replace('|', "/")
+        );
+    }
+    s
 }
 
 /// `/home/uli/x` → `~/x` (the export may be read on another machine).
@@ -289,7 +368,8 @@ fn readme(brain: &Brain) -> String {
          - `rules/lanes.md` — was Läufe im Hintergrund und nachts dürfen\n\
          - `rules/memory.md` — Format des Gedächtnisses und was nie hinein darf\n\
          - `rules/requests.md` — Format der Anliegen, anlegen und abschließen\n\
-         - `rules/tact.md` — wann man sich von selbst meldet"
+         - `rules/tact.md` — wann man sich von selbst meldet\n\
+         - `skills/` — Agent Archys Anleitungen als Skills (je `<name>/SKILL.md`)"
     );
     s
 }
@@ -306,7 +386,9 @@ fn agents_section(brain: &Brain) -> String {
          Verbote in `{export}/rules/memory.md`\n\
          - `requests/<id>.md` — offene Anliegen; Format in `{export}/rules/requests.md`\n\
          - `dreams/`, `handover/` — Berichte der Nacht und Übergaben, nur lesen\n\
-         - `personas/` — wer gerade spricht und wie; `{export}/personas/`\n\n\
+         - `personas/` — wer gerade spricht und wie; `{export}/personas/`\n\
+         - `{export}/skills/` — Archys Anleitungen für Bühne, Dokumente, Personas und mehr, als \
+         Skills im Format von Claude Code\n\n\
          Regeln, die archentic im Code erzwingt und an die du dich hier ebenso hältst: \
          `{export}/rules/guardian.md` (nichts nach außen ohne Ja des Menschen, die Nie-Liste gilt \
          immer, keine Geheimnisse), `{export}/rules/lanes.md`, `{export}/rules/tact.md`. \
@@ -852,6 +934,9 @@ mod tests {
             "rules/memory.md",
             "rules/requests.md",
             "rules/tact.md",
+            "skills/README.md",
+            "skills/stage/SKILL.md",
+            "skills/personas/SKILL.md",
         ] {
             assert!(out.join(f).is_file(), "{f} missing");
             assert!(r.written.contains(&f.to_string()), "{f} not reported");
@@ -877,6 +962,59 @@ mod tests {
         let state = read_state(brain.data_dir());
         assert!(state.last_run.is_some() && state.last_change.is_some());
         assert_eq!(state.files, r.written.len());
+    }
+
+    /// Tempo part D: the skills of the thinker's plugin go into the export word for word.
+    #[test]
+    fn skills_are_exported_as_in_the_plugin() {
+        let plugin = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../services/thinker-claude/archy-plugin/skills");
+        let mut on_disk: Vec<(String, String)> = std::fs::read_dir(&plugin)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().join("SKILL.md").is_file())
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    std::fs::read_to_string(e.path().join("SKILL.md")).unwrap(),
+                )
+            })
+            .collect();
+        on_disk.sort();
+        // a mismatch means the core was built before the skills changed
+        assert_eq!(skills(), on_disk);
+        assert!(skills().len() >= 8);
+
+        let (_dir, brain) = setup();
+        write_export(&brain, &AgendaConfig::default()).unwrap();
+        let out = brain.export_dir().join("skills");
+        for (name, text) in skills() {
+            assert_eq!(
+                std::fs::read_to_string(out.join(&name).join("SKILL.md")).unwrap(),
+                text
+            );
+            assert!(
+                skill_description(&text).is_some_and(|d| d.len() > 20),
+                "{name}"
+            );
+        }
+        let readme = std::fs::read_to_string(out.join("README.md")).unwrap();
+        assert!(
+            readme.contains("| [`stage`](stage/SKILL.md) | Die Bühne"),
+            "{readme}"
+        );
+        let top = std::fs::read_to_string(brain.export_dir().join("README.md")).unwrap();
+        assert!(top.contains("`skills/`"));
+        let agents = std::fs::read_to_string(brain.export_dir().join("agents-section.md")).unwrap();
+        assert!(agents.contains("archentic-export/skills/"), "{agents}");
+
+        // a skill that is gone leaves the export, with its folder
+        let old = out.join("gone");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("SKILL.md"), "---\nname: gone\n---\n").unwrap();
+        let r = write_export(&brain, &AgendaConfig::default()).unwrap();
+        assert_eq!(r.removed, ["skills/gone/SKILL.md"]);
+        assert!(!old.exists());
     }
 
     #[test]

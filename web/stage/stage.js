@@ -7,10 +7,12 @@
 import { CoreConnection } from "./conn.js";
 import { makeView } from "./cards.js";
 import { inShell, scheduleReport, watchLayout } from "./host.js";
+import { WaitingSign } from "./waiting.js";
 
 const cardsEl = document.getElementById("cards");
 const closeEl = document.getElementById("close");
 const noteEl = document.getElementById("note");
+const waitingEl = document.getElementById("waiting");
 
 const shell = inShell();
 document.body.classList.add(shell ? "in-shell" : "in-browser");
@@ -19,8 +21,27 @@ document.body.classList.add(shell ? "in-shell" : "in-browser");
 const views = new Map();
 let seq = -1;
 
+// the quiet working sign: no text 2.5 s after the input
+const waiting = new WaitingSign();
+let waitingTimer = null;
+
+function showWaiting() {
+  waitingEl.hidden = !waiting.shown;
+  clearTimeout(waitingTimer);
+  waitingTimer = null;
+  const at = waiting.deadline();
+  if (at !== null) {
+    waitingTimer = setTimeout(() => {
+      waiting.tick(Date.now());
+      showWaiting();
+    }, Math.max(0, at - Date.now()));
+  }
+}
+
 const conn = new CoreConnection({
   onEvent(env) {
+    waiting.onEvent(env, Date.now());
+    showWaiting();
     if (env.type === "stage") {
       // the core sends the whole stage each time; an older one that crossed a newer is skipped
       if (env.seq < seq && seq - env.seq < 1e6) return;
@@ -36,6 +57,8 @@ const conn = new CoreConnection({
     } else {
       // without the core nothing here works: show nothing in the shell, say so in a browser
       render([]);
+      waiting.reset();
+      showWaiting();
       if (!shell) note("Keine Verbindung zu Agent Archy – ich versuche es weiter …");
     }
   },

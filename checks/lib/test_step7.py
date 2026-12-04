@@ -56,7 +56,9 @@ class Step7Test(unittest.TestCase):
 
     def run_step7(self, *args: str, answer: str = "") -> subprocess.CompletedProcess[str]:
         env = {
-            **os.environ,
+            **{k: v for k, v in os.environ.items()
+               if k not in ("ARCHENTIC_CONFIG_DIR", "ARCHENTIC_CORE_CONFIG", "ARCHENTIC_INSTANCE",
+                            "ARCHENTIC_UNIT_PREFIX", "ARCHYCTL_SYSTEMCTL", "ARCHYCTL_RESTART_COMMAND")},
             "ARCHENTIC_DATA_DIR": str(self.data),
             "XDG_CONFIG_HOME": str(self.config.parent),
             "ARCHENTIC_CHECK_ARCHYCTL": str(self.bin),

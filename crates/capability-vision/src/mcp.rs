@@ -46,7 +46,7 @@ impl VisionMcp {
     }
 
     #[tool(
-        description = "Take one picture with the webcam in front of the person and look at it. Use it when the person says \"Schau mal\", \"Was ist das?\", \"Was wollen die von mir?\" or holds something up (a letter, a pack of pills, a device) and nothing else on the screen is meant. Returns the picture as an image plus its file path, which you can put on the stage as an `image` card. The camera runs only for this one picture (about 1-2 s); nothing is recorded."
+        description = "Take one picture with the webcam in front of the person and look at it (when the person holds something up or says „Schau mal“). Returns the picture and its file path for an `image` card. The camera runs only for this picture; nothing is recorded."
     )]
     async fn look(&self, Parameters(a): Parameters<LookArgs>) -> CallToolResult {
         match self.camera.look().await {

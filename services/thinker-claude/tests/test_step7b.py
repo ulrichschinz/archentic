@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import thinker  # noqa: E402
 from claude_agent_sdk import PermissionResultAllow, ToolPermissionContext, UserMessage  # noqa: E402
 from test_step7 import FakeSdkCase, answer, ctx, lane_of, prompt_text, until  # noqa: E402
-from test_thinker import FakeClient, result  # noqa: E402
+from test_thinker import FakeClient, result, with_skills  # noqa: E402
 
 TOOLS_7B = ("handover_write", "conversation_search", "session_fresh", "session_keep", "limits", "lanes_get",
             "lanes_set")
@@ -32,8 +32,11 @@ def background_clients() -> list[FakeClient]:
 class PromptTests(unittest.TestCase):
     def test_every_step7b_tool_is_named(self):
         main = thinker.system_prompt("main")
+        everything = with_skills(main)
         for tool in TOOLS_7B:
-            self.assertIn(f"mcp__archentic__{tool}", main, tool)
+            self.assertIn(f"mcp__archentic__{tool}", everything, tool)
+        # what a conversation needs without loading a skill
+        self.assertIn("mcp__archentic__conversation_search", main)
         # the dream session gets none of them
         dream = thinker.system_prompt("dream")
         for tool in TOOLS_7B:
@@ -41,6 +44,13 @@ class PromptTests(unittest.TestCase):
 
     def test_main_rules(self):
         prompt = thinker.DEFAULT_SYSTEM_PROMPT
+        # in the prompt: the fresh session, looking things up, and when to load which skill
+        for needle in ("handover-Block", "sprichst den Wechsel nicht von dir aus an", "nicht zusammengefasst",
+                       "rätst du nicht", "sagst ehrlich, dass du nachgeschlagen hast", "archy:session",
+                       "archy:lanes", "„Fang frisch an“"):
+            self.assertIn(needle, prompt)
+        # the details: skills session and lanes (tempo part D)
+        prompt = with_skills()
         for needle in (
                 # the hidden handover turn
                 "Übergabe-Notiz", "als note", "auf Deutsch", "tausendfünfhundert Wörter", "woran ihr gerade arbeitet",
@@ -57,9 +67,11 @@ class PromptTests(unittest.TestCase):
                 "„Lass den Nachtlauf auch im Netz nachsehen“", "lane dream, key web und value true",
                 "lane background", "lässt sich nicht einstellen"):
             self.assertIn(needle, prompt)
+        prompt = thinker.DEFAULT_SYSTEM_PROMPT
         self.assertIn(thinker.PROMPT_SESSION, prompt)
         # the context section still closes the prompt and knows the handover block
         self.assertLess(prompt.index(thinker.PROMPT_SESSION), prompt.index(thinker.PROMPT_CONTEXT))
+        self.assertTrue(prompt.endswith(thinker.PROMPT_CONTEXT))
         self.assertIn("handover-Block", thinker.PROMPT_CONTEXT)
 
     def test_lane_rules(self):

@@ -4,7 +4,8 @@
 #
 #   scripts/export-public.sh [TARGET]      default TARGET: ~/projects/archentic-public
 #
-# Copies only the paths in INCLUDE, replaces tailnet names with placeholders, adds the files that
+# Copies only the paths in INCLUDE, puts the planning documents (PLANNING, CONTRACTS) into
+# docs/project/ and rewrites paths to them, replaces tailnet names with placeholders, adds the files that
 # exist only in the public repo (public/: README, LICENSE, assets), then scans the result for
 # private strings and fails if one is found. It never commits or pushes; that is done by hand
 # after looking at `git -C TARGET status`.
@@ -18,11 +19,14 @@ INCLUDE=(
     crates
     services/thinker-claude services/stt services/tts
     web checks config systemd
-    scripts/install.sh scripts/uninstall.sh scripts/export-public.sh
-    docs/VISION.md docs/PLAN.md docs/PLAN.en.md docs/EMMA-TEST.md docs/MODULES.md
-    docs/plans/step3-contract.md docs/plans/step4-contract.md docs/plans/step5-contract.md
-    docs/plans/step6-contract.md docs/plans/step7-contract.md
+    scripts/install.sh scripts/uninstall.sh scripts/export-public.sh scripts/make-test-config.sh
+    docs/MODULES.md
 )
+
+# Planning documents: exported, but into docs/project/ (contracts into docs/project/contracts/).
+# Only these; the other files under docs/ and docs/plans/ are private notes and stay here.
+PLANNING=(docs/VISION.md docs/PLAN.md docs/PLAN.en.md docs/EMMA-TEST.md)
+CONTRACTS=(step3 step4 step5 step6 step7 step7b stufe0 tempo)
 
 # Private names and the strings that must never appear in the public repo come from a file that
 # is not exported itself: TAILNET (replaced by <tailnet>) and FORBIDDEN (extended regex).
@@ -46,6 +50,28 @@ for f in "${files[@]}"; do
     mkdir -p "$TARGET/$(dirname "$f")"
     command cp -f "$f" "$TARGET/$f"
 done
+
+mkdir -p "$TARGET/docs/project/contracts"
+for f in "${PLANNING[@]}"; do
+    command cp -f "$f" "$TARGET/docs/project/$(basename "$f")"
+done
+for c in "${CONTRACTS[@]}"; do
+    command cp -f "docs/plans/$c-contract.md" "$TARGET/docs/project/contracts/$c-contract.md"
+done
+# The moved files sit one folder deeper: relative paths to the repo's top folders get one more ../
+# (docs/project/ -> ../../, docs/project/contracts/ -> ../../../).
+sed -i -E 's#(^|[^./])\.\./(crates|services|web|checks|config|systemd|scripts|assets)/#\1../../\2/#g' \
+    "$TARGET"/docs/project/*.md
+sed -i -E 's#(^|[^./])\.\./\.\./(crates|services|web|checks|config|systemd|scripts|assets)/#\1../../../\2/#g' \
+    "$TARGET"/docs/project/contracts/*.md
+# Paths to the planning documents anywhere in the exported tree (code comments, checks, units,
+# READMEs) point to their new place.
+{ grep -rlIE --exclude-dir=.git --exclude=export-public.sh \
+    -e 'docs/(VISION|PLAN|PLAN\.en|EMMA-TEST)\.md|docs/plans/[a-z0-9]+-contract\.md' "$TARGET" || true; } \
+    | while read -r f; do
+        sed -i -E -e 's#docs/(VISION|PLAN|PLAN\.en|EMMA-TEST)\.md#docs/project/\1.md#g' \
+                  -e 's#docs/plans/([a-z0-9]+-contract\.md)#docs/project/contracts/\1#g' "$f"
+    done
 
 # Files that exist only in the public repo (keeps the AGENTS.md symlink).
 command cp -a "$REPO/public/." "$TARGET/"

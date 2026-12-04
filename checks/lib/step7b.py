@@ -3,7 +3,7 @@
 once, limits, the settings of the lanes and the core, a fresh session with its handover note.
 
 Runs in checks/ like lib/step7.py, which it uses for paths, requests and backups
-(docs/plans/step7b-contract.md):
+(docs/project/contracts/step7b-contract.md):
 
     <data>/limits.jsonl          one hit per line: ts, limit, value, wanted?, lane, request_id?,
                                  turn_id?, detail
@@ -14,6 +14,10 @@ Runs in checks/ like lib/step7.py, which it uses for paths, requests and backups
     <core.toml>                  $ARCHENTIC_CORE_CONFIG, else <config>/core.toml
     <lanes.toml>                 <config>/lanes.toml ($ARCHENTIC_CONFIG_DIR, else
                                  $XDG_CONFIG_HOME/archentic, else ~/.config/archentic)
+
+Stufe 0: `archyctl check` sets $ARCHENTIC_DATA_DIR, $ARCHENTIC_CONFIG_DIR and
+$ARCHENTIC_CORE_CONFIG for the instance it runs against (normally the test instance), and
+$ARCHENTIC_UNIT_PREFIX, so a restart restarts that instance's core (archentic-test-core).
 
 Settings (core.toml and lanes.toml are put back byte for byte; a file that was missing is
 removed again):
@@ -27,10 +31,11 @@ removed again):
                                                 smaller than N
     step7b.py config-restore DIR [core|lanes …] [--restart]
                                                 put them back; with --restart and a core.toml
-                                                that changed, restart the core
-                                                ($ARCHYCTL_RESTART_COMMAND or systemctl --user
-                                                restart archentic-core) and wait until it
-                                                answers with a thinker (archyctl status --json)
+                                                that changed, restart the core of the target
+                                                instance ($ARCHYCTL_RESTART_COMMAND or systemctl
+                                                --user restart ${ARCHENTIC_UNIT_PREFIX}core) and
+                                                wait until it answers with a thinker
+                                                (archyctl status --json)
 
 Background runs (requests made since `step7.py save DIR`):
 
@@ -90,8 +95,6 @@ RUN_ENDED = ("Hintergrund-Lauf fertig", "Hintergrund-Lauf abgebrochen", "Hinterg
 
 
 def settings_dir() -> Path:
-    if d := os.environ.get("ARCHENTIC_CONFIG_DIR"):
-        return Path(d)
     return step7.config_dir()
 
 

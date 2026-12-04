@@ -3,10 +3,13 @@
 Agent Archy's thinking: a small Python service that keeps **one** Claude Code session open for the
 conversation (Claude Agent SDK, `ClaudeSDKClient`; since step 7 more sessions for work in the
 background, see below) and talks to the archentic core over WebSocket. Decision 8 in
-`docs/PLAN.md`: Claude Code as backend, as in harnorb. Claude Code's own tools stay on; hooks,
-skills, CLAUDE.md and MCP servers apply as in the terminal (`setting_sources = ["user", "project"]`).
+`docs/project/PLAN.md`: Claude Code as backend, as in harnorb. Since tempo (2026-12-04) Agent Archy has a
+lean setup of her own: nothing of the person's Claude Code setup (`setting_sources = []`,
+`strict_mcp = true`: no skills, plugins, CLAUDE.md or MCP servers of `~/.claude`, no claude.ai
+connectors), other MCP servers only from `[mcp_servers]` in her settings, and the Claude Code
+tools she does not need switched off (see "Lean setup" below).
 
-Events: `crates/protocol/src/lib.rs`. Contract between the parts: `docs/plans/step3-contract.md`.
+Events: `crates/protocol/src/lib.rs`. Contract between the parts: `docs/project/contracts/step3-contract.md`.
 
 ## Running
 
@@ -21,6 +24,10 @@ uv run ask-once "Wie spät ist es in New York?"   # one-shot, no core, no tools 
 
 Settings: `~/.config/archentic/thinker-claude.toml`, all keys optional, example with every key in
 `thinker-claude.example.toml`. Environment `ARCHENTIC_CORE_WS` and `ARCHENTIC_MCP_URL` override the file.
+Another settings file: `ARCHENTIC_THINKER_CONFIG` (a path), else `thinker-claude.toml` in
+`$ARCHENTIC_CONFIG_DIR`; the test instance (`archentic-test-thinker-claude.service`) uses
+`~/.config/archentic-test/thinker-claude.toml` this way and never bends `XDG_CONFIG_HOME`, which
+Claude Code reads too.
 
 Logs go to stderr (the journal under systemd), one line per turn:
 
@@ -59,7 +66,7 @@ the next question opens a new one that resumes the session (also when a `query` 
 
 ## Lanes, persona, memory and restart (step 7)
 
-Contract: `docs/plans/step7-contract.md`, section „Denker“.
+Contract: `docs/project/contracts/step7-contract.md`, section „Denker“.
 
 - **Lanes:** `think.lane` is `main` (default), `background` or `dream`. Each lane has its own queue
   and runs one turn at a time (`background`: several since step 7b, see below); the lanes run next
@@ -108,7 +115,7 @@ answered „Paris.“ about its own earlier turn, without persona and memory blo
 
 ## Several background runs, fresh session, cost after resume (step 7b)
 
-Contract: `docs/plans/step7b-contract.md`.
+Contract: `docs/project/contracts/step7b-contract.md`.
 
 - **Several background runs:** the `background` lane works on several turns at once, each in a
   Claude Code process of its own (one per `request_id`). How many the core sends at once is its
@@ -147,6 +154,20 @@ Contract: `docs/plans/step7b-contract.md`.
   or of a background request resumed later, counts only itself. A resumed session whose total is
   not known (file from before step 7b) reports no cost for its first turn rather than the whole
   session's; a total smaller than the known one is taken as the turn's cost.
+
+## Tempo (part A): what comes before the first word
+
+Per turn of a session the thinker counts the model calls (`message_start` stream events, not
+those of sub-agents) and the tools called before the first text goes out (name and time from
+the complete tool call to its result, guardian included), and the context of the first and the
+last model call (input + cache_creation + cache_read). It sends that as `think_done.tempo`
+(protocol `TurnTempo`) and the last call's size as `usage.context_tokens`; the core writes the
+tempo of every main turn to `timings.jsonl` (`archyctl tempo`). When the main session opens and
+on its `init` the thinker also writes `thinker-context.json` to the data folder: Archy's prompt
+per section, the settings sources, Claude Code's own tools, the MCP servers with their tool
+counts, the skills with the length of their descriptions and the sizes of the persona, memory and
+handover blocks of the last turn that brought any (names and sizes only, nothing secret;
+`archyctl tempo --context`).
 
 ## Permissions: what reaches `can_use_tool`
 
@@ -193,6 +214,63 @@ for a way around it.
 `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode` are switched off: they wait for an answer in
 a terminal that nobody can give. Agent Archy asks in plain words instead.
 
+## Lean setup (tempo, 2026-12-04)
+
+- `setting_sources = []` (default): none of Claude Code's own settings apply. `cwd` is `~`, so
+  `"project"` would read `~/.claude` just like `"user"`. Settable in `thinker-claude.toml`.
+- `strict_mcp = true` (default): only the core's server and the `[mcp_servers]` tables.
+- `disallowed_tools`: the Claude Code tools she does not need (`DISALLOWED_TOOLS` in `thinker.py`,
+  with the reason per tool). She keeps Bash, Read, Write, Edit, Glob, Grep, WebFetch, WebSearch,
+  Task/Agent, Skill, ToolSearch, TaskStop and McpTaskCheck.
+- Measured with a bare SDK probe (no Archy prompt, no core tools; tokens of the first call =
+  input + cache_creation + cache_read; Claude Code 2.1.336):
+
+  | setup | tools | skills | tokens |
+  |---|---|---|---|
+  | before (`["user","project"]`, `strict_mcp = false`, 3 tools off) | 25 | 47 | 25 913 |
+  | `setting_sources = []`, `strict_mcp = true` | 25 | 20 (bundled) | 18 813 |
+  | plus the new `disallowed_tools` | 10 | 20 (bundled) | 13 399 |
+
+  So a fresh main session is about 12 500 tokens smaller. The 20 bundled skills of Claude Code
+  stay (a `Skill(name)` deny rule does not remove them from the list, measured).
+
+Bench on the test instance (`archyctl tempo --bench`, 11 fixed questions, 2026-12-04, two runs
+each): before parts B to D the first word came after 2.42 to 2.56 s in the median for questions with
+a tool, 2 of 11 turns spoke at once, a fresh session had 56.3k tokens; after: 1.08 to 1.18 s,
+11 of 11 at once, 33.6k tokens. Final run after the merge and the review: first word 2.5 → 1.1 s
+(median, with and without a tool), at once 18 % → 100 %, fresh session 56.3k → 33.7k tokens, core
+tools in the conversation about 20k → 11.8k tokens (background lane 21 tools, dream lane 13),
+Claude Code's own tools 27 → 12, skills 48 → 29. Still slow: the first turn of a fresh session
+(2.7 to 3.2 s, spoken `E1#1`/`T1#1`).
+
+### Other MCP servers
+
+```toml
+[mcp_servers.runway]
+type = "http"
+url = "https://runway.example.com/api/mcp"
+headers_env = { "X-Api-Key" = "RUNWAY_API_KEY" }
+```
+
+Header values come only from `~/.config/archentic/secrets.env` (one `VAR=value` per line,
+`chmod 600`, never in the repo or its mirror; the test instance has none and no other servers).
+`headers_env` only names the variable. The thinker gives Claude Code a `headersHelper` command
+(`mcp_headers.py --file <secrets.env> X-Api-Key=RUNWAY_API_KEY`, run with `python -I`), which
+reads the file each time the CLI connects and prints the headers as JSON (checked 2026-12-04 with
+Claude Code 2.1.336 against a fake server). The unit does **not** load the file
+(`EnvironmentFile`): a variable in the thinker's environment would be inherited by the CLI and by
+every Bash command Agent Archy runs, so a bare `env` or `printenv` would show the key. Should one
+of these variables still be in the thinker's environment, it removes it at the start (warning in
+the journal, name only). The thinker itself reads the file only to know which variables are set;
+a missing or empty one leaves the server out, with one warning naming the header, never what is
+written in `headers_env` (someone might have put the key itself there) and never a value. The
+guardian denies everything that names `secrets.env` or reaches the file (also by glob or recursive
+work on a folder above it). Their tools are `mcp__<name>__<tool>`; the guardian treats them like
+any other server's (reading by name without a question: the name starts with a read verb or,
+for names generated from an HTTP API like runway's `summary_gtd_summary_get`, ends in `get`; the
+rest asks; lanes: `mcp_read`). They are found through ToolSearch (`always_load = true` puts them
+into the prompt).
+
 ## MCP
 
 `mcp_servers = {"archentic": {"type": "http", "url": "http://127.0.0.1:8890/mcp"}}`. If the core's
@@ -206,6 +284,38 @@ the prompt from the start. Measured on the first time question of a fresh sessio
 3.2 to 4.5 s to the first word (0.13 to 0.16 USD), with `alwaysLoad` 2.0 to 2.8 s (0.12 USD).
 `ENABLE_TOOL_SEARCH = "false"` in `[claude_env]` would load *all* tools up front: 2.3 s but
 0.39 to 0.41 USD for the first turn (also with `strict_mcp = true`), so it is not used.
+
+## Skills (tempo part D)
+
+Instructions that only some turns need live in Agent Archy's own skills, not in the system prompt:
+a local Claude Code plugin in `archy-plugin/` (`.claude-plugin/plugin.json`, name `archy`;
+`skills/<name>/SKILL.md`, folder names English, text German). Every session gets it through the
+SDK's `plugins` option (`--plugin-dir`), which works with any `setting_sources`, also `[]`
+(checked 2026-12-04 with a real session: `archy:*` listed in `init.skills`, `archy:undo` loaded
+with the `Skill` tool). Setting `plugin_dir`: another folder, or `"off"`.
+
+| skill | what |
+|---|---|
+| `archy:stage` | the stage in detail: card kinds, choices, paging photos, no screen |
+| `archy:photos` | finding photos and files (`files_find`), the gallery |
+| `archy:documents` | letters: write, change visibly, PDF, print, set up a printer |
+| `archy:personas` | list, create and change personas (switching stays in the prompt) |
+| `archy:undo` | snapshots and `restore_from_snapshot` |
+| `archy:session` | fresh session, keep the session, the handover note, looking things up |
+| `archy:lanes` | limits, what the background and dream lanes may do |
+| `archy:dream-proposals` | show, accept, reject the proposals of the night |
+
+The prompt keeps what nearly every turn needs and one sentence per skill saying when to load it
+(`PROMPT_SKILLS`). Loading a skill costs one model call the first time in a session; after that its
+text stays in the conversation. Measured 2026-12-04: `system_prompt("main")` 19 079 → 14 506
+characters (15 425 after the review put the rule on choices with an injection back into the prompt); the eight skills add about 200 tokens to the skill listing; a fresh main session
+(`claude-opus-5-5`, `setting_sources=[]`, core tools of this branch, modules of the old build)
+46 684 → 40 104 tokens. No `skills=[…]` filter: it makes the SDK add `Skill(<name>)` allow rules,
+and a fresh session grew by about 3 400 tokens with it.
+
+The core puts the same files into the Markdown export (`archentic-export/skills/`, built into the
+core binary, `crates/core/src/brain_export.rs`); the core is rebuilt when a skill changes
+(`crates/core/build.rs`).
 
 ## Costs and latency (measured 2026-12-01, `claude-opus-5-5`, subscription login)
 

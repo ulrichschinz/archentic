@@ -14,6 +14,7 @@ import type { Source } from "./Source";
 import type { TalkAction } from "./TalkAction";
 import type { ThinkContext } from "./ThinkContext";
 import type { Timings } from "./Timings";
+import type { TurnTempo } from "./TurnTempo";
 import type { Usage } from "./Usage";
 import type { VoiceInfo } from "./VoiceInfo";
 import type { VoiceTimings } from "./VoiceTimings";
@@ -183,4 +184,8 @@ fresh_session?: boolean, } | { "type": "interrupt", turn_id: string, } | { "type
 /**
  * Shown to the model if denied.
  */
-message?: string | null, } | { "type": "think_delta", turn_id: string, text: string, } | { "type": "think_tool", turn_id: string, tool: string, input: unknown, } | { "type": "permission_request", request_id: string, turn_id?: string | null, tool: string, input: unknown, } | { "type": "think_done", turn_id: string, cost_usd?: number | null, usage: Usage, session_id?: string | null, cancelled: boolean, } | { "type": "think_error", turn_id: string, message: string, cost_usd?: number | null, };
+message?: string | null, } | { "type": "think_delta", turn_id: string, text: string, } | { "type": "think_tool", turn_id: string, tool: string, input: unknown, } | { "type": "permission_request", request_id: string, turn_id?: string | null, tool: string, input: unknown, } | { "type": "think_done", turn_id: string, cost_usd?: number | null, usage: Usage, session_id?: string | null, cancelled: boolean, 
+/**
+ * What came before the first word (Tempo, part A). Missing from older thinkers.
+ */
+tempo?: TurnTempo | null, } | { "type": "think_error", turn_id: string, message: string, cost_usd?: number | null, };

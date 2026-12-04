@@ -4,9 +4,13 @@
 """
 import asyncio
 import json
+import shlex
+import subprocess
+import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -20,6 +24,7 @@ from claude_agent_sdk import (  # noqa: E402
     ResultMessage,
     TextBlock,
     ToolPermissionContext,
+    ToolUseBlock,
     UserMessage,
 )
 from claude_agent_sdk.types import StreamEvent  # noqa: E402
@@ -38,8 +43,25 @@ def delta(text: str) -> StreamEvent:
                        event={"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}})
 
 
+def with_skills(prompt: str | None = None) -> str:
+    """Everything Agent Archy can read in a conversation: the main prompt plus every skill of her
+    plugin (tempo part D moved rarely needed instructions there), whitespace collapsed so that a
+    phrase wrapped in a SKILL.md still matches."""
+    parts = [prompt if prompt is not None else thinker.DEFAULT_SYSTEM_PROMPT]
+    parts += [thinker.skill_text(n) for n in thinker.skill_names()]
+    return " ".join("\n\n".join(parts).split())
+
+
 def block_start(kind: str) -> StreamEvent:
     return StreamEvent(uuid="u", session_id="s", event={"type": "content_block_start", "content_block": {"type": kind}})
+
+
+def block_stop() -> StreamEvent:
+    return StreamEvent(uuid="u", session_id="s", event={"type": "content_block_stop"})
+
+
+def event(ev: dict) -> StreamEvent:
+    return StreamEvent(uuid="u", session_id="s", event=ev)
 
 
 def result(total_cost: float, uuids: list[str] | None = None, text: str = "", session_id: str = "sess-1",
@@ -166,18 +188,23 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
     def test_system_prompt_step6_rules(self):
         # step 6: show instead of reading out, choices on the stage, "den zweiten", camera,
         # documents edited visibly, setting up what is missing, clearing the stage
+        # (tempo part D: the details live in the skills stage, photos and documents)
         prompt = thinker.DEFAULT_SYSTEM_PROMPT
-        for tool in ("stage_show", "stage_update", "stage_clear", "stage_state", "vision_look",
-                     "files_find", "documents_list", "documents_get", "documents_create", "documents_edit",
-                     "documents_replace", "documents_pdf", "documents_print"):
+        everything = with_skills()
+        for tool in ("stage_show", "stage_update", "stage_clear", "vision_look"):
             self.assertIn(f"mcp__archentic__{tool}", prompt)
+        for tool in ("stage_state", "files_find", "documents_list", "documents_get", "documents_create",
+                     "documents_edit", "documents_replace", "documents_pdf", "documents_print"):
+            self.assertIn(f"mcp__archentic__{tool}", everything)
+        # what nearly every turn with the stage or the camera needs stays in the prompt
         for needle in ("liest du nicht vor", "einen einzigen Satz", "kind choice", "höchstens sechs",
-                       "kind gallery", "kind image", "kind document", "„Den zweiten“", "Auf dem Bildschirm",
-                       "chosen", "von null an", "„Schau mal“", "„Was wollen die von mir?“", "bis wann",
-                       "Den Brief liest du nicht vor", "sieht, wie sich die Zeile ändert",
-                       "„Mach das weg“", "richtest du es selbst ein", "Drucker", "in kurzen Sätzen",
-                       "every_year", "page"):
+                       "Auf dem Bildschirm", "chosen", "von null an", "„Schau mal“", "„Was wollen die von mir?“",
+                       "bis wann", "„Mach das weg“", "archy:stage", "archy:photos", "archy:documents"):
             self.assertIn(needle, prompt)
+        for needle in ("kind gallery", "kind image", "kind document", "„Den zweiten“",
+                       "Den Brief liest du nicht vor", "sieht, wie sich die Zeile ändert",
+                       "richtest du es selbst ein", "Drucker", "in kurzen Sätzen", "every_year", "page"):
+            self.assertIn(needle, everything)
         # still honest about what is not there
         self.assertIn("erfindest du nicht", prompt)
 
@@ -194,13 +221,15 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
         # honest refusals, the core's tools for undo, log, own settings and the desktop
         prompt = thinker.DEFAULT_SYSTEM_PROMPT
         for needle in ("erledigst es selbst", "statt ihm zu erklären", "sudo",
-                       "Ich schaue nach, was den Ton blockiert.", "in einem einzigen Satz, was du geändert hast",
+                       "in einem einzigen Satz, was du geändert hast",
                        "Um Erlaubnis fragst du nicht selbst", "der Wächter", "ehrlich",
-                       "mcp__archentic__snapshots", "mcp__archentic__restore_from_snapshot",
-                       "Mach das rückgängig", "Zeig mir, was du gemacht hast", "mcp__archentic__action_log",
-                       "mcp__archentic__settings", "Sprich langsamer", "speed", "mcp__archentic__desktop_",
-                       "Schrift überall", "nur lesen", "nvidia-smi", "erfindest du nicht"):
+                       "Mach das rückgängig", "archy:undo", "Zeig mir, was du gemacht hast",
+                       "mcp__archentic__action_log", "mcp__archentic__settings", "Sprich langsamer", "speed",
+                       "mcp__archentic__desktop_", "Schrift überall", "nur lesen", "nvidia-smi", "erfindest du nicht"):
             self.assertIn(needle, prompt)
+        # undo in detail: the skill undo (tempo part D)
+        for needle in ("mcp__archentic__snapshots", "mcp__archentic__restore_from_snapshot", "„Mach das rückgängig“"):
+            self.assertIn(needle, " ".join(thinker.skill_text("undo").split()))
         # the old rule "never without an explicit yes" is now the guardian's job
         self.assertNotIn("nie ohne ein ausdrückliches Ja", prompt)
 
@@ -208,13 +237,29 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
         # E1: other time zones are computed from the context line (no tool round trip), any tool
         # call gets a short lead-in first, and check turns are answered fresh every time
         prompt = thinker.DEFAULT_SYSTEM_PROMPT
-        for needle in ("rechnest du daraus selbst aus", "ohne Werkzeug", "Brauchst du ein Werkzeug",
+        for needle in ("rechnest du daraus selbst aus", "ohne Werkzeug", "Brauchst du für die Antwort ein Werkzeug",
                        "Prüfprogramm", "jedes Mal frisch"):
             self.assertIn(needle, prompt)
         self.assertNotIn("auch in anderen Städten und Ländern, benutzt du das Werkzeug", prompt)
         # line continuations must not glue words together
         self.assertNotIn("  ", prompt)
         self.assertNotRegex(prompt, r"[a-zäöüß][A-ZÄÖÜ][a-zäöüß]+\s")
+
+    def test_system_prompt_first_sentence_then_tools(self):
+        # tempo part B: a short sentence with content before the first tool, not repeated after
+        # it, an immediate answer when no tool is needed; right after "Wie du arbeitest"
+        prompt = thinker.DEFAULT_SYSTEM_PROMPT
+        for needle in ("Erst ein Satz, dann Werkzeuge", "als Allererstes", "mit Inhalt",
+                       "„Ich stell das Theme auf hell.“", "„Ich schau nach, wie das Wetter morgen wird.“",
+                       "„Moment“", "wiederholst du danach nicht", "beginnt gleich mit dem Ergebnis",
+                       "antwortest du sofort", "memory-Block"):
+            self.assertIn(needle, prompt)
+        self.assertLess(prompt.index(thinker.PROMPT_WORK), prompt.index(thinker.PROMPT_FIRST_SENTENCE))
+        self.assertLess(prompt.index(thinker.PROMPT_FIRST_SENTENCE), prompt.index(thinker.PROMPT_TIME))
+        # the lead-in examples are no English notes the stream filter would drop
+        for example in ("Ich stell das Theme auf hell.", "Ich schau nach, wie das Wetter morgen wird.",
+                        "Ich schau nach, was den Grafikspeicher belegt."):
+            self.assertFalse(thinker.looks_english(example), example)
 
     def test_example_settings_parse(self):
         # every key of the example file must be a known setting (a table after a key would swallow it)
@@ -235,6 +280,30 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
         s = thinker.Settings.load(Path("/nonexistent/thinker-claude.toml"))
         self.assertEqual(s.model, "claude-opus-5-5")
 
+    def test_config_path(self):
+        # a test instance names its own file, or its own settings folder; XDG_CONFIG_HOME stays
+        keep = {k: v for k, v in os.environ.items()
+                if k not in ("ARCHENTIC_THINKER_CONFIG", "ARCHENTIC_CONFIG_DIR", "XDG_CONFIG_HOME")}
+        with mock.patch.dict(os.environ, keep, clear=True):
+            self.assertEqual(thinker.config_path(),
+                             Path.home() / ".config" / "archentic" / "thinker-claude.toml")
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/x"}):
+                self.assertEqual(thinker.config_path(), Path("/x/archentic/thinker-claude.toml"))
+            with mock.patch.dict(os.environ, {"ARCHENTIC_CONFIG_DIR": "/t/cfg"}):
+                self.assertEqual(thinker.config_path(), Path("/t/cfg/thinker-claude.toml"))
+                with mock.patch.dict(os.environ, {"ARCHENTIC_THINKER_CONFIG": "/t/own.toml"}):
+                    self.assertEqual(thinker.config_path(), Path("/t/own.toml"))
+
+    def test_load_uses_config_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "own.toml"
+            p.write_text('core_ws = "ws://127.0.0.1:8990/events"\n')
+            env = {"ARCHENTIC_THINKER_CONFIG": str(p)}
+            keep = {k: v for k, v in os.environ.items() if k not in ("ARCHENTIC_CORE_WS", "ARCHENTIC_MCP_URL")}
+            with mock.patch.dict(os.environ, {**keep, **env}, clear=True):
+                s = thinker.Settings.load()
+        self.assertEqual(s.core_ws, "ws://127.0.0.1:8990/events")
+
     def test_options_route_tools_to_can_use_tool(self):
         t, _ = self.make()
         o = t.main.options()
@@ -243,7 +312,130 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(o.can_use_tool)
         self.assertIn("PreToolUse", o.hooks)
         self.assertEqual(o.mcp_servers["archentic"], {"type": "http", "url": "http://127.0.0.1:8890/mcp?lane=main", "alwaysLoad": True})
-        self.assertEqual(o.setting_sources, ["user", "project"])
+        # tempo: nothing of the person's own Claude Code setup, only the core's MCP server
+        self.assertEqual(o.setting_sources, [])
+        self.assertTrue(o.strict_mcp_config)
+        self.assertEqual(list(o.mcp_servers), ["archentic"])
+        for tool in ("NotebookEdit", "CronCreate", "Workflow", "AskUserQuestion", "SendMessage"):
+            self.assertIn(tool, o.disallowed_tools)
+        for tool in ("Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "Task",
+                     "Agent", "Skill", "ToolSearch", "TaskStop", "McpTaskCheck"):
+            self.assertNotIn(tool, o.disallowed_tools)
+
+    def test_setting_sources_configurable(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "thinker-claude.toml"
+            p.write_text('setting_sources = ["user", "bogus"]\n')
+            with self.assertLogs("thinker-claude", "WARNING"):
+                s = thinker.Settings.load(p)
+        self.assertEqual(s.setting_sources, ["user"])
+        t = thinker.Thinker(s)
+        self.assertEqual(t.main.options().setting_sources, ["user"])
+
+    def test_foreign_mcp_server_through_headers_helper(self):
+        tables = {"runway": {"type": "http", "url": "https://runway.example/api/mcp",
+                             "headers_env": {"X-Api-Key": "RUNWAY_API_KEY"}}}
+        f = Path("/x/secrets.env")
+        servers, problems = thinker.foreign_mcp_servers(tables, f, {"RUNWAY_API_KEY": "s3cr3t-value"})
+        self.assertEqual(problems, [])
+        # a helper command reads the secrets file; the value is not in the config, not in env
+        helper = servers["runway"].pop("headersHelper")
+        self.assertEqual(servers, {"runway": {"type": "http", "url": "https://runway.example/api/mcp"}})
+        self.assertEqual(shlex.split(helper)[1:], ["-I", str(thinker.HEADERS_HELPER), "--file", str(f),
+                                                   "X-Api-Key=RUNWAY_API_KEY"])
+        self.assertNotIn("s3cr3t-value", helper)
+
+    def test_foreign_mcp_server_without_variable_is_left_out(self):
+        tables = {"runway": {"url": "https://runway.example/api/mcp",
+                             "headers_env": {"X-Api-Key": "RUNWAY_API_KEY"}}}
+        servers, problems = thinker.foreign_mcp_servers(tables, Path("/x/secrets.env"), {"RUNWAY_API_KEY": ""})
+        self.assertEqual(servers, {})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("X-Api-Key", problems[0])
+        self.assertIn("secrets.env", problems[0])
+
+    def test_key_written_into_headers_env_is_never_in_a_problem(self):
+        # an easy slip: the key itself instead of the variable's name, with or without a dash
+        for key in ("rw_live_abc-123XYZ", "rwliveabc123XYZ"):
+            tables = {"runway": {"url": "https://runway.example/api/mcp", "headers_env": {"X-Api-Key": key}}}
+            servers, problems = thinker.foreign_mcp_servers(tables, Path("/x/secrets.env"), {})
+            self.assertEqual(servers, {})
+            self.assertEqual(len(problems), 1)
+            self.assertNotIn(key, "\n".join(problems))
+
+    def test_foreign_mcp_server_checks(self):
+        env = {"K": "v"}
+        f = Path("/x/secrets.env")
+        cases = {
+            "archentic": {"url": "https://x"},           # the core's name
+            "Bad Name": {"url": "https://x"},
+            "stdio": {"type": "stdio", "url": "https://x"},
+            "nourl": {"type": "http"},
+            "badvar": {"url": "https://x", "headers_env": {"H": "not a var"}},
+            "badheader": {"url": "https://x", "headers_env": {"X Api; rm": "K"}},
+        }
+        servers, problems = thinker.foreign_mcp_servers(cases, f, env)
+        self.assertEqual(servers, {})
+        self.assertEqual(len(problems), len(cases))
+        servers, problems = thinker.foreign_mcp_servers(
+            {"plain": {"url": "http://127.0.0.1:9000/mcp", "always_load": True, "extra": 1}}, f, env)
+        self.assertEqual(servers, {"plain": {"type": "http", "url": "http://127.0.0.1:9000/mcp", "alwaysLoad": True}})
+        self.assertEqual(len(problems), 1)     # the unknown key
+        self.assertEqual(thinker.foreign_mcp_servers("x", f, env)[0], {})
+
+    def test_headers_helper_reads_the_secrets_file(self):
+        import mcp_headers
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "secrets.env"
+            f.write_text("# comment\n\nexport RUNWAY_API_KEY='abc-123 x'\nEMPTY=\nbad line\n")
+            self.assertEqual(mcp_headers.read_secrets(f), {"RUNWAY_API_KEY": "abc-123 x", "EMPTY": ""})
+            self.assertEqual(mcp_headers.read_secrets(Path(d) / "missing"), {})
+            # run it the way Claude Code does: the command string through a shell, empty environment
+            cmd = thinker.headers_helper(f, {"X-Api-Key": "RUNWAY_API_KEY"})
+            out = subprocess.run(cmd, shell=True, capture_output=True, text=True, env={})
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(json.loads(out.stdout), {"X-Api-Key": "abc-123 x"})
+            cmd = thinker.headers_helper(f, {"X-Api-Key": "EMPTY"})
+            out = subprocess.run(cmd, shell=True, capture_output=True, text=True, env={})
+            self.assertEqual(out.returncode, 1)
+            self.assertEqual(out.stdout, "")
+            self.assertIn("EMPTY", out.stderr)
+
+    def test_foreign_servers_in_options_logged_once_and_key_kept_out_of_the_cli_environment(self):
+        s = thinker.Settings(mcp_servers={
+            "runway": {"url": "https://runway.example/api/mcp", "headers_env": {"X-Api-Key": "TEST_RUNWAY_KEY"}},
+            "gone": {"url": "https://gone.example/mcp", "headers_env": {"X-Api-Key": "TEST_MISSING_KEY"}},
+        })
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "secrets.env"
+            f.write_text("TEST_RUNWAY_KEY=very-secret\n")
+            f.chmod(0o600)
+            env = {k: v for k, v in os.environ.items() if k != "TEST_MISSING_KEY"}
+            # an old unit that still loads secrets.env: the variable is in the thinker's environment
+            with mock.patch.dict(os.environ, {**env, "TEST_RUNWAY_KEY": "very-secret",
+                                              "ARCHENTIC_SECRETS_FILE": str(f)}, clear=True):
+                with self.assertLogs("thinker-claude", "INFO") as logs:
+                    t = thinker.Thinker(s)
+                    o = t.main.options()
+                    t.main.options()
+                self.assertNotIn("TEST_RUNWAY_KEY", os.environ)
+        text = "\n".join(logs.output)
+        self.assertNotIn("very-secret", text)
+        self.assertEqual(text.count("is not set in"), 1)
+        self.assertEqual(set(o.mcp_servers), {"runway", "archentic"})
+        self.assertIn("X-Api-Key=TEST_RUNWAY_KEY", o.mcp_servers["runway"]["headersHelper"])
+        self.assertNotIn("headers", o.mcp_servers["runway"])
+        self.assertNotIn("very-secret", json.dumps(o.mcp_servers))
+        self.assertNotIn("very-secret", json.dumps(o.env))
+
+    def test_example_runway_block_parses(self):
+        # the commented runway example in the example file, uncommented, is a valid server
+        text = (Path(thinker.__file__).parent / "thinker-claude.example.toml").read_text()
+        block = text[text.index("# [mcp_servers.runway]"):]
+        data = thinker.tomllib.loads("\n".join(line[2:] for line in block.splitlines() if line.startswith("# ")))
+        servers, problems = thinker.foreign_mcp_servers(data["mcp_servers"], Path("/x/s.env"), {"RUNWAY_API_KEY": "x"})
+        self.assertEqual(problems, [])
+        self.assertEqual(servers["runway"]["url"], "https://runway.example.com/api/mcp")
 
     async def test_force_ask_hook(self):
         t, _ = self.make()
@@ -419,6 +611,50 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(done), 1)
         self.assertEqual(done[0]["turn_id"], "t1")
         self.assertAlmostEqual(done[0]["cost_usd"], 0.03)
+
+    async def test_first_sentence_is_out_before_the_tool_runs(self):
+        """Tempo part B: the lead-in goes to the core as soon as its text block ends, before the
+        model writes the tool's input and before the tool is reported or runs; also a lead-in
+        without a full stop (judged only at the end of its block)."""
+        for lead_in, pieces in (("Ich schau nach, wie das Wetter morgen wird.",
+                                 ["Ich schau nach,", " wie das Wetter", " morgen wird."]),
+                                ("Ich schau nach dem Wetter", ["Ich schau", " nach dem Wetter"])):
+            with self.subTest(lead_in=lead_in):
+                FakeClient.instances.clear()
+                t, ws = self.make()
+                await t.main.ensure_client()
+                c = FakeClient.instances[-1]
+                turn = thinker.Turn("t1", "Wie wird das Wetter morgen?", {})
+                task = await self.start(t, turn)
+                await c.queue.put(UserMessage(content="…", uuid=c.prompts[-1]["uuid"]))
+                await c.queue.put(event({"type": "message_start", "message": {}}))
+                await c.queue.put(block_start("text"))
+                for piece in pieces:
+                    await c.queue.put(delta(piece))
+                await c.queue.put(block_stop())
+                await c.queue.put(AssistantMessage(content=[TextBlock(lead_in)], model="m"))
+                await c.queue.put(block_start("tool_use"))
+                await asyncio.sleep(0.01)
+                # the tool's input is not written yet: the sentence and its line end are out
+                self.assertEqual("".join(m["text"] for m in ws.sent if m["type"] == "think_delta"),
+                                 lead_in + "\n")
+                self.assertNotIn("think_tool", [m["type"] for m in ws.sent])
+                await c.queue.put(event({"type": "content_block_delta",
+                                         "delta": {"type": "input_json_delta", "partial_json": '{"query": "Wetter"}'}}))
+                await c.queue.put(block_stop())
+                await c.queue.put(AssistantMessage(
+                    content=[ToolUseBlock(id="tu1", name="WebSearch", input={"query": "Wetter"})], model="m"))
+                await c.queue.put(block_start("text"))
+                await c.queue.put(delta("Morgen wird es sonnig."))
+                await c.queue.put(block_stop())
+                await c.queue.put(result(0.01, [turn.prompt_uuid]))
+                await asyncio.wait_for(task, 1)
+                types = [m["type"] for m in ws.sent]
+                first_tool = types.index("think_tool")
+                before = "".join(m.get("text", "") for m in ws.sent[:first_tool] if m["type"] == "think_delta")
+                self.assertEqual(before, lead_in + "\n")
+                self.assertEqual(turn.answer, lead_in + "\nMorgen wird es sonnig.")
+                self.assertIsNotNone(turn.first_text)
 
     async def test_result_of_other_prompt_does_not_finish_turn(self):
         t, ws = self.make()

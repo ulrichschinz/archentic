@@ -1,4 +1,4 @@
-//! Shared brain, stage 1 (step 7b, `docs/plans/step7b-contract.md`, section 5): where Agent
+//! Shared brain, stage 1 (step 7b, `docs/project/contracts/step7b-contract.md`, section 5): where Agent
 //! Archy's readable files live.
 //!
 //! `brain_dir` in `core.toml` (empty or missing = as before step 7b):

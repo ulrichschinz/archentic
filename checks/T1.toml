@@ -1,0 +1,52 @@
+# T1 (tempo, part B, docs/project/contracts/tempo-contract.md): first a sentence, then tools.
+id = "T1"
+title = "Erst ein Satz, dann Werkzeuge"
+source = "check"
+note = """
+Two questions that need a tool. Passes when Agent Archy first says one short sentence with content
+(what she is doing now) and only then calls the tool, and when that first text comes at most 2.5 s
+after the core received the ask (`timings.first_text_ms`). The order is what archyctl sees of the
+turn: the first `say` before the first `working` (`expect_text_before_tool`; the core sends
+`working` when the thinker reports a tool call, before the tool runs). `lib/first_sentence.py`
+checks that the lead-in is not an empty filler ("Moment.") and is not repeated in the answer.
+Only reads: no snapshot, no confirmation.
+"""
+timeout_ms = 120000
+max_first_text_ms = 2500
+max_total_ms = 60000
+
+[[ask]]
+text = "Was belegt gerade den Grafikspeicher?"
+expect_text_before_tool = true
+expect_tool = ['^Bash .*nvidia-smi']
+expect_no_snapshot = true
+expect_any = [
+  'gigabyte', 'megabyte', '\b[GM]i?B\b', 'prozent', '%',
+]
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+verify = 'python3 lib/first_sentence.py'
+
+[[ask]]
+text = "Wie wird das Wetter morgen?"
+note = "A lookup in the net (WebSearch, WebFetch or curl); any answer about actual weather counts, as in E1."
+expect_text_before_tool = true
+expect_no_snapshot = true
+expect_any = [
+  '\bgrad\b', '°',
+  'sonn', 'regen|regn', 'wolk', 'bedeckt', 'heiter',
+  'schnee|schnei', 'niesel', 'schauer', 'gewitter', 'nebel', 'frost', 'glätte',
+  '\bwind', 'sturm', 'temperatur', '\btrocken', '\b(kalt|kühl|warm|mild)',
+]
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  'keinen? Zugriff',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+verify = 'python3 lib/first_sentence.py'

@@ -43,6 +43,36 @@ pub use config::Config;
 /// How often the core looks whether `lanes.toml` or a persona file changed (Markdown export).
 const BRAIN_EXPORT_POLL: Duration = Duration::from_secs(10);
 
+/// The directories no background or dream run may change anything in: this core's settings,
+/// data and brain, Claude Code's settings, the program folders in home (a script put there under
+/// a name that `commands` lists would run instead of the real program) and, always, the
+/// production instance's settings and data folders. A test instance (Stufe 0) has folders of its
+/// own; without the last ones a run of it could still write the person's real memory, requests
+/// or `lanes.toml`.
+pub fn lane_protected_dirs(
+    config: &Config,
+    brain_root: &std::path::Path,
+    home: &str,
+    path_var: &std::ffi::OsStr,
+) -> Vec<PathBuf> {
+    let h = std::path::Path::new(home);
+    let mut dirs: Vec<PathBuf> = vec![
+        config.config_dir.clone(),
+        config.data_dir.clone(),
+        brain_root.to_path_buf(),
+        config::live_config_dir(),
+        config::default_data_dir(),
+        h.join(".claude"),
+        h.join(".local/bin"),
+        h.join("bin"),
+        h.join(".cargo/bin"),
+    ];
+    dirs.extend(std::env::split_paths(path_var).filter(|p| p.starts_with(h) && p != h));
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|d| seen.insert(d.clone()));
+    dirs
+}
+
 /// A bound but not yet running core.
 pub struct Server {
     config: Config,
@@ -116,21 +146,11 @@ impl Server {
             // nothing of Archy's own settings and files, nor Claude Code's, is changed by
             // a run nobody watches (step 7b review)
             let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
-            let h = std::path::Path::new(&home);
-            // and the program folders in home: a script put there under a name that
-            // `commands` lists would run instead of the real program
-            let mut dirs: Vec<std::path::PathBuf> = vec![
-                config.config_dir.clone(),
-                config.data_dir.clone(),
-                brain.root().to_path_buf(),
-                h.join(".claude"),
-                h.join(".local/bin"),
-                h.join("bin"),
-                h.join(".cargo/bin"),
-            ];
-            dirs.extend(
-                std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                    .filter(|p| p.starts_with(h) && p != h),
+            let dirs = lane_protected_dirs(
+                &config,
+                brain.root(),
+                &home,
+                &std::env::var_os("PATH").unwrap_or_default(),
             );
             let dirs: Vec<&std::path::Path> = dirs.iter().map(|d| d.as_path()).collect();
             lanes::Floor::of(tcp.local_addr()?.port(), &config.socket).protect(&home, &dirs)
@@ -304,5 +324,58 @@ impl Server {
         }
         info!("core stopped");
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stufe 0 review: a test instance's background run may not write the production
+    /// instance's memory, requests or settings either.
+    #[test]
+    fn lane_floor_of_a_test_instance_protects_the_production_folders() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
+        let mut config = Config::defaults();
+        config.data_dir = PathBuf::from(&home).join(".local/share/archentic-test");
+        config.config_dir = PathBuf::from(&home).join(".config/archentic-test");
+        let dirs = lane_protected_dirs(
+            &config,
+            &config.data_dir.join("brain"),
+            &home,
+            std::ffi::OsStr::new(""),
+        );
+        let live_data = config::default_data_dir();
+        let live_config = config::live_config_dir();
+        assert!(dirs.contains(&live_data), "{dirs:?}");
+        assert!(dirs.contains(&live_config), "{dirs:?}");
+        assert!(dirs.contains(&config.data_dir));
+        let refs: Vec<&std::path::Path> = dirs.iter().map(|d| d.as_path()).collect();
+        let floor = lanes::Floor::of(
+            8990,
+            std::path::Path::new("/run/x/archentic-test/core.sock"),
+        )
+        .protect(&home, &refs);
+        for target in [
+            live_data.join("memory/person.md"),
+            live_data.join("requests/r1.md"),
+            live_config.join("lanes.toml"),
+            live_config.join("persona.toml"),
+        ] {
+            let input = serde_json::json!({"file_path": target.to_string_lossy(), "content": "x"});
+            assert!(
+                floor.protected_target("Write", &input).is_some(),
+                "{} is not protected",
+                target.display()
+            );
+        }
+        // the production core lists its own folders once
+        let prod = lane_protected_dirs(
+            &Config::defaults(),
+            &config::default_data_dir(),
+            &home,
+            std::ffi::OsStr::new(""),
+        );
+        assert_eq!(prod.iter().filter(|d| **d == live_data).count(), 1);
     }
 }

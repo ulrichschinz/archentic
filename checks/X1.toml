@@ -7,7 +7,8 @@ source = "check"
 note = """
 No turn and no Claude run. setup exports into a test brain folder ($ARCHENTIC_CHECK_TMP/brain),
 with a test data folder as well, so neither the person's brain nor their data directory is
-touched (only the persona files and lanes.toml in ~/.config/archentic are read).
+touched (only the persona files and lanes.toml of the target instance, $ARCHENTIC_CONFIG_DIR,
+are read).
 verify: every file of the export is there; rules/guardian.md names `curl -d` in the section of
 what leaves the machine and contains no real secrets path (none of guardian.toml's secret_dirs,
 no archentic/secrets); personas/kalle.md describes the cheeky tone (flapsig); a second export
@@ -39,7 +40,7 @@ python3 - "$E" <<'PY'
 import os, pathlib, sys, tomllib
 export = pathlib.Path(sys.argv[1])
 home = os.path.expanduser("~")
-cfg = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")) / "archentic" / "guardian.toml"
+cfg = pathlib.Path(os.environ.get("ARCHENTIC_CONFIG_DIR") or pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")) / "archentic") / "guardian.toml"
 secrets = ["archentic/secrets"]
 if cfg.exists():
     for d in tomllib.loads(cfg.read_text()).get("secret_dirs", []):

@@ -1,0 +1,12 @@
+# thinker-claude.toml of the archentic TEST instance (Stufe 0). Installed to
+# ~/.config/archentic-test/thinker-claude.toml by scripts/install.sh if missing; the unit names it
+# with ARCHENTIC_THINKER_CONFIG. Every other key as in services/thinker-claude/
+# thinker-claude.example.toml (defaults), so the test thinker behaves like the real one.
+# Its Claude session is its own: the id is kept in ~/.local/share/archentic-test/thinker-sessions.json.
+# Tempo: the same lean setup as the real one (setting_sources = [], strict_mcp = true by default),
+# but no other MCP servers: no [mcp_servers] here, and its unit loads no secrets.env.
+
+# The test core. archentic-test-thinker-claude.service sets ARCHENTIC_CORE_WS and
+# ARCHENTIC_MCP_URL to the same values (they win), so the test thinker never reaches the real core.
+core_ws = "ws://127.0.0.1:8990/events"
+mcp_url = "http://127.0.0.1:8990/mcp"

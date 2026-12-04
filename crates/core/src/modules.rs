@@ -327,6 +327,12 @@ impl Modules {
         Some(t)
     }
 
+    /// The manifest risk of a module tool by its prefixed name (`desktop_theme_set`); `None`:
+    /// not a tool of a known module.
+    pub fn declared_risk(&self, name: &str) -> Option<String> {
+        self.resolve(name).map(|r| r.risk)
+    }
+
     /// Is `name` a tool of a module the core knows (connected or not)?
     pub fn handles(&self, name: &str) -> bool {
         name.split_once('_')

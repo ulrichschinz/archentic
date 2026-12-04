@@ -1,5 +1,5 @@
 //! Step 7b: what the lanes `background` and `dream` may use, from
-//! `~/.config/archentic/lanes.toml` (`docs/plans/step7b-contract.md`, section 3).
+//! `~/.config/archentic/lanes.toml` (`docs/project/contracts/step7b-contract.md`, section 3).
 //!
 //! The file switches groups of tools on and off per lane ([`LaneRules`]). A missing file means
 //! the defaults (= what step 7 had fixed in the code). The core reads it again when it changes

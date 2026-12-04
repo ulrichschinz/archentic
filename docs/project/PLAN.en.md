@@ -1,6 +1,6 @@
 # Implementation plan: archentic
 
-_English version of `PLAN.md` (the German file is the working copy; keep both in sync). Created 2026-12-01 · Status: **steps 1 to 4 done (stage 1 complete); step 5 built without backup, test by Uli pending. All decisions are confirmed; the only open point is the machine for the backup (step 5)**_
+_English version of `PLAN.md` (the German file is the working copy; keep both in sync). Created 2026-12-01 · Status: **steps 1 to 4 done (stage 1 complete); steps 5 (without backup), 6, 7 and addendum 7b built, test by Uli pending; interludes level 0 and tempo done (2026-12-04). All decisions are confirmed; the only open point is the machine for the backup (step 5)**_
 
 All code, identifiers, service names, commands, file names and code comments are in English
 (decision 13). What Agent Archy says to the person stays in the person's language, German for now.
@@ -24,6 +24,10 @@ The spoken test requests below are therefore quoted in German.
 | action log | Protokoll | readable record of everything Agent Archy did |
 | stage / step | Etappe / Schritt | units of this plan |
 | test request | Prüf-Anliegen | a sentence from `EMMA-TEST.md` used to check a step |
+| lane | Spur | the kind of Claude session: conversation (`main`), background, dream |
+| test instance | Test-Instanz | a second, separate set of services used only for checks |
+| level (of the cockpit concept) | Stufe | the steps of `docs/plans/cockpit-konzept.md`, not of this plan |
+| skill | Skill | an instruction Agent Archy loads only when she needs it |
 
 ## Goal
 
@@ -45,7 +49,7 @@ in `EMMA-TEST.md`.
 | Part | State |
 |---|---|
 | Ears | service `stt` (whisper.cpp, `127.0.0.1:8881`, step 2); voxtype types dictation into the active window (Menu key). Model in `~/.local/share/voxtype/models/ggml-large-v3-turbo.bin`. Shows its state with its own GTK4 overlay (`voxtype-osd-gtk4`) |
-| Voice | TTS server (Qwen3-TTS, Python) on `127.0.0.1:8880`, in the tailnet at `https://<machine>.<tailnet>.ts.net`; first sound after about 0.4 s. Guide: `../services/tts/CLIENT.md` |
+| Voice | TTS server (Qwen3-TTS, Python) on `127.0.0.1:8880`, in the tailnet at `https://<machine>.<tailnet>.ts.net`; first sound after about 0.4 s. Guide: `../../services/tts/CLIENT.md` |
 | Thinking | service `archentic-thinker-claude`: Claude Code through the Claude Agent SDK, session kept open (step 3) |
 | Core | service `archentic-core` (Rust) on `127.0.0.1:8890` and `$XDG_RUNTIME_DIR/archentic/core.sock`; `archyctl` as the command line (step 3) |
 | Screen | Hyprland 0.57 with Lua config; `gtk4` and `gtk4-layer-shell` 1.3 installed |
@@ -355,7 +359,7 @@ settled whether decision 7 stays as it is. Record the results here.
 **Result 2026-12-01:**
 - Built by a workflow of eleven agents: six built in parallel (core, thinker, `archyctl`, units,
   trials a/b, trial c), one integrated, three hunted bugs independently, one fixed them. The
-  common ground was the contract `docs/plans/step3-contract.md`. 64 Rust tests and 21 Python
+  common ground was the contract `docs/project/contracts/step3-contract.md`. 64 Rust tests and 21 Python
   tests pass
 - `archyctl ask "Wie spät ist es in New York?"` runs through the core, the answer is correct.
   First word in a fresh session after 2.0 to 2.6 s ($0.12, cache write), afterwards 1.3 to 2.2 s
@@ -415,7 +419,7 @@ the key. This is where it shows whether it feels like a conversation.
 
 **Result 2026-12-01:**
 - **Test by Uli** with the real Menu key and microphone: everything worked well. The voice stays serena
-- Built by a workflow of ten agents following `docs/plans/step4-contract.md`: five built in parallel
+- Built by a workflow of ten agents following `docs/project/contracts/step4-contract.md`: five built in parallel
   in their own worktrees (core, `audio`, `shell`, `archyctl`, voice/keys/install), one merged and
   installed, three reviewed independently (flow, operations, contract), one fixed the findings.
   148 Rust and 25 Python tests green, clippy clean
@@ -484,7 +488,7 @@ What the place in the core decides at the start:
 snapshot and from backup.
 
 **Result 2026-12-01 (without backup, test by Uli pending):**
-- Built by a workflow of ten agents following `docs/plans/step5-contract.md` (five in parallel:
+- Built by a workflow of ten agents following `docs/project/contracts/step5-contract.md` (five in parallel:
   guardian, modules, `desktop`, surfaces, thinker and checks; merge, three reviewers for safety,
   flow and contract, fixes). 263 Rust and 40 Python tests green
 - **Guardian:** classifies every action (read, change, leaves the machine, grey zone, never). Its
@@ -525,7 +529,7 @@ snapshot and from backup.
 **Done when:** E4 to E7 work.
 
 **Result 2026-12-02 (test by Uli pending):**
-- Built with a workflow of ten agents following `docs/plans/step6-contract.md` (five in parallel:
+- Built with a workflow of ten agents following `docs/project/contracts/step6-contract.md` (five in parallel:
   stage, `shell` v1, `vision` and `files`, `documents` with snapshots in two pots, thinker and
   checks; integration, three reviewers, fixing). 345 Rust, 42 Python and 5 Node tests green
 - **Stage:** the core holds what lies in the middle (cards: text, image, gallery, document, choice)
@@ -562,7 +566,7 @@ snapshot and from backup.
 - [x] Memory about the person, also readable files: "Was weißt du über mich?" shows them,
       "Vergiss das" deletes from them
 - [x] The conversation survives a restart of core and thinker
-- [x] Wishes from Uli (2026-12-02), discussed and decided the same day (see `docs/plans/step7-contract.md`):
+- [x] Wishes from Uli (2026-12-02), discussed and decided the same day (see `docs/project/contracts/step7-contract.md`):
       - Extend memory: what may Agent Archy remember without asking?
       - A persona Uli can configure: what may change, what stays fixed about the character?
         Tension with `VISION.md` (fixed character; principle 11 "no settings, only wishes")
@@ -574,7 +578,7 @@ snapshot and from backup.
 mich?" and "Vergiss das".
 
 **Result 2026-12-02 (test by Uli pending):**
-- Built with a workflow of ten agents following `docs/plans/step7-contract.md`. 442 Rust and 79
+- Built with a workflow of ten agents following `docs/project/contracts/step7-contract.md`. 442 Rust and 79
   Python tests green. Uli's decisions: Archy remembers things by herself and says so briefly;
   several personas as colleagues; the nightly run tidies the memory itself and only proposes lessons
   and capabilities; at 03:00, at most 1 USD
@@ -604,7 +608,7 @@ mich?" and "Vergiss das".
 - **Open:** test by Uli (spoken reminder, choosing colleagues by word and click, "Was weißt du über
   mich?", the first real dream night, a background request with a question back)
 
-**Addendum 7b (2026-12-03, after Uli's feedback; contract `docs/plans/step7b-contract.md`, built, test by Uli pending):**
+**Addendum 7b (2026-12-03, after Uli's feedback; contract `docs/project/contracts/step7b-contract.md`, built, test by Uli pending):**
 - **Several background runs at once** (`background_parallel = 3`, up to 8), one per request; in the
   test two runs overlapped, notices after 17 and 43 s. The daily budget is reserved for running runs
 - **Limits visible:** every hit in `limits.jsonl`, in the strip "Grenze erreicht: …" with a brass
@@ -630,6 +634,54 @@ mich?" and "Vergiss das".
   under 2 s); even a fresh session starts at about 65,000 tokens. Checks in the real conversation
   leave test state that Archy takes as true and that ends up in handover notes — checks need a
   session of their own (open since step 4)
+
+**Interlude level 0 (2026-12-04, level 0 of the cockpit concept; contract `docs/project/contracts/stufe0-contract.md`, done):**
+- **Test system separate from production:** a test instance of its own (`archentic-test.target`,
+  core on 8990, own folders, own Claude session, no sound in the room, no dream, no snapshots) with
+  a test brain of made-up data. `archyctl check` resets it, starts it (about 2 s), checks and stops
+  it again; `--live` checks production on purpose
+- Production was byte-identical after all check runs (conversation, session, memory, settings);
+  only the desktop checks act on the real screen, as intended
+- **Archy's memory reset**, the old one is kept readable in the archive
+  `~/.local/share/archentic-archive/2026-12-04-vor-stufe0/`. The backup comes later
+
+**Interlude tempo (2026-12-04, item 2 of the order; contract `docs/project/contracts/tempo-contract.md`, done):**
+- Starting point: only a third of the turns so far started speaking at once. Every tool call before
+  the first sentence costs another full model call; a fresh session started at 56,000 tokens, partly
+  because Uli's own Claude Code setup came along
+- **Measuring:** `archyctl tempo` shows per turn what happened before the first word (model calls,
+  tools); `tempo --context` what the context is made of; `tempo --bench` asks the test instance 11
+  fixed everyday questions and keeps the result for comparison
+- **First a sentence, then tools:** if Archy has to do something first, she says briefly what she is
+  doing ("Ich schau nach, wie das Wetter morgen wird.") and then calls the tool. If there is no text
+  after 2.5 s, the strip and the stage page show quiet dots, no sound
+- **Lean setup:** nothing of Uli's own Claude Code (skills, plugins, connectors, ontology); 18 Claude
+  Code tools Archy does not need switched off; per lane only the core tools that can be allowed
+  there. Other MCP servers are in Archy's own settings, the first is runway (Uli's lists, production
+  only); the key lives only in `~/.config/archentic/secrets.env` and is read only when connecting
+- **Instructions as skills:** eight skills (stage, photos, documents, personas, undo, session, lanes,
+  dream proposals) are loaded only when needed and go into the Markdown export for other agents
+- Measured with `tempo --bench` on the test instance:
+
+  | | before | after |
+  |---|---|---|
+  | first word (median) | 2.5 s | 1.1 s |
+  | first word for questions with a tool (median) | 2.5 s | 1.1 s |
+  | turns that speak at once | 18 % | 100 % |
+  | context of a fresh session | 56,300 tokens | 33,700 tokens |
+  | core tools in the conversation | 20,000 tokens | 11,800 tokens (background 21, dream 13 tools) |
+  | Archy's own prompt | 19,100 characters | 15,400 characters |
+  | Claude Code's own tools | 27 | 12 |
+  | skills | 48 | 29 |
+
+- Checks: `check --all` 50 passed, only E6 (external train service) failed; new check T1 ("first a
+  sentence") passed as text
+- Fixed after the review: the runway key was visible to Archy's commands (now a small helper reads
+  it only when connecting, and the guardian blocks `secrets.env`); a key entered in the wrong
+  place could have ended up in the journal; a rule on typed choices had moved into a skill and is back in the prompt
+- **Open:** spoken, the first turn of a fresh session still misses the 2.5 s (2.7 to 3.2 s, E1#1 and
+  T1#1); runway still needs the real key; Claude Code still brings a few plugins of its own;
+  `grep -r` over all of `~/.config` is now denied by the guardian
 
 ### Step 8 — Nothing breaks
 Fixed checkpoint from decision 9: before Agent Archy reads and sends mail, security has caught up.

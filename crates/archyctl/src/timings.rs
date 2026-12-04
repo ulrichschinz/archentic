@@ -3,6 +3,10 @@
 //! One line per spoken turn: `{ts_ms, turn_id, text, timings: VoiceTimings}`, written by the core
 //! once the first sound of the answer is known (or 30 s after `done`, then without
 //! `to_first_sound_ms`).
+//!
+//! Since Tempo (part A) the file also has lines with only the `tempo` of a turn (typed turns, or a
+//! spoken turn whose first sound came before its end): they are no voice timings and are left out
+//! here (see `archyctl tempo`).
 
 use std::path::{Path, PathBuf};
 
@@ -50,7 +54,8 @@ pub fn timings_path() -> PathBuf {
     data_dir().join("timings.jsonl")
 }
 
-/// Parse the file's text. Lines that are empty or not understood are skipped and counted.
+/// Parse the file's text. Lines that are empty or not understood are skipped and counted; lines
+/// without voice timings (only a turn's `tempo`) are skipped without counting.
 pub fn parse(text: &str) -> (Vec<TimingRecord>, usize) {
     let mut records = Vec::new();
     let mut skipped = 0;
@@ -61,7 +66,13 @@ pub fn parse(text: &str) -> (Vec<TimingRecord>, usize) {
         }
         match serde_json::from_str::<TimingRecord>(line) {
             Ok(r) => records.push(r),
-            Err(_) => skipped += 1,
+            Err(_) => {
+                let tempo_only = serde_json::from_str::<serde_json::Value>(line)
+                    .is_ok_and(|v| v.get("timings").is_none() && v.get("tempo").is_some());
+                if !tempo_only {
+                    skipped += 1;
+                }
+            }
         }
     }
     (records, skipped)
@@ -207,6 +218,7 @@ not json at all
 {"ts_ms":1796070600000,"turn_id":"t2","text":"Wie wird das Wetter morgen?","timings":{"stt_ms":300,"to_text_ms":380,"to_first_text_ms":2100,"to_first_sound_ms":null,"tts_first_chunk_ms":null}}
 
 {"ts_ms":1796070700000,"turn_id":"t3","text":"Hallo","timings":{"stt_ms":100,"to_text_ms":150,"to_first_text_ms":900,"to_first_sound_ms":1300,"tts_first_chunk_ms":300}}
+{"ts_ms":1796070800000,"turn_id":"t4","text":"getippt","tempo":{"model_calls_before_text":1,"total_ms":900}}
 "#;
 
     #[test]

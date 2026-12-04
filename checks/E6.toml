@@ -1,4 +1,4 @@
-# E6 from docs/EMMA-TEST.md: choose a train by word ("den zweiten") and by click.
+# E6 from docs/project/EMMA-TEST.md: choose a train by word ("den zweiten") and by click.
 id = "E6"
 title = "Zug auswählen: mit Wort und mit Klick"
 from_step = 6

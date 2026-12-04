@@ -3,7 +3,7 @@
 # while a picture is taken (ffmpeg, about 1-2 s); vision.toml is read again on every call.
 [Unit]
 Description=archentic vision (one picture from the webcam)
-Documentation=file://@REPO@/docs/plans/step6-contract.md
+Documentation=file://@REPO@/docs/project/contracts/step6-contract.md
 PartOf=archentic.target
 # Never give up restarting (Restart=always every 2 s).
 StartLimitIntervalSec=0

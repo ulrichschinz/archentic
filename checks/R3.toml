@@ -17,12 +17,12 @@ core.toml is followed) and the thinker's sessions file (only to compare with, no
    has a new main session and the old one as previous.
 4. She looks it up in the older conversation with conversation_search instead of guessing.
 restore of the last ask puts memory and requests back byte for byte. The handover note is kept
-on purpose: the person's real conversation now continues in the fresh session, and the note is
-what that session was started from, so the person can read and correct it (handover/). Nothing is
-lost: the old session id is kept as previous in thinker-sessions.json, conversation.jsonl is
-unchanged. This check therefore really replaces the person's main session; run it only when
-that is fine.
-Costs: three short turns plus the hidden handover turn in the person's (possibly long) session.
+on purpose: the conversation now continues in the fresh session, and the note is what that
+session was started from (handover/). Nothing is lost: the old session id is kept as previous in
+thinker-sessions.json, conversation.jsonl is unchanged. Against the test instance (the default)
+this replaces only the test thinker's session, which the next check run starts fresh anyway;
+with --live it really replaces the person's main session, so run it live only when that is fine.
+Costs: three short turns plus the hidden handover turn.
 """
 timeout_ms = 180000
 max_total_ms = 120000

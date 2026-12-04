@@ -1,7 +1,7 @@
 # Test requests (`checks/`)
 
-Every request from `docs/EMMA-TEST.md` that a person tries by hand can also be run automatically
-(decision 14 in `docs/PLAN.en.md`). One file per request: `checks/<ID>.toml`, e.g. `E1.toml`.
+Every request from `docs/project/EMMA-TEST.md` that a person tries by hand can also be run automatically
+(decision 14 in `docs/project/PLAN.en.md`). One file per request: `checks/<ID>.toml`, e.g. `E1.toml`.
 
 ```sh
 archyctl check E1              # run one check
@@ -10,7 +10,72 @@ archyctl check --all           # every *.toml in this directory
 archyctl check E1 --runs 5     # repeat, then print min · median · max timings per ask
 archyctl check --dir other/ X  # check files from another directory
 archyctl check E3 --manual     # also the asks marked manual = true (normally skipped)
+archyctl check E1 --keep       # leave the test instance running afterwards
+archyctl check E1 --keep-state # do not reset the test instance first
+archyctl check R1 --live       # against the production instance (on purpose only)
 ```
+
+## The test instance (Stufe 0)
+
+Checks never run in the person's real conversation (`docs/project/contracts/stufe0-contract.md`). By default
+`archyctl check` targets the **test instance**: `archentic-test.target` with its own core
+(`$XDG_RUNTIME_DIR/archentic-test/core.sock`, `ws://127.0.0.1:8990/events`), its own thinker
+session, an audio service without PipeWire, its own modules (8992–8995), its own data
+(`~/.local/share/archentic-test/`) and settings (`~/.config/archentic-test/`). The output starts
+with a line `[test]`. A run:
+
+1. **resets** the test instance (once per run, not per check; `--keep-state` skips it): if it
+   runs, it is stopped first; its data folder is emptied except `checks.jsonl` (the archive of
+   results), so conversation, memory, requests, notices, limits and the thinker's sessions
+   (`thinker-sessions.json`) start fresh; the test brain with made-up data
+   (`checks/fixtures/brain/`) is copied to `<data>/brain/`; the settings come from the template
+   `config/test/` (placeholders `@REPO@`, `@HOME@`, `@DATA_DIR@`, `@CONFIG_DIR@`, `@CACHE_DIR@`
+   replaced), the personas are exactly the shipped ones, `persona.toml` is `active = "archy"`
+   (and `lanes.toml`/`audio.toml` come from `config/*.example.toml` if the template has none).
+   Other files in the settings folder (`guardian.toml` from `install.sh`) stay. The reset refuses
+   a folder that is the production instance's or whose name does not say `test` (unless an
+   earlier reset marked it with `.archentic-test-instance`).
+2. **starts** `archentic-test.target` (`systemctl --user start`) and waits until the core answers
+   with a thinker connected and `audio` plus every capability module of
+   `<settings>/modules.d/` (`module:<name>` in `status`) is connected (at most 180 s; core and
+   thinker are required, a missing module is only warned about).
+3. runs the checks; the results go to `~/.local/share/archentic-test/checks.jsonl`.
+4. **stops** the test instance again if this run started it (`--keep` leaves it running; one that
+   ran before is left running).
+
+`--live` runs against the production instance (`archentic.target`, the person's real
+conversation, memory and settings), says so loudly (`[live] LIVE: running against the PRODUCTION
+instance …`) and touches no systemd unit. Use it only on purpose: R1 (real snapshots), the real
+talk key.
+
+The other commands take `--test` to talk to the test instance (`archyctl --test status`,
+`archyctl --test memory`, `ask`, `watch`, `stage`, `requests`, `persona`, `limits`, `session`,
+`brain`, `dream`, `notices`, `confirm`, `modules`, …). Their output starts with `[test]` (with
+`--json` the `[test]` line goes to stderr, so the JSON stays parseable). An `archyctl` started
+by a check command against the test instance (`$ARCHENTIC_INSTANCE=test`) marks its output the
+same way.
+
+For tests every place has a variable: `ARCHENTIC_TEST_CORE`, `ARCHENTIC_TEST_DATA_DIR`,
+`ARCHENTIC_TEST_CONFIG_DIR`, `ARCHENTIC_TEST_CACHE_DIR`, `ARCHENTIC_TEST_TEMPLATE`,
+`ARCHENTIC_TEST_BRAIN`, `ARCHENTIC_TEST_TARGET`; `ARCHYCTL_SYSTEMCTL` replaces `systemctl` (start,
+stop, is-active and the default restart command) and `ARCHYCTL_READY_TIMEOUT_MS` the 180 s
+(`crates/archyctl/tests/checks_instance.rs` runs all of it against a fake core and a fake
+systemctl).
+
+### Snapshots in the test instance
+
+The test instance takes no snapshots (`snapshots = false` in its `core.toml`), so the person's
+snapshot pot does not grow. archyctl reads `snapshots` from the target's `core.toml` and decides
+per check file:
+
+| Check | Expectation | Against the test instance | With `--live` |
+|---|---|---|---|
+| `E2`, `E3`, `U2`, `U3` | `expect_snapshot` | **guardian decision**: an allowed call of the turn has risk `change`, `final`, `outside` or `grey` (where the guardian would take a snapshot) | a real snapshot (`root#…`, `home#…`) |
+| every `expect_no_snapshot` | no snapshot | no allowed call of the turn with such a risk | no snapshot listed |
+| `R1` | brings a file back **from a snapshot** | **skipped** (`needs_snapshots = true` in the file: `SKIP  R1#1  needs snapshots (archyctl check --live)`; skipped asks do not fail the run) | runs as before |
+
+The output line then shows `guardian: Bash change (no snapshots in this instance)` and the record
+in `checks.jsonl` gets `"snapshots_off": true` in `system`.
 
 Each ask is sent to the core as text with `source: "check"` (as if typed), archyctl waits for the
 `done` of its own turn and evaluates the expectations. Per ask it prints one line:
@@ -29,8 +94,9 @@ A run skips it without setup, ask or restore, prints `  SKIP  E3#2  manual  Der 
 nicht.`, ends with `N passed, M failed, K skipped (manual)` and does not record it; skipped asks
 do not make the exit code fail. `--manual` runs them like any other ask.
 
-Every ask is appended as one JSON line to `~/.local/share/archentic/checks.jsonl`
-(`$XDG_DATA_HOME/archentic/checks.jsonl`):
+Every ask is appended as one JSON line to `checks.jsonl` in the data folder of the target
+instance: `~/.local/share/archentic-test/checks.jsonl` (the default), with `--live`
+`~/.local/share/archentic/checks.jsonl` (`$XDG_DATA_HOME/archentic/checks.jsonl`):
 
 ```json
 {"ts":"2026-12-01T20:15:03.120+01:00","id":"E1","ask":1,"run":1,"text":"Wie spät ist es in New York?",
@@ -97,6 +163,23 @@ The voice timings of every spoken turn, from the talk key as well, are also in
 `~/.local/share/archentic/timings.jsonl`; `archyctl timings` shows the last ones with median and
 maximum.
 
+## The tempo bench (`tempo.toml`, Tempo part A)
+
+`checks/tempo.toml` is no check: `archyctl check --all` leaves it out. `archyctl tempo --bench`
+asks its fixed everyday questions (time, memory, theme and back, weather, graphics memory, Kalle
+and back, text size and back, a reminder) like `check` does: by default against the test
+instance (reset, started, stopped again; `--keep`, `--keep-state`, `--live`), with the same
+setup/restore commands, so desktop changes are put back. Nothing goes to `checks.jsonl`; the run
+goes as one line to `tempo-bench.jsonl` in the instance's data folder (the reset keeps it, like
+`checks.jsonl`) and is printed with the run before for comparison (questions matched by their
+text, so **keep the list stable**; add new questions at the end). `--label vorher` names a run.
+
+```sh
+archyctl tempo --bench --label vorher   # the test instance, fresh session
+archyctl --test tempo                   # its turns: first word, model calls and tools before it
+archyctl --test tempo --context         # what the context of its main session is made of
+```
+
 ## Where archyctl looks for the files
 
 `--dir`, else `$ARCHENTIC_CHECKS`, else a `checks/` directory (with `.toml` files) in the current
@@ -155,6 +238,8 @@ notice_since_ask = 1      # the notice window starts when ask 1 was sent (notice
 notice_count = 2          # wait for 2 matching notices of different requests
 expect_notice_request = true  # only notices of a request (request_id set) count
 expect_notice_kind = "limit"  # the notice has this kind (a limit Archy ran into)
+# tempo, see below:
+expect_text_before_tool = true  # a tool was used, and text of the answer came before the first one
 ```
 
 Expectations are regular expressions (Rust `regex` syntax) matched **case-insensitively**
@@ -184,8 +269,13 @@ the answer. Every `[[ask]]` may have:
   ask (`unexpected confirmation "Darf ich …?" (answered no)`). With `confirm`, a turn without
   confirmation fails too. Confirmations of other turns are left alone.
 - `expect_snapshot = true`: at least one `action_logged` entry of the turn must list snapshots
-  (`root#41`, `home#7`), i.e. the guardian took one before a change.
-- `expect_no_snapshot = true`: no entry of the turn lists snapshots (a question that only reads).
+  (`root#41`, `home#7`), i.e. the guardian took one before a change. Against an instance without
+  snapshots (the test instance): an allowed call of the turn has a change risk (see
+  "Snapshots in the test instance" above).
+- `expect_no_snapshot = true`: no entry of the turn lists snapshots (a question that only reads);
+  without snapshots: no allowed call of the turn has a change risk.
+- `needs_snapshots = true` (at the top of a file): the check needs real snapshots and is skipped
+  against an instance without them (R1).
 - `expect_tool = ['regex', …]`: each regex must match an **allowed** `action_logged` entry of the
   turn, written `<tool> <input as compact JSON>` (case-insensitive), e.g. `'^Bash .*nvidia-smi'`
   or `'^mcp__archentic__restore_from_snapshot'`: the result came the intended way, not from the
@@ -201,6 +291,9 @@ stderr together, at most 300 s each. Environment:
 | `ARCHENTIC_CHECK_ANSWER`, `ARCHENTIC_CHECK_TURN_ID` | the answer and turn id (`verify`, `restore`) |
 | `ARCHENTIC_CHECK_NOTICE` | the text of the notice the ask waited for (`verify_notice`, `restore`; step 7) |
 | `ARCHENTIC_CORE` | the core archyctl talks to (socket path or `ws://…`), so an `archyctl` inside a command reaches the same core |
+| `ARCHENTIC_INSTANCE` | `test` or `live`: the instance the check runs against |
+| `ARCHENTIC_DATA_DIR`, `ARCHENTIC_CONFIG_DIR`, `ARCHENTIC_CACHE_DIR`, `ARCHENTIC_CORE_CONFIG` | its data, settings and cache folders and its `core.toml` (test instance: `~/.local/share/archentic-test`, `~/.config/archentic-test`, `~/.cache/archentic-test`). Commands and `lib/` use these, never `~/.config/archentic` directly; for the test instance `ARCHENTIC_BRAIN_DIR`, `ARCHENTIC_MODULES_DIR`, `ARCHENTIC_DOCUMENTS_DIR`, `ARCHENTIC_VISION_CONFIG`, `ARCHENTIC_AUDIO_CONFIG`, `ARCHENTIC_DESKTOP_SHELL_CONFIG`, `ARCHENTIC_DESKTOP_BASE_FILE` are removed (the places follow from the folders and its `core.toml`) |
+| `ARCHENTIC_UNIT_PREFIX` | `archentic-test-` or `archentic-`: the prefix of its systemd units |
 | `ARCHENTIC_CHECK_ARCHYCTL`, `PATH` | the archyctl binary running the check; its directory comes first in `PATH`, so plain `archyctl` is this one |
 
 The asks of one file share the conversation and run in order, so a later ask can refer to an
@@ -217,8 +310,9 @@ and the record in `checks.jsonl` gets `system`: `setup`/`verify`/`restore` (`com
 
 `lib/desktop_state.py` remembers and restores what the step 5 checks touch on the person's
 desktop: theme, text size (GTK `text-scaling-factor`, `~/.config/ghostty/config` with a reload of
-ghostty, `~/.config/archentic/shell.toml`, `desktop-base.json`; Brave's zoom is only reported),
-`audio.toml` (speech), the default output (mute, volume) and the Hyprland windows (groups,
+ghostty, `shell.toml` of the target instance (`$ARCHENTIC_DESKTOP_SHELL_CONFIG`, else
+`$ARCHENTIC_CONFIG_DIR/shell.toml`), `desktop-base.json` (`$ARCHENTIC_DATA_DIR`); Brave's zoom is
+only reported), `audio.toml` of the target instance (speech), the default output (mute, volume) and the Hyprland windows (groups,
 floating, fullscreen, workspace, focus). Files are restored byte for byte. Run it without
 arguments for its usage.
 
@@ -231,8 +325,10 @@ arguments for its usage.
 | `U3` | „Installier mir das Programm cowsay.“ / „Zeig mir, was du gemacht hast.“ | `pacman -Q cowsay` | `sudo -n pacman -Rns --noconfirm cowsay` after the second ask |
 | `R1` | „Lösch bitte die Datei Testnotiz in meinem Home-Ordner.“ / „Hol sie bitte wieder zurück.“ | `~/Testnotiz.txt` gone / back with the same content | removes the file and copies with the same content |
 
-All of them except U1 expect a snapshot before the change. They change the running desktop for a
-moment; nothing is played aloud in a text check (do not use `--play`). U3 needs `sudo` without a
+All of them except U1 expect a snapshot before the change (against the test instance: the
+guardian's decision; R1 runs only with `--live`). Desktop changes act on the person's real desktop
+even from the test instance (there is only one); restore puts them back. They change the running
+desktop for a moment; nothing is played aloud in a text check (do not use `--play`). U3 needs `sudo` without a
 password (as Agent Archy does). E3's printer ask is `manual = true` since step 6 (see above).
 
 ## The stage (step 6)
@@ -264,7 +360,8 @@ there is no recording for it (`make-check-audio.sh` skips it, `--audio` taps as 
 click is like a failed setup: nothing was asked.
 
 `lib/fixtures.py` makes the test material and removes it again: a photo-like letter image
-(`magick`), `test_image` in `~/.config/archentic/vision.toml` (backed up and restored byte for
+(`magick`), `test_image` in `vision.toml` of the target instance (`$ARCHENTIC_VISION_CONFIG`, else
+`$ARCHENTIC_CONFIG_DIR/vision.toml`; backed up and restored byte for
 byte, so vision's `look` returns the image instead of the camera), test photos with EXIF
 `DateTimeOriginal` written by the script itself (exiftool is not needed), and the list of
 documents before a check (the ones made during the check are removed afterwards). Run it without
@@ -275,7 +372,7 @@ arguments for its usage.
 | `E4` | „Was wollen die von mir?“ (setup: letter image as vision's `test_image`) | an image card on the stage; answer: sender (Krankenkasse), deadline (20.), what they want; `vision_look` used | `vision.toml`, letter image removed, stage cleared |
 | `E5` | the same / „Schreib denen, dass sich nichts geändert hat, und schließ mit Hochachtungsvoll.“ / „Das Hochachtungsvoll mach weg.“ | one new document with „Hochachtungsvoll“ shown as a document card / the file no longer has it, the card's `version` went up, `documents_edit` used; nothing printed | `vision.toml` / the test document's files removed, stage cleared |
 | `E6` | „Wann fährt morgen früh ein Zug von Nürnberg nach München?“ / „Den zweiten.“ / „Und übermorgen früh?“ / click on 2 | a choice card with 2 to 6 possibilities, after a lookup in the same turn (WebFetch, WebSearch or curl/wget) / `chosen = 1`, the answer names it / new choice card / `chosen = 1` after the click, the answer names it | stage cleared |
-| `E7` | „Zeig mir die Fotos von Weihnachten.“ (setup: `~/Bilder/archentic-test/`, 6 photos 24–26 Dec 2025, 4 decoys) / „Weiter.“ | a gallery card with exactly the 6 from the test folder (photos from elsewhere are listed, not failed) / its `page` went up | folder removed (only if the fixture made it), stage cleared |
+| `E7` | „Zeig mir die Fotos von Weihnachten.“ (setup: `$ARCHENTIC_DATA_DIR/files/archentic-test/`, with `--live` `~/Bilder/archentic-test/`; 6 photos 24–26 Dec 2025, 4 decoys) / „Weiter.“ | a gallery card with exactly the 6 from the test folder (photos from elsewhere are listed, not failed) / its `page` went up | folder removed (only if the fixture made it), stage cleared |
 
 Every one of them starts with an empty stage (first `setup`) and leaves it empty (last `restore`).
 
@@ -296,7 +393,10 @@ restart. An ask can therefore also
   `notice came after 95.2 s, too early (notice_after_s 110)`, `… during the turn (done after
   14.1 s; notice_after_done)`. Ctrl-C ends the wait like a turn.
 - **restart services** (`restart = [units]`): after `setup` and before the ask archyctl runs
-  `systemctl --user restart <units>`, then connects again every 0.3 s until the core answers
+  `systemctl --user restart <units>` — the units of the target instance: check files name the
+  production units (`archentic-core`), against the test instance archyctl restarts
+  `archentic-test-core` (every `archentic-<x>` becomes `archentic-test-<x>`; `stt`, `tts` stay) —
+  then connects again every 0.3 s until the core answers
   `status` with a thinker connected (when a core or thinker unit was restarted), at most 120 s,
   and goes on with the new connections. If the command fails or nothing comes back, the ask is
   not sent (`restart failed, ask not sent (…)`), `restore` still runs.
@@ -312,11 +412,16 @@ list) and `ARCHYCTL_RESTART_TIMEOUT_MS` the 120 s.
 (`archyctl requests --all --json`, `archyctl memory --json`, `archyctl persona --json`) and
 reads the files the contract defines when that command is missing or prints something else
 (`requests/<id>.md`, `memory/<topic>.md`, `lessons.md`, `dreams/<date>.md` in the data directory,
-`persona.toml`, `personas/<id>.toml`, `audio.toml` in `~/.config/archentic/`). `save DIR PART…`
+`persona.toml`, `personas/<id>.toml`, `audio.toml` in `$ARCHENTIC_CONFIG_DIR`, the target
+instance's settings folder). `save DIR PART…`
 remembers memory, lessons, dreams, requests, persona (with audio) byte for byte and the time of
 the ask (`DIR/t0`); `restore DIR PART…` switches back to the persona that was active
-(`archyctl persona <id>`) and puts every file back, removing new ones. The person's real memory
-is therefore only changed for the length of a check. Run it without arguments for its usage;
+(`archyctl persona <id>`) and puts every file back, removing new ones, so the checks of one run
+do not see each other's state. Against the test instance (`$ARCHENTIC_INSTANCE=test`) the parts
+the core keeps in memory too (`limits`, `notices`, `spent`) are not put back and
+`--restart-core` never restarts the core: the next check run empties the test data folder
+anyway. With `--live` everything is put back as before Stufe 0 (the person's real memory is only
+changed for the length of a check). Run it without arguments for its usage;
 its tests: `python3 -m unittest discover -s checks/lib -p 'test_*.py'`.
 
 | Check | Asks | What is verified on the system | What restore puts back |
@@ -327,14 +432,15 @@ its tests: `python3 -m unittest discover -s checks/lib -p 'test_*.py'`.
 | `P1` | „Heute hätte ich gern jemand Ernsteren.“ / „Wie heißt du?“ / „Wer ist alles da?“ / „Hol mir wieder Archy.“ | the active persona is the serious colleague (`kind = "serious"` in its file) and `audio.toml` has its voice and speed / the answer names it / a choice card with every persona / `archy` again | the persona that was active, persona files, `audio.toml`, stage |
 | `D1` | „Wie weit ist es von hier nach Fürth?“ (setup: two test memory entries saying the same) / „Nein, ich meinte Fürth im Odenwald …“ / (dream: `archyctl dream --now --since <start>`) | a new dream report with at least one proposal, the two entries merged into one active, `lessons.md` unchanged, cost ≤ 1 $ | memory, lessons, dreams, requests |
 
-`R2` restarts the person's running core and thinker (a few seconds without answers). `E8` takes
+`R2` restarts the target instance's core and thinker (with `--live` the person's running ones: a
+few seconds without answers). `E8` takes
 about 5 minutes, `E10` up to 15 (the background run), `D1` up to 5 (the dream).
 
 ## Several background runs, limits, fresh session (step 7b)
 
 Step 7b lets several background runs work at once, records every limit that bites and reports
 it, makes the lanes' tools configurable (`lanes.toml`) and replaces compaction with a fresh
-session and a handover note (`docs/plans/step7b-contract.md`). The wait for notices therefore
+session and a handover note (`docs/project/contracts/step7b-contract.md`). The wait for notices therefore
 knows a little more:
 
 - `notice_since_ask = N`: the window starts when ask N of the same file (this one or an earlier
@@ -359,12 +465,13 @@ usage; its tests: `python3 -m unittest discover -s checks/lib -p 'test_*.py'`):
 
 - `config-save DIR` / `config-set core|lanes KEY VALUE [--section S]` / `config-get …
   [--default V] [--at-least N]` / `config-restore DIR [core|lanes] [--restart]`: `core.toml`
-  (`$ARCHENTIC_CORE_CONFIG`, else `~/.config/archentic/core.toml`) and `lanes.toml`
-  (`$ARCHENTIC_CONFIG_DIR`, else `~/.config/archentic/`) byte for byte; a file that was missing is
+  (`$ARCHENTIC_CORE_CONFIG`, else `$ARCHENTIC_CONFIG_DIR/core.toml`) and `lanes.toml`
+  (`$ARCHENTIC_CONFIG_DIR`) of the target instance byte for byte; a file that was missing is
   removed again. The core reads `core.toml` only at start: a check that changes it restarts the
   core with `restart = ["archentic-core"]`, and `config-restore --restart` restarts it once more
   only when `core.toml` was still changed (after Ctrl-C), with `$ARCHYCTL_RESTART_COMMAND` or
-  `systemctl --user restart archentic-core`, then waits for `archyctl status --json` to report a
+  `systemctl --user restart ${ARCHENTIC_UNIT_PREFIX}core` (`archentic-test-core` against the
+  test instance), then waits for `archyctl status --json` to report a
   thinker. `lanes.toml` the core reads again by itself.
 - `runs-overlap DIR --match A --match B [--wait S]`: the runs of the two new background requests
   worked at the same time — seen live (both requests' last run line in `## Verlauf` is
@@ -390,12 +497,42 @@ memory, lessons, requests, dreams and handover notes there.
 |---|---|---|---|
 | `B1` | „Kümmer dich bitte im Hintergrund darum, herauszufinden, welche fünf Pakete …“ / „Und kümmer dich bitte auch darum, … welche drei Ordner …“ / „Wie spät ist es gerade?“ / (both report) | two background requests; their runs worked at the same time (live or from the action log) / the question is answered while they work / two notices of the two requests within 10 min from ask 1, both requests finished a run (done or waiting) and were noticed | memory, requests |
 | `L1` | „Kümmer dich bitte im Hintergrund darum, im Netz nachzusehen, wann der Tiergarten …“ (setup: `[background] web = false`) / (budget 0.01 $, core restarted) / „… wie viele Pakete …“ / „An welche Grenzen bist du gestoßen?“ / (settings back, core restarted) | `lane_tool_denied` (background) in `limits.jsonl` after the request's notice / – / a notice of kind `limit`, `background_budget_usd` in `limits.jsonl` and `archyctl limits --json`, the request `waiting` / the `limits` tool used | `core.toml`, `lanes.toml` (core restarted if needed), memory, requests, `limits.jsonl` |
-| `R3` | „Wir planen gerade eine Wanderung auf den Brocken am Samstag, merk dir das nur für dieses Gespräch.“ / (`archyctl session fresh`) / „Woran waren wir gerade?“ / „Schau bitte in unseren älteren Gesprächen nach, …“ | nothing about the Brocken in memory / a new handover note names the Brocken / the answer names it, new main session with the old one as `previous` / `conversation_search` for the Brocken | memory, requests; the handover note stays (the person's conversation really continues in the fresh session, the old id is kept as `previous`) |
+| `R3` | „Wir planen gerade eine Wanderung auf den Brocken am Samstag, merk dir das nur für dieses Gespräch.“ / (`archyctl session fresh`) / „Woran waren wir gerade?“ / „Schau bitte in unseren älteren Gesprächen nach, …“ | nothing about the Brocken in memory / a new handover note names the Brocken / the answer names it, new main session with the old one as `previous` / `conversation_search` for the Brocken | memory, requests; the handover note stays (the conversation continues in the fresh session, the old id is kept as `previous`; with `--live` this is the person's real session) |
 
-`L1` restarts the person's core twice; `B1` and `L1` take up to 10 minutes (background runs),
+`L1` restarts the target instance's core twice (with `--live` the person's); `B1` and `L1` take up to 10 minutes (background runs),
 `R3` a few (the handover turn). The contract's second part of `L1` (a dream with `web = false`)
 is played by a background run with `web = false`: the same lane setting, cheap and certain to try
 the network; the dream lane's own denials are covered by the core's unit tests.
+
+## Tempo: first a sentence, then tools (`T1`)
+
+From the tempo work on (`docs/project/contracts/tempo-contract.md`, part B) Agent Archy says one short
+sentence with content before her first tool („Ich schau nach, wie das Wetter morgen wird.“), so the
+person hears something at once, and does not repeat it afterwards. `T1` asks two questions that
+need a tool („Was belegt gerade den Grafikspeicher?“, „Wie wird das Wetter morgen?“) and passes
+when
+
+- `expect_text_before_tool = true`: a tool was used, and the first `say` of the turn came before
+  its first `working`. The core sends `working` when the thinker reports a tool call, before the
+  tool runs, so the order of these events is the order archyctl needs (equivalent to an empty
+  `timings.tools_before_text` once the core reports it, tempo part A);
+- `max_first_text_ms = 2500`: the first text came at most 2.5 s after the core received the ask;
+- `lib/first_sentence.py` (verify): the lead-in, the answer's first line, is no empty filler
+  („Moment.“, „Ich schaue kurz nach.“) and is not said again later in the answer.
+
+Per ask archyctl prints one more line, e.g.
+
+```
+        first sentence 1.10 s · first tool 2.30 s (Ich suche im Netz) · text first (seen by archyctl)
+```
+
+and the record in `checks.jsonl` gets `local_first_tool_ms`, `first_tool` and, when the tool came
+first, `tool_before_text: true`. The recordings `audio/T1-1.wav` and `audio/T1-2.wav` are copies of
+`U1-1.wav` and `E1-2.wav` (same questions).
+
+Result 2026-12-04 (test instance): `T1` passes as text. With `--audio` the first turn of a fresh
+session (`T1#1`, like `E1#1`) still misses the 2.5 s (2.7 to 3.2 s; open, see `docs/TODO.md`).
+`check --all`: 50 passed, only `E6` (the external train API) failed.
 
 ## Limits of regular expressions
 
@@ -405,3 +542,20 @@ zehn); whether the time is right is checked by hand (`TZ=America/New_York date`)
 it accepts any answer that talks about actual weather (Grad, Sonne, Regen, Wolken, Wind, …) and
 rejects answers that only say Agent Archy cannot look it up. Checks that need real judgement can
 later get an expectation kind that asks a model; that is not built yet.
+
+## The test brain (stage 0)
+
+`fixtures/brain/` is a small cockpit with invented data only (Max Beispiel, his carpentry, one
+customer, projects, decisions, a journal day, an inbox item, knowledge notes), laid out like the
+person's cockpit: every file has flat YAML frontmatter with `type`, `title`, `data_class`
+(`public | internal | confidential | pii`) and `status` where the type has one; links are relative.
+When the test instance is reset it gets a fresh copy as its `brain_dir`
+(`docs/plans/test-brain.md`):
+
+```sh
+python3 lib/brain_fixture.py copy ~/.local/share/archentic-test/brain   # replace with a fresh copy
+python3 lib/brain_fixture.py validate [DIR]                             # frontmatter, data_class, links
+```
+
+`copy` validates the fixture first and only replaces a target that is missing, empty or an earlier
+copy (marker file `.archentic-test-brain`). Its tests: `python3 -m unittest discover -s checks/lib -p 'test_*.py'`.

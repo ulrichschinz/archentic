@@ -1,0 +1,26 @@
+# Module manifest of the TEST instance (format see docs/MODULES.md, ports in its section 3).
+# Installed to ~/.config/archentic-test/modules.d/; made from config/modules.d/files.toml.
+manifest = 0
+name = "files"
+kind = "capability"
+description = "Finds the person's photos and documents by name and date (EXIF for photos) in their usual folders"
+version = "0.1.0"
+unit = "archentic-test-files.service"
+languages = []
+
+[[interface]]
+type = "mcp"
+side = "server"
+endpoint = "http://127.0.0.1:8994/mcp"
+mcp_server = "files"
+
+[[tool]]
+name = "find"
+description = "Photos and documents by name (tolerant of case and umlauts) and date range or the same days every year; sorted by date"
+risk = "read"
+
+[paths]
+config = "~/.config/archentic-test/files.toml"
+
+[check]
+url = "http://127.0.0.1:8994/health"

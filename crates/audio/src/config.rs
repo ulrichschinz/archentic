@@ -190,8 +190,12 @@ fn endpoint(base: &str, path: &str) -> String {
     }
 }
 
-/// `$XDG_CONFIG_HOME/archentic/audio.toml`, else `~/.config/archentic/audio.toml`.
+/// `$ARCHENTIC_CONFIG_DIR/audio.toml` (test instance), else `$XDG_CONFIG_HOME/archentic/audio.toml`,
+/// else `~/.config/archentic/audio.toml`.
 pub fn default_config_path() -> PathBuf {
+    if let Some(d) = std::env::var_os("ARCHENTIC_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(d).join("audio.toml");
+    }
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)

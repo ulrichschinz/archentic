@@ -19,8 +19,10 @@ State that `restore` needs goes into the directory given (normally $ARCHENTIC_CH
     fixtures.py documents-new STATE        print the paths (.md) of documents made since
     fixtures.py documents-remove-new STATE remove the documents made since (every <id>.* file)
 
-Paths: vision.toml is $XDG_CONFIG_HOME/archentic/vision.toml (~/.config/…), documents live in
-$ARCHENTIC_DOCUMENTS_DIR or $XDG_DATA_HOME/archentic/documents (~/.local/share/…).
+Paths (Stufe 0: `archyctl check` sets the variables for the instance it runs against, normally
+the test instance): vision.toml is $ARCHENTIC_VISION_CONFIG, else $ARCHENTIC_CONFIG_DIR/vision.toml,
+else ~/.config/archentic/vision.toml; documents live in $ARCHENTIC_DOCUMENTS_DIR, else
+$ARCHENTIC_DATA_DIR/documents, else ~/.local/share/archentic/documents.
 Only standard library plus `magick`. Output in English (it goes into checks.jsonl).
 """
 from __future__ import annotations
@@ -35,9 +37,21 @@ import sys
 from pathlib import Path
 
 HOME = Path.home()
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
-DATA = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share")
-VISION_TOML = CONFIG / "archentic" / "vision.toml"
+
+
+def config_dir() -> Path:
+    if d := os.environ.get("ARCHENTIC_CONFIG_DIR"):
+        return Path(d)
+    return Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "archentic"
+
+
+def data_dir() -> Path:
+    if d := os.environ.get("ARCHENTIC_DATA_DIR"):
+        return Path(d)
+    return Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share") / "archentic"
+
+
+VISION_TOML = Path(os.environ.get("ARCHENTIC_VISION_CONFIG") or config_dir() / "vision.toml")
 MARKER = ".archentic-test"
 
 # The test photos: (file name, EXIF DateTimeOriginal, colour). The first six are Christmas 2025.
@@ -64,7 +78,7 @@ def fail(msg: str) -> None:
 
 def documents_dir() -> Path:
     env = os.environ.get("ARCHENTIC_DOCUMENTS_DIR")
-    return Path(env) if env else DATA / "archentic" / "documents"
+    return Path(env) if env else data_dir() / "documents"
 
 
 # ---- the letter --------------------------------------------------------------------------------

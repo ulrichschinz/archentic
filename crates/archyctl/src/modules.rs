@@ -70,18 +70,13 @@ impl Manifest {
     }
 }
 
-/// `$XDG_CONFIG_HOME/archentic/modules.d`, else `~/.config/archentic/modules.d`.
+/// `$ARCHENTIC_MODULES_DIR` (same variable as the core), else `modules.d` in the settings folder
+/// (`$ARCHENTIC_CONFIG_DIR`, else `$XDG_CONFIG_HOME/archentic`, else `~/.config/archentic`).
 pub fn default_modules_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join(".config")
-        });
-    base.join("archentic").join("modules.d")
+    if let Some(d) = std::env::var_os("ARCHENTIC_MODULES_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(d);
+    }
+    crate::personal::config_dir().join("modules.d")
 }
 
 /// Every `*.toml` in `dir`, sorted by file name, each parsed or with its error.

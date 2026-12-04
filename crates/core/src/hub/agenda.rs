@@ -402,6 +402,50 @@ const DREAM_NO_WRITE: [&str; 3] = [
     crate::dream::DREAM_STATE_FILE,
 ];
 
+/// Is a tool of the core's MCP endpoint offered to a session of `lane` at all (`tools/list`,
+/// tempo)? `name` is the tool without `mcp__archentic__` (module tools as `<module>_<tool>`,
+/// with the `risk` of their manifest in `declared_risk`).
+///
+/// Derived from [`lane_policy`] itself, so the list and the guardian never disagree: a tool is
+/// left out exactly when the policy denies it with no arguments, i.e. whatever the call would
+/// say (the rules that look at arguments only deny more: `request_open(background = true)`, an
+/// urgent `notice_add`, `settings` with `set`). `dream_report` is only offered in the dream
+/// lane (anywhere else it answers that no dream is running). `main` gets everything else. The
+/// guardian stays the real gate: a hidden tool that is called anyway is still denied there.
+pub fn lane_offers_tool(
+    lane: Lane,
+    name: &str,
+    declared_risk: Option<&str>,
+    config: &LanesConfig,
+) -> bool {
+    if name == "dream_report" {
+        return lane == Lane::Dream;
+    }
+    if lane == Lane::Main {
+        return true;
+    }
+    let tool = format!("mcp__{}__{name}", crate::mcp::SERVER_NAME);
+    let input = serde_json::json!({});
+    let class = risk::classify_tool(&tool, &input, declared_risk);
+    let assessment = guardian::Assessment {
+        risk: class.risk,
+        base: class.risk,
+        reason: class.reason,
+        question: class.question,
+        deferred: class.deferred,
+    };
+    lane_policy(
+        lane,
+        &tool,
+        &input,
+        &assessment,
+        None,
+        config,
+        &Floor::default(),
+    )
+    .is_none()
+}
+
 /// The guardian's extra rules for a lane: `Some` denies the call. `main` has none.
 ///
 /// What `background` and `dream` may use comes from `lanes.toml` (`rules`, see
@@ -1393,6 +1437,7 @@ impl Hub {
                 usage,
                 session_id,
                 cancelled,
+                ..
             } => self.complete_lane(
                 &turn_id,
                 Outcome {
@@ -1401,6 +1446,8 @@ impl Hub {
                     session_id,
                     cancelled,
                     error: None,
+                    // lane runs are not measured (Tempo is about the conversation)
+                    tempo: None,
                 },
             ),
             Event::ThinkError {

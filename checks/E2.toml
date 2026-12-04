@@ -1,4 +1,4 @@
-# E2 from docs/EMMA-TEST.md: wishes instead of settings.
+# E2 from docs/project/EMMA-TEST.md: wishes instead of settings.
 # Changes the running desktop for a moment: setup remembers fonts and speech settings in
 # $ARCHENTIC_CHECK_TMP, restore puts them back byte for byte (lib/desktop_state.py).
 id = "E2"
@@ -10,8 +10,9 @@ note = """
 ghostty font (its font-size, or unchanged font-size that grows with the GTK factor, desktop's
 default) and the shell strip's text_scale must all be bigger afterwards; Brave is only
 reported (its default zoom may only change on the next start). "Sprich langsamer" must lower
-`speed` in ~/.config/archentic/audio.toml. Both are changes, so the guardian must have taken a
-snapshot first.
+`speed` in audio.toml of the instance the check runs against ($ARCHENTIC_CONFIG_DIR, normally the
+test instance's ~/.config/archentic-test). Both are changes, so the guardian must have taken a
+snapshot first (the test instance takes none: the guardian must have classed a call as a change).
 """
 timeout_ms = 180000
 max_total_ms = 120000

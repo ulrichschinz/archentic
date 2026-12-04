@@ -3,8 +3,10 @@
 #
 #   scripts/uninstall.sh   stop and disable archentic.target, core, thinker, audio, the capability
 #                          modules (desktop, vision, files, documents), shell and the nightly
-#                          dream (archentic-dream.timer and .service); remove their units, the
-#                          binaries in ~/.local/bin and the module manifests installed from the repo
+#                          dream (archentic-dream.timer and .service) and the test instance
+#                          (archentic-test.target, archentic-test-*.service); remove their units,
+#                          the binaries in ~/.local/bin and the module manifests installed from the
+#                          repo
 #
 # Kept on purpose:
 #   - stt.service and tts.service (they existed before archentic and serve other clients too)
@@ -12,6 +14,8 @@
 #     shell.toml, lanes.toml, persona.toml and the personas in personas/ too
 #   - the person's data in ~/.local/share/archentic/ (requests, memory, lessons, dreams, notices,
 #     logs, conversation)
+#   - the test instance's folders ~/.config/archentic-test/, ~/.local/share/archentic-test/ and
+#     ~/.cache/archentic-test/ (remove them by hand; nothing in them belongs to the person)
 #   - the repo mirror home/.config/systemd/user/ (remove the files there by hand if the removal is
 #     meant to stay, so the mirror matches ~ again)
 set -euo pipefail
@@ -29,10 +33,16 @@ for cap in "${CAPABILITIES[@]}"; do
     BINARIES+=("archentic-$cap")
     UNITS+=("archentic-$cap.service")
 done
+# The test instance (Stufe 0): the target first, so stopping it stops its services too.
+UNITS+=(archentic-test.target archentic-test-core.service archentic-test-thinker-claude.service
+        archentic-test-audio.service)
+for cap in "${CAPABILITIES[@]}"; do
+    UNITS+=("archentic-test-$cap.service")
+done
 
 case "${1:-}" in
     "") ;;
-    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "uninstall.sh: unknown option: $1" >&2; exit 2 ;;
 esac
 

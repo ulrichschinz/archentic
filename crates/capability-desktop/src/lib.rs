@@ -1,6 +1,6 @@
 //! archentic capability `desktop`: an MCP server (streamable HTTP, default
 //! `127.0.0.1:8892/mcp`) with tools for windows, workspaces, themes and text size.
-//! Contract: `docs/plans/step5-contract.md` ("Fähigkeit desktop"), module rules: `docs/MODULES.md`.
+//! Contract: `docs/project/contracts/step5-contract.md` ("Fähigkeit desktop"), module rules: `docs/MODULES.md`.
 
 pub mod config;
 pub mod desktop;

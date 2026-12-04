@@ -1,4 +1,4 @@
-# E1 from docs/EMMA-TEST.md: listen, answer, pace.
+# E1 from docs/project/EMMA-TEST.md: listen, answer, pace.
 # Step 3 runs it as text through the core (archyctl check E1); step 4 adds spoken questions
 # (archyctl check E1 --audio, files in checks/audio/E1-<n>.wav from scripts/make-check-audio.sh).
 id = "E1"

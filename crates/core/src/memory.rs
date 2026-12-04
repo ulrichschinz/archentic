@@ -1,4 +1,4 @@
-//! Agent Archy's memory about her person (step 7, `docs/plans/step7-contract.md`, "Gedächtnis").
+//! Agent Archy's memory about her person (step 7, `docs/project/contracts/step7-contract.md`, "Gedächtnis").
 //!
 //! Readable files in the brain (`brain_dir`, else the data directory; [`crate::brain`]):
 //! - `memory/<topic>.md`, one fact per line:

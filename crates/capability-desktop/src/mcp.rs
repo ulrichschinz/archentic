@@ -27,10 +27,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ArrangeArgs {
-    /// `stacked`: all windows of the workspace behind each other as tabs, one visible at a time
-    /// ("leg die Fenster hintereinander", "stapeln", "Tabs"). `tiled`: side by side again (undoes
-    /// stacked, floating and fullscreen). `fullscreen`: one window fills the screen. `float`: one
-    /// window floats above the others.
+    /// `stacked`: all windows behind each other as tabs, one visible at a time. `tiled`: side by
+    /// side again (undoes the others). `fullscreen` or `float`: one window.
     pub mode: ArrangeMode,
     /// Workspace number or name; default: the one the person is looking at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,21 +96,21 @@ impl DesktopMcp {
     }
 
     #[tool(
-        description = "List the open windows: program (class), title, workspace, screen, which one has the focus, floating/fullscreen, and whether it sits in a stacked group. Use it to answer what is open or to find a window before focusing or moving it. Read-only."
+        description = "The open windows: program, title, workspace, screen, focus, floating/fullscreen, stacked group. Read-only."
     )]
     async fn windows(&self) -> Result<String, String> {
         logged("windows", self.desktop.windows().await)
     }
 
     #[tool(
-        description = "List the workspaces with their screen, how many windows each has and which programs, and which workspace the person is looking at. Read-only."
+        description = "The workspaces: screen, windows and programs on each, which one the person is looking at. Read-only."
     )]
     async fn workspaces(&self) -> Result<String, String> {
         logged("workspaces", self.desktop.workspaces().await)
     }
 
     #[tool(
-        description = "Arrange windows. mode `stacked` puts all windows of a workspace behind each other as tabs (\"Leg die Fenster hier hintereinander\"), `tiled` puts them side by side again, `fullscreen` makes one window fill the screen, `float` lets one window float. Without `workspace` it acts where the person is looking."
+        description = "Arrange the windows of a workspace (default: where the person is looking)."
     )]
     async fn arrange(&self, Parameters(a): Parameters<ArrangeArgs>) -> Result<String, String> {
         logged(
@@ -124,15 +122,13 @@ impl DesktopMcp {
     }
 
     #[tool(
-        description = "Bring a window to the front and give it the keyboard focus, switching to its workspace (\"Zeig mir Brave\", \"Geh zum Terminal\")."
+        description = "Bring a window to the front with the keyboard focus, switching to its workspace."
     )]
     async fn focus(&self, Parameters(a): Parameters<WindowArgs>) -> Result<String, String> {
         logged("focus", self.desktop.focus(&a.window).await)
     }
 
-    #[tool(
-        description = "Move a window to another workspace (\"Schieb Brave auf Arbeitsfläche 3\"). The person stays on their current workspace."
-    )]
+    #[tool(description = "Move a window to another workspace; the person stays where they are.")]
     async fn move_to_workspace(
         &self,
         Parameters(a): Parameters<MoveArgs>,
@@ -146,28 +142,26 @@ impl DesktopMcp {
     }
 
     #[tool(
-        description = "List the desktop themes (wallpaper plus matching colours for windows, bar, launcher, terminal and lock screen) and which one is active. Read-only."
+        description = "The desktop themes (wallpaper and matching colours) and which one is active. Read-only."
     )]
     async fn themes(&self) -> Result<String, String> {
         logged("themes", self.themes.describe().await)
     }
 
     #[tool(
-        description = "Switch the desktop theme (wallpaper and colours everywhere). The name is matched tolerantly; call `themes` first if unsure which exist."
+        description = "Switch the desktop theme (wallpaper and colours everywhere); the name is matched tolerantly."
     )]
     async fn theme_set(&self, Parameters(a): Parameters<ThemeSetArgs>) -> Result<String, String> {
         logged("theme_set", self.themes.set(&a.name).await)
     }
 
-    #[tool(
-        description = "Current text size factor and its parts: GTK programs, ghostty terminal, Brave default zoom, archentic shell strip. Use it before text_scale_set to know the current factor. Read-only."
-    )]
+    #[tool(description = "The current text size factor and its parts. Read-only.")]
     async fn text_scale(&self) -> Result<String, String> {
         logged("text_scale", self.text.status().await)
     }
 
     #[tool(
-        description = "Make text bigger or smaller everywhere at once: GTK programs, the ghostty terminal, Brave's default zoom and the archentic shell strip. `factor` is relative to the remembered base size (0.75–2.0); \"bigger\" = current factor × 1.25 (read it with text_scale), \"smaller\" = ÷ 1.25, 1.0 puts everything back. The answer says what changed where and what only applies after a restart."
+        description = "Make text bigger or smaller everywhere at once: GTK programs, the ghostty terminal, Brave and the archentic strip. The answer says what changed and what needs a restart."
     )]
     async fn text_scale_set(
         &self,

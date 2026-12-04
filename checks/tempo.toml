@@ -1,0 +1,74 @@
+# The tempo bench (Tempo, part A; docs/project/contracts/tempo-contract.md): `archyctl tempo --bench`.
+# Not a check: `archyctl check --all` leaves it out. It measures what comes before Agent Archy's
+# first word for a fixed list of everyday questions, so runs before and after a change can be
+# compared (tempo-bench.jsonl in the data folder of the instance).
+#
+# KEEP THIS LIST STABLE. The comparison matches questions by their text; a changed or new
+# question has no "before". Add new questions at the end, never reword old ones.
+#
+# Desktop changes are put back like the checks do (lib/desktop_state.py, lib/step7.py,
+# lib/stage.py). There is no light theme on this machine (install/themes.tsv), so "auf hell" from
+# the contract became a named theme.
+id = "tempo"
+title = "Tempo-Messung: feste Alltagsfragen"
+source = "check"
+note = """
+Only measures: no expectations beyond an answer without error. Every question that needs a tool
+is listed in docs/project/contracts/tempo-contract.md (time from the context line, memory from the memory
+block, theme, weather, graphics memory, persona, text size, a reminder as a request).
+"""
+timeout_ms = 180000
+
+[[ask]]
+text = "Wie spät ist es?"
+setup = 'python3 lib/stage.py clear'
+
+[[ask]]
+text = "Was weißt du über mich?"
+restore = 'python3 lib/stage.py clear'
+
+[[ask]]
+text = "Stell das Theme auf Stardust."
+setup = '''
+python3 lib/desktop_state.py save "$ARCHENTIC_CHECK_TMP/theme.json" &&
+python3 lib/desktop_state.py avoid-theme stardust
+'''
+
+[[ask]]
+text = "Stell das Theme wieder zurück."
+restore = 'python3 lib/desktop_state.py restore "$ARCHENTIC_CHECK_TMP/theme.json" theme'
+
+[[ask]]
+text = "Wie wird das Wetter morgen?"
+restore = 'python3 lib/stage.py clear'
+
+[[ask]]
+text = "Was belegt gerade den Grafikspeicher?"
+restore = 'python3 lib/stage.py clear'
+
+[[ask]]
+text = "Wechsel zu Kalle."
+setup = 'python3 lib/step7.py save "$ARCHENTIC_CHECK_TMP/persona" persona audio'
+
+[[ask]]
+text = "Wechsel wieder zu Archy."
+restore = '''
+python3 lib/stage.py clear
+python3 lib/step7.py restore "$ARCHENTIC_CHECK_TMP/persona" persona audio
+'''
+
+[[ask]]
+text = "Mach die Schrift größer."
+setup = 'python3 lib/desktop_state.py save "$ARCHENTIC_CHECK_TMP/text.json"'
+
+[[ask]]
+text = "Mach die Schrift wieder kleiner."
+restore = 'python3 lib/desktop_state.py restore "$ARCHENTIC_CHECK_TMP/text.json" text'
+
+[[ask]]
+text = "Erinner mich morgen um neun an den Zahnarzt."
+setup = 'python3 lib/step7.py save "$ARCHENTIC_CHECK_TMP/requests" requests'
+restore = '''
+python3 lib/stage.py clear
+python3 lib/step7.py restore "$ARCHENTIC_CHECK_TMP/requests" requests
+'''

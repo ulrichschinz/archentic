@@ -1,0 +1,25 @@
+# archentic test instance: the core. Settings ~/.config/archentic-test/core.toml (addr
+# 127.0.0.1:8990, socket $XDG_RUNTIME_DIR/archentic-test/core.sock, snapshots = false, brain_dir
+# = the test brain); a missing core.toml is an error, never the real instance's defaults.
+# Guardian rules from ~/.config/archentic-test/guardian.toml, manifests from its modules.d/.
+[Unit]
+Description=archentic test core (events :8990, Unix socket, MCP)
+Documentation=file://@REPO@/docs/project/contracts/stufe0-contract.md
+PartOf=archentic-test.target
+# Never give up restarting (Restart=always every 2 s).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/archentic-core
+# Creates $XDG_RUNTIME_DIR/archentic-test for core.sock (removed again on stop).
+RuntimeDirectory=archentic-test
+RuntimeDirectoryMode=0700
+Environment=ARCHENTIC_CORE_CONFIG=%h/.config/archentic-test/core.toml
+Environment=ARCHENTIC_CONFIG_DIR=%h/.config/archentic-test
+Environment=ARCHENTIC_DATA_DIR=%h/.local/share/archentic-test
+Environment=ARCHENTIC_CACHE_DIR=%h/.cache/archentic-test/core
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
