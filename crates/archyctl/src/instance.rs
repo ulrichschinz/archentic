@@ -48,8 +48,9 @@ pub const BRAIN_MARKER_FILE: &str = ".archentic-test-brain";
 /// Variables that point the commands of a check at a place of the production instance; for the
 /// test instance they are removed from the commands' environment (the test instance's own
 /// places follow from `ARCHENTIC_DATA_DIR`, `ARCHENTIC_CONFIG_DIR` and its `core.toml`).
-const LIVE_ONLY_VARS: [&str; 7] = [
+const LIVE_ONLY_VARS: [&str; 8] = [
     "ARCHENTIC_BRAIN_DIR",
+    "ARCHENTIC_COCKPIT_DIR",
     "ARCHENTIC_MODULES_DIR",
     "ARCHENTIC_DOCUMENTS_DIR",
     "ARCHENTIC_VISION_CONFIG",

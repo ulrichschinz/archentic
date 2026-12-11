@@ -35,9 +35,11 @@ use crate::{
 };
 
 pub mod agenda;
+pub mod mappe;
 pub mod session;
 
 pub use agenda::{AgendaConfig, AgendaOp, LaneDenial, lane_offers_tool, lane_policy};
+pub use mappe::{HubEffects, MappeOp};
 pub use session::SessionOp;
 
 pub type ClientId = u64;
@@ -224,6 +226,26 @@ pub enum HubMsg {
         reply: tokio::sync::oneshot::Sender<Result<String, String>>,
         lane: Option<Lane>,
     },
+    /// Step 8: a Mappe tool of the core's MCP endpoint (`mappe_list`, `mappe_show`,
+    /// `mappe_open`, `mappe_propose`, `mappe_revise`).
+    Mappe {
+        op: MappeOp,
+        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+        lane: Option<Lane>,
+        run: Option<String>,
+    },
+    /// Step 8: an answer to a card was carried out (see [`mappe`]).
+    MappeAnswered {
+        ticket: u64,
+        outcome: crate::mappe::Outcome,
+    },
+    /// Step 8: the person said yes to a card that calls exactly this tool: the guardian takes
+    /// the card as the yes for this one call (never-list and snapshot as always).
+    CardApproval {
+        tool: String,
+        input: serde_json::Value,
+        card: String,
+    },
 }
 
 /// Answer to [`HubMsg::Authorize`].
@@ -334,6 +356,19 @@ impl HubHandle {
             .unwrap_or_else(|_| Err("Der Kern antwortet nicht.".into()))
     }
 
+    /// Apply a Mappe tool (step 8) and wait for the text for the model.
+    pub async fn mappe(&self, op: MappeOp) -> Result<String, String> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.send(HubMsg::Mappe {
+            op,
+            reply,
+            lane: mcp_lane(),
+            run: mcp_run(),
+        });
+        rx.await
+            .unwrap_or_else(|_| Err("Der Kern antwortet nicht.".into()))
+    }
+
     /// Ask the guardian whether a tool call may run (snapshot and confirmation included); waits
     /// until it is decided. The hub writes the decision to the action log (`kind: "mcp"`).
     pub async fn authorize(
@@ -376,6 +411,9 @@ struct Client {
     name: String,
     role: Role,
     tx: mpsc::UnboundedSender<Envelope>,
+    /// From `hello` (r6: a thinker with [`protocol::CAPABILITY_UPDATED_INPUT`] gets shielded
+    /// searches).
+    capabilities: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -610,6 +648,17 @@ pub struct Hub {
     session: session::SessionCtl,
     /// The Markdown export of the shared brain (step 7b): after every dream run.
     brain_export: Option<Arc<crate::brain_export::Exporter>>,
+    /// The person's cockpit (step 8): `USER.md` into the conversation's context, the handover
+    /// as a journal entry, and the protected paths the guardian asks about.
+    cockpit: Option<Arc<crate::cockpit::Cockpit>>,
+    /// The Mappe (step 8), see [`mappe`].
+    mappe: mappe::MappeState,
+    /// Step 8d: which runs have foreign content in them (see [`crate::taint`]).
+    taint: crate::taint::Tracker,
+    /// Step 8d: the cockpit, for its protected paths (`cockpit_dir`, else `brain_dir`).
+    cockpit_root: Option<std::path::PathBuf>,
+    /// Step 8d: fixed rule stages (tests); `None`: read `guardian.toml` at each decision.
+    rule_stages: Option<crate::rules::Stages>,
 }
 
 impl Hub {
@@ -653,9 +702,35 @@ impl Hub {
             dream: Dream::new(store.dir(), &timezone),
             session: session::SessionCtl::new(store.dir()),
             brain_export: None,
+            cockpit: None,
+            mappe: Default::default(),
+            taint: crate::taint::Tracker::default(),
+            cockpit_root: None,
+            rule_stages: None,
             store,
             timezone,
         })
+    }
+
+    /// The person's cockpit (step 8): `USER.md` goes into the context of the conversation, the
+    /// handover of a fresh session becomes a journal entry, the guardian asks before the
+    /// model changes a protected path of it, and the dream report goes to
+    /// `memory/archy/dreaming/` (see [`Hub::with_brain`]).
+    pub fn with_cockpit(mut self, cockpit: Arc<crate::cockpit::Cockpit>) -> Self {
+        self.session.journal = Some(cockpit.clone());
+        // step 8d: the rule cockpit_protected knows the cockpit too
+        if self.cockpit_root.is_none() {
+            self.cockpit_root = Some(cockpit.root().to_path_buf());
+        }
+        self.cockpit = Some(cockpit);
+        self
+    }
+
+    /// INTEGRATION POINT for the Mappe (step 8c): the dream's proposals become cards through
+    /// this (see [`crate::cockpit::ProposalCards`]).
+    pub fn with_proposal_cards(mut self, cards: Arc<dyn crate::cockpit::ProposalCards>) -> Self {
+        self.dream.set_cards(cards);
+        self
     }
 
     /// The shared brain (step 7b): requests, dream reports, memory and lessons in
@@ -667,8 +742,18 @@ impl Hub {
     ) -> Self {
         self.agenda.set_brain_root(brain.root());
         self.dream.set_brain_root(brain.root());
+        // step 8: memory and reports in the cockpit when there is one
+        self.dream.set_dirs(
+            brain.memory_dir(),
+            brain.dreams_dir(),
+            brain.cockpit_dir().is_some(),
+        );
         self.session.brain_root = brain.root().to_path_buf();
         self.brain_export = Some(exporter);
+        self.cockpit_root = brain
+            .cockpit_dir()
+            .or(brain.brain_dir())
+            .map(std::path::Path::to_path_buf);
         self
     }
 
@@ -717,6 +802,7 @@ impl Hub {
                         name: format!("{transport}-{id}"),
                         role: Role::Surface,
                         tx,
+                        capabilities: Vec::new(),
                     },
                 );
             }
@@ -875,6 +961,7 @@ impl Hub {
                 let out = self.stage.apply(op, &ctx);
                 if out.changed {
                     self.broadcast_stage();
+                    self.mappe_stage_changed();
                 }
                 // principle 4: without a screen the conversation has to carry it
                 let result = match out.result {
@@ -902,9 +989,25 @@ impl Hub {
                 let result = self.on_session_op(op, lane);
                 let _ = reply.send(result);
             }
+            HubMsg::Mappe {
+                op,
+                reply,
+                lane,
+                run,
+            } => {
+                let result = self.on_mappe_op(op, lane, run);
+                let _ = reply.send(result);
+            }
+            HubMsg::MappeAnswered { ticket, outcome } => {
+                self.on_mappe_answered(ticket, outcome);
+            }
+            HubMsg::CardApproval { tool, input, card } => {
+                self.add_card_approval(tool, input, card);
+            }
             HubMsg::AgendaTick => {
                 self.agenda_tick();
                 self.session_tick();
+                self.mappe_tick();
             }
             HubMsg::PersonaChanged => {
                 let status = self.status();
@@ -927,7 +1030,11 @@ impl Hub {
             return;
         }
         match event {
-            Event::Hello { role, name } => self.on_hello(id, role, name),
+            Event::Hello {
+                role,
+                name,
+                capabilities,
+            } => self.on_hello(id, role, name, capabilities),
             Event::StatusRequest {} => {
                 let status = self.status();
                 self.send_to(id, status);
@@ -939,6 +1046,12 @@ impl Hub {
                 voice,
             } => self.on_ask(id, text, source, client_ref, voice),
             Event::Cancel { turn_id } => self.on_cancel(turn_id),
+            // step 8e: runway's results decide about foreign text (mail in its inbox)
+            Event::ThinkToolResult {
+                turn_id,
+                tool,
+                result,
+            } if is_thinker => self.note_foreign_result(&tool, &result, &turn_id),
             Event::PersonaSwitch { persona } if !is_thinker => self.on_persona_switch(id, &persona),
             Event::DreamStart { .. } if is_thinker => {
                 self.send_to(
@@ -1020,7 +1133,33 @@ impl Hub {
                     info!("stage dismissed");
                     self.broadcast_stage();
                 }
+                self.mappe_stage_changed();
             }
+            // step 8: only the person answers a card, from a surface
+            Event::MappeAnswer { .. } | Event::MappeCommand { .. } | Event::MappeUndo { .. }
+                if is_thinker =>
+            {
+                warn!(client = id, "the thinker sent a mappe event, ignored");
+                self.send_to(
+                    id,
+                    Event::Error {
+                        turn_id: None,
+                        message: "only the person answers a card (from a surface)".into(),
+                    },
+                );
+            }
+            Event::MappeAnswer {
+                proposal_id,
+                answer,
+                reason,
+                text,
+                from_stage,
+            } => self.on_mappe_answer(id, proposal_id, answer, reason, text, from_stage),
+            Event::MappeCommand { action } => self.on_mappe_command(id, action),
+            Event::MappeUndo {
+                proposal_id,
+                before,
+            } => self.on_mappe_undo(Some(id), proposal_id, before, None, "archyctl"),
             // for `audio` (listen_file) and the shell (audio_state); never to the thinker
             ev @ (Event::ListenFile { .. } | Event::AudioState { .. }) => {
                 let phase = match &ev {
@@ -1041,6 +1180,7 @@ impl Hub {
 
             Event::ThinkDelta { .. }
             | Event::ThinkTool { .. }
+            | Event::ThinkToolResult { .. }
             | Event::PermissionRequest { .. }
             | Event::ThinkDone { .. }
             | Event::ThinkError { .. }
@@ -1100,6 +1240,7 @@ impl Hub {
                     .as_ref()
                     .is_some_and(|t| t.id == turn_id && t.cancel_requested);
                 self.log_action(ActionEntry {
+                    input_rewritten: None,
                     risk: None,
                     snapshots: Vec::new(),
                     ts_ms: clock::now_ms(),
@@ -1156,6 +1297,7 @@ impl Hub {
                         question: None,
                         // not assessed: no risk class in the log
                         deferred: true,
+                        rewritten: None,
                     };
                     let auth =
                         self.add_auth(origin, "permission", tool, input, turn_id, assessment);
@@ -1224,10 +1366,11 @@ impl Hub {
         }
     }
 
-    fn on_hello(&mut self, id: ClientId, role: Role, name: String) {
+    fn on_hello(&mut self, id: ClientId, role: Role, name: String, capabilities: Vec<String>) {
         if let Some(c) = self.clients.get_mut(&id) {
             c.name = name.clone();
             c.role = role;
+            c.capabilities = capabilities;
         }
         self.send_to(
             id,
@@ -1424,6 +1567,18 @@ impl Hub {
                 handle.send(HubMsg::FillerDue { turn_id });
             });
         }
+        // step 8: while the Mappe is open, „ja“, „nein …“, „anders: …“ answer its card; the
+        // turn waits until the card is carried out
+        // (never text typed through archyctl: the model could run that in its shell; the person
+        // answers there with `archyctl mappe answer`)
+        let typed_by_archyctl = source == Source::Text
+            && self
+                .clients
+                .get(&from)
+                .is_some_and(|c| c.name == "archyctl");
+        let Some(turn) = self.mappe_intercept(turn, typed_by_archyctl) else {
+            return;
+        };
         self.queue.push_back(turn);
         self.try_start();
     }
@@ -1798,6 +1953,10 @@ impl Hub {
             turn_id: None,
             message,
         };
+        // step 8: a dream that may use the web sees no `pii` of the memory
+        let web = self.agenda.lanes.current().dream.web;
+        self.dream
+            .set_max_class(guardian::max_data_class(Lane::Dream, web));
         let reply = match self.dream.prepare(since.as_deref(), force) {
             Err(dream::NoDream::Skip(message)) => {
                 info!(message, "no dream");
@@ -1840,6 +1999,7 @@ impl Hub {
 
     fn log_action(&mut self, mut entry: ActionEntry) {
         entry.input = crate::store::shorten_input(entry.input);
+        entry.input_rewritten = entry.input_rewritten.map(crate::store::shorten_input);
         if let Err(e) = self.store.append_action(&entry) {
             warn!("cannot write action log: {e:#}");
         }
@@ -1886,6 +2046,14 @@ impl Hub {
             },
             persona: self.personas.as_ref().map(|p| p.active().badge()),
             lane_runs: self.lane_runs_info(),
+            // step 8e: cockpit and runway at a glance
+            cockpit: self.cockpit.as_ref().map(|c| c.health()),
+            runway: self
+                .agenda
+                .runway
+                .as_ref()
+                .and_then(|s| s.runway())
+                .map(|r| r.status(clock::parse_tz(&self.timezone).unwrap_or(chrono_tz::UTC))),
         }
     }
 
@@ -1909,6 +2077,7 @@ impl Hub {
             None => Err("personas are not available in this core".into()),
         };
         self.log_action(ActionEntry {
+            input_rewritten: None,
             ts_ms: clock::now_ms(),
             turn_id: None,
             kind: "surface".into(),
@@ -2064,6 +2233,35 @@ impl Hub {
         id
     }
 
+    /// The guardian's verdict on a tool call of `origin`. r6: a search runs shielded (the input
+    /// rewritten) only for a thinker that announced [`protocol::CAPABILITY_UPDATED_INPUT`];
+    /// for anyone else the guardian judges as if there were no shield (phase A), so a search
+    /// is never allowed unshielded because the rewrite would be dropped.
+    fn assess(
+        &self,
+        origin: &Origin,
+        tool: &str,
+        input: &serde_json::Value,
+        declared_risk: Option<&str>,
+    ) -> Assessment {
+        let mut env = match &self.guardian_env {
+            Some(env) => env.clone(),
+            None => guardian::Env::current(),
+        };
+        let capable = match origin {
+            Origin::Thinker { client, .. } => self.clients.get(client).is_some_and(|c| {
+                c.capabilities
+                    .iter()
+                    .any(|x| x == protocol::CAPABILITY_UPDATED_INPUT)
+            }),
+            Origin::Reply(_) => false,
+        };
+        if !capable {
+            env.shield = None;
+        }
+        guardian::assess_in(&env, tool, input, declared_risk)
+    }
+
     /// Decide a tool call: deny, ask, snapshot, allow. The answer goes to `origin` when decided.
     fn authorize(
         &mut self,
@@ -2074,16 +2272,41 @@ impl Hub {
         declared_risk: Option<&str>,
         turn_id: Option<String>,
     ) {
-        let assessment = match &self.guardian_env {
-            Some(env) => guardian::assess_in(env, &tool, &input, declared_risk),
-            None => guardian::assess(&tool, &input, declared_risk),
-        };
+        let assessment = self.assess(&origin, &tool, &input, declared_risk);
+        // step 8d: the stages of the rules, foreign text in the conversation
+        let assessment = self.apply_rules(
+            &tool,
+            &input,
+            assessment,
+            Lane::Main,
+            crate::taint::MAIN,
+            turn_id.as_deref(),
+        );
         let never = assessment.risk == Risk::Never;
         let ask = assessment.needs_confirmation();
         let reason = assessment.reason.clone();
         let handover_deny = self.handover_policy(turn_id.as_deref(), &tool, &assessment);
+        // step 8: the cards are written by the core, never by the model's file tools
+        let writes_cards = self.writes_cards(&tool, &input, &assessment);
+        // step 8: the person said yes to a card with exactly this call
+        let card_yes = (ask && !never)
+            .then(|| self.take_card_approval(&tool, &input))
+            .flatten();
         let id = self.add_auth(origin, kind, tool, input, turn_id, assessment);
-        if let Some(message) = handover_deny {
+        if writes_cards {
+            self.finish(
+                id,
+                false,
+                Vec::new(),
+                "denied: the cards of the Mappe are written by the core only".into(),
+                Some(crate::mappe::NO_CARD_WRITES.into()),
+            );
+        } else if let Some(card) = card_yes {
+            if let Some(a) = self.auths.get_mut(&id) {
+                a.confirmed_via = Some(format!("Mappe, Karte {card}"));
+            }
+            self.proceed(id);
+        } else if let Some(message) = handover_deny {
             self.finish(
                 id,
                 false,
@@ -2152,9 +2375,27 @@ impl Hub {
         reason: String,
         message: Option<String>,
     ) {
+        let decision = if allow { "allow" } else { "deny" };
+        self.finish_as(id, allow, decision, snapshots, reason, message);
+    }
+
+    /// [`Hub::finish`] with the decision written to the action log (`propose`: step 8, the call
+    /// became a card).
+    fn finish_as(
+        &mut self,
+        id: u64,
+        allow: bool,
+        decision: &str,
+        snapshots: Vec<String>,
+        reason: String,
+        message: Option<String>,
+    ) {
         let Some(auth) = self.auths.remove(&id) else {
             return;
         };
+        if allow {
+            self.note_foreign(&auth.tool, &auth.input, auth.turn_id.as_deref());
+        }
         let was_open = auth
             .confirm
             .as_ref()
@@ -2163,6 +2404,13 @@ impl Hub {
             message.unwrap_or_else(|| format!("Der Wächter hat das abgelehnt ({reason})"))
         });
         let risk = (!auth.assessment.deferred).then(|| auth.assessment.risk.as_str().to_string());
+        // r6: the shielded search runs instead (only when allowed, only for the thinker, which
+        // announced it can; an MCP or module call is never rewritten)
+        let rewritten = auth
+            .assessment
+            .rewritten
+            .clone()
+            .filter(|_| allow && matches!(auth.origin, Origin::Thinker { .. }));
         info!(
             tool = auth.tool,
             allow,
@@ -2178,6 +2426,7 @@ impl Hub {
                     request_id,
                     allow,
                     message,
+                    updated_input: rewritten.clone(),
                 },
             ),
             Origin::Reply(tx) => {
@@ -2189,6 +2438,7 @@ impl Hub {
             }
         }
         self.log_action(ActionEntry {
+            input_rewritten: rewritten,
             risk,
             snapshots,
             ts_ms: clock::now_ms(),
@@ -2196,12 +2446,145 @@ impl Hub {
             kind: auth.kind.into(),
             tool: auth.tool,
             input: auth.input,
-            decision: if allow { "allow" } else { "deny" }.into(),
+            decision: decision.into(),
             reason,
         });
         if was_open {
             self.show_next_confirm();
         }
+    }
+
+    // ---- step 8d: rule stages and foreign text ----
+
+    /// Apply the stages of the rules ([`crate::rules`]) to a guardian decision: the extra rules
+    /// (own rules, protected cockpit paths, foreign text while the run `taint_key` is tainted,
+    /// sudo), `sperren` for `outside`/`grey`. What a rule only observed or hinted goes to
+    /// `guard-observed.jsonl`.
+    pub(crate) fn apply_rules(
+        &mut self,
+        tool: &str,
+        input: &serde_json::Value,
+        assessment: Assessment,
+        lane: Lane,
+        taint_key: &str,
+        turn_id: Option<&str>,
+    ) -> Assessment {
+        // a fixed guardian environment means a test: then the default stages, not this
+        // machine's guardian.toml
+        let stages = match (&self.rule_stages, &self.guardian_env) {
+            (Some(s), _) => s.clone(),
+            (None, Some(_)) => crate::rules::Stages::default(),
+            (None, None) => crate::rules::Stages::current(),
+        };
+        let home = match &self.guardian_env {
+            Some(env) => env.home.clone(),
+            None => std::env::var("HOME").unwrap_or_else(|_| "/root".into()),
+        };
+        let mut config_dirs = vec![crate::config::live_config_dir()];
+        let own = crate::config::config_dir();
+        if !config_dirs.contains(&own) {
+            config_dirs.push(own);
+        }
+        let now = self.agenda_now().timestamp_millis().max(0) as u64;
+        let taint = self.taint.get(taint_key, now).cloned();
+        let ctx = crate::rules::Context {
+            home: &home,
+            cwd: None,
+            cockpit: self.cockpit_root.as_deref(),
+            config_dirs,
+            taint: taint.as_ref(),
+        };
+        let extra = crate::rules::extra_hits(&ctx, tool, input, &assessment);
+        if extra.is_empty() && crate::rules::base_rule(&assessment).is_none() {
+            return assessment;
+        }
+        let applied = crate::rules::apply(assessment, extra, &stages);
+        if !applied.seen.is_empty() {
+            let lane_name = crate::lanes::lane_name(lane).to_string();
+            let entries: Vec<crate::rules::Observed> = applied
+                .seen
+                .iter()
+                .map(|s| crate::rules::Observed {
+                    ts_ms: now,
+                    source: "archy".into(),
+                    session: None,
+                    cwd: None,
+                    lane: Some(lane_name.clone()),
+                    turn_id: turn_id.map(str::to_string),
+                    tool: tool.to_string(),
+                    call: crate::rules::call_summary(tool, input),
+                    rule: s.hit.rule.to_string(),
+                    stage: s.stage.de().into(),
+                    would: s.would.de().into(),
+                    did: crate::rules::did_de(s.stage).into(),
+                    reason: s.hit.reason.clone(),
+                })
+                .collect();
+            if let Err(e) = crate::rules::append_observed(self.store.dir(), &entries) {
+                warn!("cannot write {}: {e}", crate::rules::OBSERVED_FILE);
+            }
+        }
+        applied.assessment
+    }
+
+    /// An allowed call: if it brings foreign content into its run, remember that (the run of a
+    /// lane by its turn id, else the conversation).
+    fn note_foreign(&mut self, tool: &str, input: &serde_json::Value, turn_id: Option<&str>) {
+        let home = match &self.guardian_env {
+            Some(env) => env.home.clone(),
+            None => std::env::var("HOME").unwrap_or_else(|_| "/root".into()),
+        };
+        let Some(source) = crate::taint::foreign_source(tool, input, None, &home) else {
+            return;
+        };
+        self.mark_foreign(source, turn_id);
+    }
+
+    /// Step 8e: a tool's result came back that decides by its content (runway: only inbox
+    /// entries from mail are foreign text, [`crate::taint::runway_result_foreign`]).
+    fn note_foreign_result(&mut self, tool: &str, result: &str, turn_id: &str) {
+        let markers = self
+            .agenda
+            .runway
+            .as_ref()
+            .and_then(|s| s.runway())
+            .map(|r| r.config().mail_markers.clone())
+            .unwrap_or_default();
+        let Some(found) = crate::taint::runway_result_foreign(tool, result, &markers) else {
+            return;
+        };
+        self.taint.mark_foreign_tasks(found.uuids);
+        self.mark_foreign(found.source, Some(turn_id));
+    }
+
+    /// Foreign content `source` came into the run of `turn_id` (a lane run), else the
+    /// conversation.
+    fn mark_foreign(&mut self, source: String, turn_id: Option<&str>) {
+        let lane_run = turn_id.filter(|t| self.agenda.run(t).is_some());
+        let key = crate::taint::key_for(lane_run);
+        info!(key, source, "foreign content in the run (step 8d)");
+        let now = self.agenda_now().timestamp_millis().max(0) as u64;
+        // a request's run: the request keeps it for its later runs (they resume this session)
+        if let Some(rid) = lane_run
+            .and_then(|t| self.agenda.run(t))
+            .and_then(|r| r.request_id.clone())
+            && let Ok(mut req) = self.agenda.requests.get(&rid)
+            && req.header.tainted.is_none()
+        {
+            req.header.tainted = Some(format!("ein Lauf las fremden Text ({source})"));
+            if let Err(e) = self.agenda.requests.save_quiet(&req) {
+                warn!(request_id = rid, "cannot mark the request as tainted: {e}");
+            }
+        }
+        self.taint.mark(&key, source, now);
+    }
+
+    /// Whether the run `key` (turn id of a lane run, or [`crate::taint::MAIN`]) has foreign
+    /// content in it. For the mappe (8c): a card proposed by such a run gets
+    /// `origin: external`.
+    pub fn run_is_tainted(&self, key: &str) -> bool {
+        let now = self.agenda_now().timestamp_millis().max(0) as u64;
+        self.taint.get(key, now).is_some()
     }
 
     // ---- snapshots ----
@@ -2799,6 +3182,7 @@ mod tests {
             Event::Hello {
                 role,
                 name: format!("c{id}"),
+                capabilities: Vec::new(),
             },
         );
         let welcome = rx.try_recv().unwrap();
@@ -3006,10 +3390,10 @@ mod tests {
         );
         let tev = drain(&mut t);
         assert!(
-            matches!(&tev[0], Event::PermissionDecision { request_id, allow: true, message: None } if request_id == "a")
+            matches!(&tev[0], Event::PermissionDecision { request_id, allow: true, message: None, .. } if request_id == "a")
         );
         assert!(
-            matches!(&tev[1], Event::PermissionDecision { request_id, allow: false, message: Some(_) } if request_id == "b")
+            matches!(&tev[1], Event::PermissionDecision { request_id, allow: false, message: Some(_), .. } if request_id == "b")
         );
         let sev = drain(&mut s);
         assert_eq!(kinds(&sev), ["action_logged", "action_logged"]);
@@ -3215,6 +3599,74 @@ mod tests {
         }
     }
 
+    /// Step 8: the conversation gets USER.md of the cockpit as `user`; the model's own change of
+    /// a protected path there is asked first, an ordinary file of the cockpit is not.
+    #[tokio::test]
+    async fn cockpit_user_block_and_protected_paths() {
+        let (mut f, _snap) = guard_fixture(false);
+        let cockpit_dir = f._dir.path().join("cockpit");
+        std::fs::create_dir_all(cockpit_dir.join("journal")).unwrap();
+        std::fs::write(
+            cockpit_dir.join("USER.md"),
+            "---\ntype: user\ntitle: \"Max\"\ndata_class: pii\n---\n\n# Max\n\n## Vorgaben\n- Duzen.\n",
+        )
+        .unwrap();
+        let cockpit = Arc::new(crate::cockpit::Cockpit::new(&cockpit_dir, "Europe/Berlin"));
+        f.hub = f.hub.with_cockpit(cockpit);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        send(&mut f.hub, 1, ask("Hallo"));
+        let turn = match &drain(&mut t)[..] {
+            [
+                Event::Think {
+                    turn_id, context, ..
+                },
+            ] => {
+                let user = context.user.as_deref().unwrap();
+                assert!(
+                    user.starts_with("# Max") && user.contains("- Duzen."),
+                    "{user}"
+                );
+                assert!(!user.contains("data_class"), "{user}");
+                assert!(context.user_rev > 0);
+                turn_id.clone()
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        drain(&mut s);
+        let write = |id: &str, rel: &str| Event::PermissionRequest {
+            request_id: id.into(),
+            turn_id: Some(turn.clone()),
+            tool: "Write".into(),
+            input: json!({"file_path": cockpit_dir.join(rel).to_string_lossy(), "content": "x"}),
+        };
+        send(&mut f.hub, 2, write("w1", "USER.md"));
+        let ev = drain(&mut s);
+        let (_, _, question, _) = confirm_request(&ev);
+        assert_eq!(
+            question,
+            "Darf ich „USER.md“ im Cockpit ändern? Das ist ein geschützter Pfad."
+        );
+        // a journal file is no protected path: a change like any other (snapshot, no question)
+        send(&mut f.hub, 2, write("w2", "journal/2026/x.md"));
+        settle(&mut f, 30).await;
+        let d = decisions(&drain(&mut t));
+        assert!(d.iter().any(|d| d.0 == "w2" && d.1), "{d:?}");
+        // Bash that changes a skill asks too; one that only reads does not
+        let mut class_of = |cmd: String| {
+            let input = json!({ "command": cmd });
+            let env = f.hub.guardian_env.as_ref().unwrap();
+            let a = guardian::assess_in(env, "Bash", &input, None);
+            // step 8d: the rule cockpit_protected (stage fragen by default)
+            f.hub
+                .apply_rules("Bash", &input, a, Lane::Main, crate::taint::MAIN, None)
+                .risk
+        };
+        let dir = cockpit_dir.display();
+        assert_eq!(class_of(format!("rm -r {dir}/skills/x")), Risk::Grey);
+        assert_eq!(class_of(format!("cat {dir}/USER.md")), Risk::Read);
+    }
+
     #[tokio::test]
     async fn memory_and_persona_in_context_status_and_switch() {
         let mut f = fixture();
@@ -3356,6 +3808,7 @@ mod tests {
         let turn = think_turn_id(&drain(&mut t));
         f.hub.handle(HubMsg::Action {
             entry: ActionEntry {
+                input_rewritten: None,
                 risk: None,
                 snapshots: Vec::new(),
                 ts_ms: 1,
@@ -3390,6 +3843,7 @@ mod tests {
             Event::Hello {
                 role,
                 name: name.into(),
+                capabilities: Vec::new(),
             },
         );
         drain(&mut rx);
@@ -3987,9 +4441,11 @@ mod tests {
         });
         f.hub.snapshotter = Arc::new(snap.clone());
         f.hub.guardian_env = Some(guardian::Env {
-            home: "/home/uli".into(),
+            home: "/home/emma".into(),
             links: Vec::new(),
-            secret_dirs: vec!["/home/uli/repo/secrets".into()],
+            secret_dirs: vec!["/home/emma/repo/secrets".into()],
+            secret_files: Vec::new(),
+            shield: None,
         });
         f.hub.confirm_timeout = Duration::from_millis(40);
         f.hub.filler_after = Duration::from_millis(40);
@@ -4019,6 +4475,7 @@ mod tests {
                     request_id,
                     allow,
                     message,
+                    ..
                 } => Some((request_id.clone(), *allow, message.clone())),
                 _ => None,
             })
@@ -4065,6 +4522,106 @@ mod tests {
         let turn = think_turn_id(&drain(t));
         drain(s);
         turn
+    }
+
+    /// r6: a thinker that announced `updated_input` gets the search back rewritten to the
+    /// shield; the action log keeps both inputs.
+    #[tokio::test]
+    async fn searches_run_shielded_for_a_thinker_that_can() {
+        let (mut f, _snap) = guard_fixture(false);
+        let prefix = crate::shield::prefix("/home/emma");
+        if let Some(env) = &mut f.hub.guardian_env {
+            env.shield = Some(prefix.clone());
+        }
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let (tx, mut t) = mpsc::unbounded_channel();
+        f.hub.handle(HubMsg::Connect {
+            id: 2,
+            transport: "test",
+            tx,
+        });
+        send(
+            &mut f.hub,
+            2,
+            Event::Hello {
+                role: Role::Thinker,
+                name: "thinker".into(),
+                capabilities: vec![protocol::CAPABILITY_UPDATED_INPUT.into()],
+            },
+        );
+        drain(&mut t);
+        start_turn(&mut f, &mut t, &mut s);
+        send(&mut f.hub, 2, bash_request("a", "grep -r psk ~"));
+        send(&mut f.hub, 2, bash_request("b", "tar czf /tmp/x.tgz ~"));
+        send(&mut f.hub, 2, bash_request("c", "ls ~"));
+        // a long one: the log shortens the rewritten input too
+        send(
+            &mut f.hub,
+            2,
+            bash_request("d", &format!("grep -r {} ~", "a".repeat(6000))),
+        );
+        let ev = drain(&mut t);
+        let upd = |id: &str| {
+            ev.iter().find_map(|e| match e {
+                Event::PermissionDecision {
+                    request_id,
+                    allow,
+                    updated_input,
+                    ..
+                } if request_id == id => Some((*allow, updated_input.clone())),
+                _ => None,
+            })
+        };
+        let (allow, rewritten) = upd("a").expect("decision a");
+        assert!(allow);
+        let rewritten = rewritten.expect("updated_input");
+        assert_eq!(
+            rewritten["command"],
+            crate::shield::wrap(&prefix, "grep -r psk ~")
+        );
+        assert_eq!(upd("b"), Some((false, None)));
+        assert_eq!(upd("c"), Some((true, None)));
+        let log = f.hub.store.read_actions(10).unwrap();
+        let a = log
+            .iter()
+            .find(|e| e.input["command"] == "grep -r psk ~")
+            .unwrap();
+        assert_eq!(a.decision, "allow");
+        assert_eq!(a.input_rewritten.as_ref(), Some(&rewritten));
+        assert!(a.reason.contains("abgeschirmte Suche"), "{}", a.reason);
+        let c = log.iter().find(|e| e.input["command"] == "ls ~").unwrap();
+        assert!(c.input_rewritten.is_none());
+        assert!(upd("d").is_some_and(|(allow, u)| allow && u.is_some()));
+        for e in &log {
+            if let Some(r) = &e.input_rewritten {
+                assert!(
+                    r.to_string().chars().count() < 4500,
+                    "{}",
+                    r.to_string().len()
+                );
+            }
+        }
+    }
+
+    /// r6: without the capability the core judges as if there were no shield (phase A): the
+    /// search is denied, never allowed unshielded.
+    #[tokio::test]
+    async fn no_rewrite_for_a_thinker_without_the_capability() {
+        let (mut f, _snap) = guard_fixture(false);
+        if let Some(env) = &mut f.hub.guardian_env {
+            env.shield = Some(crate::shield::prefix("/home/emma"));
+        }
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        start_turn(&mut f, &mut t, &mut s);
+        send(&mut f.hub, 2, bash_request("a", "grep -r psk ~"));
+        let ev = drain(&mut t);
+        assert!(
+            matches!(&ev[..], [Event::PermissionDecision { request_id, allow: false, updated_input: None, .. }] if request_id == "a"),
+            "{ev:?}"
+        );
+        let log = f.hub.store.read_actions(10).unwrap();
+        assert!(log.iter().all(|e| e.input_rewritten.is_none()));
     }
 
     #[tokio::test]
@@ -4407,6 +4964,170 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn foreign_text_makes_final_and_outward_calls_ask() {
+        let (mut f, _snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        let turn = start_turn(&mut f, &mut t, &mut s);
+        let authorize = |f: &mut Fixture| {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            f.hub.handle(HubMsg::Authorize {
+                tool: "bank_transfer".into(),
+                input: json!({"amount": 500}),
+                declared_risk: Some("final".into()),
+                reply,
+                lane: None,
+                run: None,
+            });
+            rx
+        };
+        // before any foreign text a final module tool runs (after its snapshot)
+        let mut a = authorize(&mut f);
+        settle(&mut f, 20).await;
+        assert!(a.try_recv().unwrap().allow);
+        assert!(!f.hub.run_is_tainted(crate::taint::MAIN));
+        // a letter from the cockpit's inbox comes in
+        send(
+            &mut f.hub,
+            2,
+            Event::PermissionRequest {
+                request_id: "r".into(),
+                turn_id: Some(turn.clone()),
+                tool: "Read".into(),
+                input: json!({"file_path": "/home/emma/cockpit/inbox/2026-12-04-brief.md"}),
+            },
+        );
+        assert_eq!(decisions(&drain(&mut t)), [("r".into(), true, None)]);
+        assert!(f.hub.run_is_tainted(crate::taint::MAIN));
+        drain(&mut s);
+        // now the same tool asks, and says why
+        let mut a = authorize(&mut f);
+        let (_, _, question, _) = confirm_request(&drain(&mut s));
+        assert!(question.contains("fremder Text"), "{question}");
+        assert!(question.contains("inbox"), "{question}");
+        assert!(a.try_recv().is_err(), "waits for the person");
+        settle(&mut f, 80).await;
+        let auth = a.try_recv().unwrap();
+        assert!(!auth.allow, "no answer: denied");
+        let e = f.hub.store.read_actions(20).unwrap().pop().unwrap();
+        assert!(e.reason.contains("rule foreign_text"), "{}", e.reason);
+        drain(&mut s);
+        // an outside call names the foreign text in front of its own question
+        send(&mut f.hub, 2, bash_request("p", "git push"));
+        let (_, _, question, _) = confirm_request(&drain(&mut s));
+        assert!(
+            question.starts_with("Vorher kam ein fremder Text herein")
+                && question.ends_with("Darf ich mit git push hochladen?"),
+            "{question}"
+        );
+    }
+
+    /// Step 8e: reading runway taints nothing; its result taints only with an inbox entry
+    /// (runway has no origin field, so without `mail_markers` the whole inbox is foreign).
+    #[tokio::test]
+    async fn runway_is_trusted_except_its_inbox() {
+        let (mut f, _snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        let turn = start_turn(&mut f, &mut t, &mut s);
+        let tool = "mcp__runway__next_actions_gtd_next_get";
+        send(
+            &mut f.hub,
+            2,
+            Event::PermissionRequest {
+                request_id: "r".into(),
+                turn_id: Some(turn.clone()),
+                tool: tool.into(),
+                input: json!({}),
+            },
+        );
+        assert_eq!(decisions(&drain(&mut t)), [("r".into(), true, None)]);
+        let result = |text: serde_json::Value| Event::ThinkToolResult {
+            turn_id: turn.clone(),
+            tool: tool.into(),
+            result: text.to_string(),
+        };
+        send(
+            &mut f.hub,
+            2,
+            result(json!([{"uuid": "u1", "description": "Angebot", "tags": ["next"]}])),
+        );
+        assert!(!f.hub.run_is_tainted(crate::taint::MAIN));
+        // a surface may not send it
+        send(
+            &mut f.hub,
+            1,
+            result(json!([{"uuid": "u2", "description": "Brief"}])),
+        );
+        assert!(!f.hub.run_is_tainted(crate::taint::MAIN));
+        // an inbox entry comes back: foreign from now on, and its card would be external
+        send(
+            &mut f.hub,
+            2,
+            result(json!([{"uuid": "u2", "description": "Brief"}])),
+        );
+        assert!(f.hub.run_is_tainted(crate::taint::MAIN));
+        assert!(f.hub.taint.is_foreign_source("u2"));
+        assert!(!f.hub.taint.is_foreign_source("u1"));
+    }
+
+    #[tokio::test]
+    async fn observed_rules_run_and_are_written_down() {
+        let (mut f, _snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        start_turn(&mut f, &mut t, &mut s);
+        send(&mut f.hub, 2, bash_request("a", "sudo ls /root"));
+        assert_eq!(decisions(&drain(&mut t)), [("a".into(), true, None)]);
+        let seen = crate::rules::read_observed(f.hub.store.dir());
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].rule, "sudo");
+        assert_eq!(seen[0].source, "archy");
+        assert_eq!(seen[0].lane.as_deref(), Some("main"));
+        assert_eq!(seen[0].would, "fragen");
+        // set to fragen in guardian.toml, it asks
+        f.hub.rule_stages = Some(crate::rules::Stages::from_toml(
+            "[stages]\nsudo = \"fragen\"",
+        ));
+        send(&mut f.hub, 2, bash_request("b", "sudo ls /root"));
+        assert!(drain(&mut t).is_empty(), "waits for the person");
+        let (_, _, question, _) = confirm_request(&drain(&mut s));
+        assert!(question.contains("sudo"), "{question}");
+        assert_eq!(crate::rules::read_observed(f.hub.store.dir()).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn protected_cockpit_paths_ask_in_the_conversation() {
+        let (mut f, _snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        start_turn(&mut f, &mut t, &mut s);
+        f.hub.cockpit_root = Some("/home/emma/cockpit".into());
+        let write = |id: &str, path: &str| Event::PermissionRequest {
+            request_id: id.into(),
+            turn_id: None,
+            tool: "Write".into(),
+            input: json!({"file_path": path, "content": "x"}),
+        };
+        send(&mut f.hub, 2, write("w", "/home/emma/cockpit/USER.md"));
+        assert!(drain(&mut t).is_empty(), "waits for the person");
+        let (_, _, question, _) = confirm_request(&drain(&mut s));
+        assert!(question.contains("USER.md"), "{question}");
+        // the journal is no protected path
+        send(
+            &mut f.hub,
+            2,
+            write("j", "/home/emma/cockpit/journal/2026/2026-12-05.md"),
+        );
+        settle(&mut f, 20).await;
+        assert!(
+            decisions(&drain(&mut t))
+                .iter()
+                .any(|(id, allow, _)| id == "j" && *allow)
+        );
+    }
+
+    #[tokio::test]
     async fn module_tools_are_decided_at_authorize() {
         let (mut f, snap) = guard_fixture(false);
         let mut s = connect(&mut f.hub, 1, Role::Surface);
@@ -4499,7 +5220,7 @@ mod tests {
                 request_id: "r".into(),
                 turn_id: None,
                 tool: "mcp__archentic__restore_from_snapshot".into(),
-                input: json!({"path": "/home/uli/x"}),
+                input: json!({"path": "/home/emma/x"}),
             },
         );
         assert_eq!(decisions(&drain(&mut t)), [("r".into(), true, None)]);
@@ -4792,6 +5513,7 @@ mod tests {
             Event::Hello {
                 role: Role::Surface,
                 name: "late".into(),
+                capabilities: Vec::new(),
             },
         );
         let ev = drain(&mut rx);

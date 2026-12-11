@@ -2,7 +2,7 @@
 //! files back out of them.
 //!
 //! Creating goes through the [`Snapshotter`] trait so the hub can be tested without snapper.
-//! `snapper -c root|home create` works without sudo (`ALLOW_USERS="uli"`). Reading the snapshot
+//! `snapper -c root|home create` works without sudo (`ALLOW_USERS="emma"`). Reading the snapshot
 //! directories is different: `/.snapshots` is readable for the person (ACL), `/home/.snapshots`
 //! only for root, so reading falls back to `sudo -n` when a path is not readable.
 //!
@@ -763,7 +763,7 @@ mod tests {
     const LIST: &str = r#"{"root":[
         {"subvolume":"/","number":0,"default":false,"active":false,"type":"single","pre-number":null,"date":"","user":"root","used-space":null,"cleanup":"","description":"current","userdata":null},
         {"subvolume":"/","number":5,"type":"pre","date":"2026-12-01 08:42:51","user":"root","cleanup":"number","description":"pacman -S tailscale","userdata":null},
-        {"subvolume":"/","number":41,"type":"single","date":"2026-12-01 23:00:00","user":"uli","cleanup":"number","description":"archentic 1a2b3c4d: Bash","userdata":{"archentic":"1a2b"}}
+        {"subvolume":"/","number":41,"type":"single","date":"2026-12-01 23:00:00","user":"emma","cleanup":"number","description":"archentic 1a2b3c4d: Bash","userdata":{"archentic":"1a2b"}}
     ]}"#;
 
     #[test]
@@ -782,16 +782,16 @@ mod tests {
     fn locate_paths() {
         let l = Layout::machine();
         assert_eq!(
-            l.locate(Path::new("/home/uli/x.txt")),
-            ("home", PathBuf::from("uli/x.txt"))
+            l.locate(Path::new("/home/emma/x.txt")),
+            ("home", PathBuf::from("emma/x.txt"))
         );
         assert_eq!(
             l.locate(Path::new("/etc/pacman.conf")),
             ("root", PathBuf::from("etc/pacman.conf"))
         );
         assert_eq!(
-            l.in_snapshot("home", 7, Path::new("uli/x.txt")),
-            PathBuf::from("/home/.snapshots/7/snapshot/uli/x.txt")
+            l.in_snapshot("home", 7, Path::new("emma/x.txt")),
+            PathBuf::from("/home/.snapshots/7/snapshot/emma/x.txt")
         );
         assert_eq!(
             l.in_snapshot("root", 41, Path::new("etc/x")),
@@ -914,7 +914,7 @@ mod tests {
 
     fn entry(n: u64, date: &str, cleanup: &str, desc: &str, userdata: &str) -> String {
         format!(
-            r#"{{"number":{n},"type":"single","date":"{date}","user":"uli","cleanup":"{cleanup}","description":"{desc}","userdata":{userdata}}}"#
+            r#"{{"number":{n},"type":"single","date":"{date}","user":"emma","cleanup":"{cleanup}","description":"{desc}","userdata":{userdata}}}"#
         )
     }
 
@@ -1055,10 +1055,10 @@ mod tests {
     async fn restores_a_deleted_file_from_the_newest_snapshot_that_has_it() {
         let tmp = tempfile::tempdir().unwrap();
         let l = layout(tmp.path());
-        put(&l.in_snapshot("home", 3, Path::new("uli/a.txt")), "old");
-        put(&l.in_snapshot("home", 5, Path::new("uli/a.txt")), "newer");
-        std::fs::create_dir_all(l.in_snapshot("home", 6, Path::new("uli"))).unwrap(); // gone
-        let target = tmp.path().join("home/uli/a.txt");
+        put(&l.in_snapshot("home", 3, Path::new("emma/a.txt")), "old");
+        put(&l.in_snapshot("home", 5, Path::new("emma/a.txt")), "newer");
+        std::fs::create_dir_all(l.in_snapshot("home", 6, Path::new("emma"))).unwrap(); // gone
+        let target = tmp.path().join("home/emma/a.txt");
         let snaps = [
             snap("home", 3),
             snap("home", 5),
@@ -1075,11 +1075,11 @@ mod tests {
     async fn skips_a_snapshot_equal_to_the_current_file_and_moves_it_aside() {
         let tmp = tempfile::tempdir().unwrap();
         let l = layout(tmp.path());
-        let target = tmp.path().join("home/uli/b.txt");
-        put(&l.in_snapshot("home", 4, Path::new("uli/b.txt")), "good");
+        let target = tmp.path().join("home/emma/b.txt");
+        put(&l.in_snapshot("home", 4, Path::new("emma/b.txt")), "good");
         put(&target, "broken!");
         // the snapshot the guardian took right before the restore holds the broken version
-        let fresh = l.in_snapshot("home", 8, Path::new("uli/b.txt"));
+        let fresh = l.in_snapshot("home", 8, Path::new("emma/b.txt"));
         put(&fresh, "broken!");
         let m = std::fs::metadata(&target).unwrap();
         let f = std::fs::File::options().write(true).open(&fresh).unwrap();
@@ -1100,13 +1100,13 @@ mod tests {
     async fn restores_a_folder_and_reports_missing_things() {
         let tmp = tempfile::tempdir().unwrap();
         let l = layout(tmp.path());
-        put(&l.in_snapshot("home", 2, Path::new("uli/dir/x")), "x");
-        put(&l.in_snapshot("home", 2, Path::new("uli/dir/sub/y")), "y");
-        let target = tmp.path().join("home/uli/dir");
+        put(&l.in_snapshot("home", 2, Path::new("emma/dir/x")), "x");
+        put(&l.in_snapshot("home", 2, Path::new("emma/dir/sub/y")), "y");
+        let target = tmp.path().join("home/emma/dir");
         let snaps = [snap("home", 2)];
         restore(&l, &snaps, &target, None, "t").await.unwrap();
         assert_eq!(std::fs::read_to_string(target.join("sub/y")).unwrap(), "y");
-        let missing = tmp.path().join("home/uli/nope");
+        let missing = tmp.path().join("home/emma/nope");
         let e = restore(&l, &snaps, &missing, None, "t").await.unwrap_err();
         assert!(e.contains("is in no home snapshot"), "{e}");
         let e = restore(&l, &snaps, &missing, Some(9), "t")

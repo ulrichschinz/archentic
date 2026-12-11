@@ -64,6 +64,13 @@ pub fn margins(width: i32, height: i32) -> (i32, i32) {
     (side(width), side(height))
 }
 
+/// Step 8: does the stage want the keyboard? Only while a card of the Mappe is shown (its keys
+/// ← Nein, ↑ Anders, → Ja); the surface then takes keys on demand (after a click into it), never
+/// exclusively, so typing elsewhere goes on.
+pub fn wants_keyboard(cards: &[protocol::Card]) -> bool {
+    cards.iter().any(|c| c.kind == protocol::CardKind::Proposal)
+}
+
 /// A rectangle in surface coordinates (px).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -470,5 +477,24 @@ mod tests {
         s.on_stage(0, 3);
         s.on_stage(1, 4);
         assert!(s.browser_fallback_due(false), "a new showing");
+    }
+
+    #[test]
+    fn keyboard_only_for_the_mappe() {
+        let card = |kind| protocol::Card {
+            card_id: "c1".into(),
+            kind,
+            title: None,
+            text: Some("x".into()),
+            items: Vec::new(),
+            page: 0,
+            chosen: None,
+            version: 0,
+            turn_id: None,
+            proposal: None,
+        };
+        assert!(!wants_keyboard(&[]));
+        assert!(!wants_keyboard(&[card(protocol::CardKind::Text)]));
+        assert!(wants_keyboard(&[card(protocol::CardKind::Proposal)]));
     }
 }

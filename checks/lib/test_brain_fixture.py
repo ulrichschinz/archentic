@@ -43,8 +43,14 @@ class FixtureTest(unittest.TestCase):
             self.assertTrue((project / "LOG.md").is_file(), project)
 
     def test_fixture_has_nothing_the_core_writes(self) -> None:
-        for name in bf.NATIVE:
+        # skills/ and templates/ are skipped like by tools/mgmt check, not written by the core
+        for name in bf.NATIVE - {"memory", "skills", "templates"}:
             self.assertFalse((bf.FIXTURE / name).exists(), name)
+        # step 8: memory/ is the cockpit's own folder (like in the person's cockpit, with only a
+        # README); Archy writes memory/archy/ in it
+        self.assertEqual(
+            sorted(p.name for p in (bf.FIXTURE / "memory").iterdir()), ["README.md"]
+        )
         self.assertFalse((bf.FIXTURE / bf.MARKER).exists())
 
     def test_cli_validate(self) -> None:
@@ -125,6 +131,8 @@ class ValidateTest(unittest.TestCase):
         self.write("memory/kaffee.md", "Max trinkt Kaffee schwarz.\n")
         self.write("requests/r1.md", "kein Frontmatter\n")
         self.write("lessons.md", "nichts\n")
+        # a skill has its own front matter (name, description), like in the cockpit
+        self.write("skills/waechter/SKILL.md", "---\nname: waechter\ndescription: x\n---\n")
         self.assertEqual(self.errors(), [])
 
     def test_non_ascii_path(self) -> None:
@@ -161,11 +169,11 @@ class CopyTest(unittest.TestCase):
 
     def test_copy_replaces_an_earlier_copy(self) -> None:
         bf.copy_fixture(self.target)
-        (self.target / "memory").mkdir()
-        (self.target / "memory" / "test.md").write_text("vom Prüflauf\n")
+        (self.target / "memory" / "archy").mkdir(parents=True)
+        (self.target / "memory" / "archy" / "test.md").write_text("vom Prüflauf\n")
         (self.target / "USER.md").write_text("verändert\n")
         bf.copy_fixture(self.target)
-        self.assertFalse((self.target / "memory").exists())
+        self.assertFalse((self.target / "memory" / "archy").exists())
         self.assertEqual(
             (self.target / "USER.md").read_bytes(), (bf.FIXTURE / "USER.md").read_bytes()
         )

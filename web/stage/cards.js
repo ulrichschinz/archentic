@@ -5,6 +5,7 @@
 
 import { markdown } from "./markdown.js";
 import { highlightChanges, snapshotBlocks } from "./docdiff.js";
+import { NO_REASONS, answerEvent, badge, germanDate, keyAnswer, position } from "./mappe.js";
 
 /** Width of the large picture to ask the core for (device pixels, rounded up to 400 px). */
 function bigWidth() {
@@ -331,12 +332,166 @@ class ChoiceView extends View {
   }
 }
 
+/**
+ * A card of the Mappe (step 8): „Karte 2 von 7“, who laid it down, the question, context,
+ * „Bei Ja“, the preview, and three large buttons Nein / Anders / Ja (keys ← ↑ →). Only the
+ * person answers here; the core carries out exactly the card's payload on Ja.
+ */
+class ProposalView extends View {
+  constructor(card, actions) {
+    super(card, actions);
+    this.head = el("div", "prop-head");
+    this.pos = el("span", "prop-pos");
+    this.badge = el("span", "prop-badge");
+    this.head.append(this.pos, this.badge);
+    this.root.insertBefore(this.head, this.title);
+    this.body = el("p", "prop-context");
+    this.ifYes = el("p", "prop-if-yes");
+    this.preview = el("pre", "prop-preview");
+    this.meta = el("p", "prop-meta");
+    const row = el("div", "prop-actions");
+    this.noBtn = this.button("prop-no", "Nein", "←", () => this.answer("no"));
+    this.reviseBtn = this.button("prop-revise", "Anders", "↑", () => this.openChange());
+    this.yesBtn = this.button("prop-yes", "Ja", "→", () => this.answer("yes"));
+    row.append(this.noBtn, this.reviseBtn, this.yesBtn);
+    // optional reasons for „Nein“
+    this.reasons = el("div", "prop-reasons");
+    this.reasons.hidden = true;
+    for (const r of NO_REASONS) {
+      const b = el("button", "prop-reason", r);
+      b.type = "button";
+      b.addEventListener("click", () => this.answer("no", r));
+      this.reasons.append(b);
+    }
+    // „Anders“: say it to Archy, or type it here
+    this.change = el("form", "prop-change");
+    this.change.hidden = true;
+    const hint = el("label", "prop-change-hint", "Was soll anders sein? Sag es Archy oder schreib es hier:");
+    this.changeText = el("textarea", "prop-change-text");
+    this.changeText.rows = 2;
+    hint.htmlFor = this.changeText.id = `change-${card.card_id}`;
+    const send = el("button", "prop-change-send", "Abschicken");
+    send.type = "submit";
+    this.change.append(hint, this.changeText, send);
+    this.change.addEventListener("submit", (e) => {
+      e.preventDefault();
+      this.answer("revise", this.changeText.value);
+    });
+    this.changeText.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        this.answer("revise", this.changeText.value);
+      } else if (e.key === "Escape") {
+        this.closePanels();
+      }
+    });
+    this.status = el("p", "prop-status");
+    this.status.hidden = true;
+    this.root.append(this.body, this.ifYes, this.preview, this.meta, row, this.reasons, this.change, this.status);
+  }
+
+  button(cls, label, key, onClick) {
+    const b = el("button", `prop-btn ${cls}`);
+    b.type = "button";
+    b.append(el("span", "prop-label", label), el("span", "prop-key", key));
+    b.setAttribute("aria-label", label);
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  update(card) {
+    super.update(card);
+    const p = card.proposal || {};
+    if (p.proposal_id !== this.id) {
+      // a new card of the stack: fresh buttons
+      this.id = p.proposal_id;
+      this.busy = false;
+      this.closePanels();
+      this.changeText.value = "";
+      this.status.hidden = true;
+      this.setDisabled(false);
+    }
+    this.pos.textContent = position(p);
+    this.badge.textContent = badge(p);
+    this.body.textContent = card.text || "";
+    this.body.hidden = !card.text;
+    this.ifYes.textContent = p.if_yes ? `Bei Ja: ${p.if_yes}` : "";
+    this.ifYes.hidden = !p.if_yes;
+    this.preview.textContent = p.preview || "";
+    this.preview.hidden = !p.preview;
+    const meta = [];
+    if (p.expires) meta.push(`gilt bis ${germanDate(p.expires)}`);
+    if (p.reversible === "no") meta.push("nicht umkehrbar");
+    this.meta.textContent = meta.join(" · ");
+    this.meta.hidden = meta.length === 0;
+    this.root.classList.toggle("external", p.origin === "external");
+  }
+
+  setDisabled(on) {
+    for (const b of [this.noBtn, this.reviseBtn, this.yesBtn]) b.disabled = on;
+  }
+
+  closePanels() {
+    this.reasons.hidden = true;
+    this.change.hidden = true;
+  }
+
+  openChange() {
+    if (this.busy) return;
+    this.reasons.hidden = true;
+    this.change.hidden = false;
+    this.changeText.focus();
+  }
+
+  answer(what, extra) {
+    if (this.busy || !this.id) return;
+    this.busy = true;
+    this.setDisabled(true);
+    this.closePanels();
+    this.status.hidden = false;
+    this.status.textContent = what === "yes" ? "Wird ausgeführt …" : "Ist angekommen …";
+    if (!this.actions.mappe(answerEvent(this.id, what, extra))) {
+      this.replied({ ok: false, message: "Keine Verbindung." });
+    }
+  }
+
+  /** The core's `mappe_reply` to this page. */
+  replied(reply) {
+    this.status.hidden = false;
+    this.status.textContent = reply.message || "";
+    if (!reply.ok) {
+      this.busy = false;
+      this.setDisabled(false);
+    }
+  }
+
+  key(e) {
+    if (e.target === this.changeText) return false;
+    if (e.key === "Escape") {
+      this.closePanels();
+      return true;
+    }
+    if (e.key === "ArrowDown" && !this.busy) {
+      // the reasons for „Nein“
+      this.change.hidden = true;
+      this.reasons.hidden = !this.reasons.hidden;
+      return true;
+    }
+    const a = keyAnswer(e.key);
+    if (!a) return false;
+    if (a === "revise") this.openChange();
+    else this.answer(a);
+    return true;
+  }
+}
+
 const VIEWS = {
   text: TextView,
   image: ImageView,
   gallery: GalleryView,
   document: DocumentView,
   choice: ChoiceView,
+  proposal: ProposalView,
 };
 
 /** Make the view for a card, or null for an unknown kind. */

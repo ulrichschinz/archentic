@@ -7,12 +7,15 @@
 pub mod brain;
 pub mod brain_export;
 pub mod clock;
+pub mod cockpit;
 pub mod config;
 pub mod dream;
+pub mod guard_hook;
 pub mod guardian;
 pub mod hub;
 pub mod lanes;
 pub mod limits;
+pub mod mappe;
 pub mod mcp;
 pub mod memory;
 pub mod modules;
@@ -20,14 +23,20 @@ pub mod notices;
 pub mod ownfiles;
 pub mod persona;
 pub mod requests;
+pub mod review;
 pub mod risk;
+pub mod rules;
+pub mod runway;
 pub mod session;
 pub mod settings;
+pub mod shield;
 pub mod snapshot;
 pub mod speech;
 pub mod stage;
 pub mod store;
+pub mod taint;
 pub mod transport;
+pub mod waechter;
 pub mod working;
 
 use std::{future::Future, net::SocketAddr, path::PathBuf, time::Duration};
@@ -78,6 +87,8 @@ pub struct Server {
     config: Config,
     tcp: TcpListener,
     unix: UnixListener,
+    /// Step 8: how the Mappe's `runway.*` cards reach runway (none: they fail with a reason).
+    runway: std::sync::Arc<dyn mappe::RunwayClient>,
 }
 
 impl Server {
@@ -88,7 +99,18 @@ impl Server {
             .with_context(|| format!("bind {}", config.addr))?;
         let unix = transport::bind_unix(&config.socket)
             .with_context(|| format!("bind {}", config.socket.display()))?;
-        Ok(Self { config, tcp, unix })
+        Ok(Self {
+            config,
+            tcp,
+            unix,
+            runway: std::sync::Arc::new(mappe::NoRunway),
+        })
+    }
+
+    /// Step 8: the runway client the Mappe's executor uses for `runway.*` cards.
+    pub fn with_runway(mut self, runway: std::sync::Arc<dyn mappe::RunwayClient>) -> Self {
+        self.runway = runway;
+        self
     }
 
     /// The actual TCP address (useful with port 0).
@@ -104,7 +126,12 @@ impl Server {
 
     /// Run until `shutdown` completes, then close everything and remove the socket file.
     pub async fn serve(self, shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
-        let Self { config, tcp, unix } = self;
+        let Self {
+            config,
+            tcp,
+            unix,
+            runway: mappe_runway,
+        } = self;
         let store = store::Store::open(&config.data_dir)?;
         // step 7b: where memory, requests, dreams, handovers and personas live
         let brain = brain::Brain::of(&config);
@@ -112,7 +139,38 @@ impl Server {
             brain.clone(),
             config.agenda.clone(),
         ));
+        // step 8: the person's cockpit, if `cockpit_dir` names one
+        let cockpit = brain.cockpit_dir().map(|dir| {
+            if !dir.is_dir() {
+                warn!(
+                    dir = %dir.display(),
+                    "cockpit_dir is set but is no folder: the brain tools will find nothing"
+                );
+            }
+            std::sync::Arc::new(cockpit::Cockpit::new(dir, &config.timezone))
+        });
         let (handle, rx) = hub::channel();
+        // step 8: requests and reminders also go to runway (the person's task list); the
+        // Mappe's `runway.*` cards use the same connection
+        let runway_stop = CancellationToken::new();
+        let runway = config.runway.clone().map(runway::Runway::new);
+        let mappe_runway: std::sync::Arc<dyn mappe::RunwayClient> = match &runway {
+            Some(rw) => std::sync::Arc::new(runway::MappeRunway(rw.clone())),
+            None => mappe_runway,
+        };
+        // the modules (step 5); created before the hub: the Mappe's executor calls their tools
+        let modules = modules::Modules::new(handle.clone());
+        // step 8: the Mappe (cards in <cockpit>/proposals or <data>/proposals)
+        let mappe = std::sync::Arc::new(mappe::Mappe::of(
+            &config,
+            brain.root(),
+            &brain.dreams_dir(),
+            mappe_runway,
+            std::sync::Arc::new(hub::HubEffects {
+                hub: handle.clone(),
+                modules: modules.clone(),
+            }),
+        ));
         // step 7b: a Syncthing conflict copy in the brain folder is a limit the person sees
         {
             let handle = handle.clone();
@@ -153,7 +211,14 @@ impl Server {
                 &std::env::var_os("PATH").unwrap_or_default(),
             );
             let dirs: Vec<&std::path::Path> = dirs.iter().map(|d| d.as_path()).collect();
-            lanes::Floor::of(tcp.local_addr()?.port(), &config.socket).protect(&home, &dirs)
+            let floor =
+                lanes::Floor::of(tcp.local_addr()?.port(), &config.socket).protect(&home, &dirs);
+            // step 8: nothing changed in the cockpit by file tools, nothing read around the
+            // brain tools (they keep to the data classes)
+            match brain.cockpit_dir() {
+                Some(c) => floor.with_cockpit(c),
+                None => floor,
+            }
         })
         .with_session_fresh_tokens(config.session_fresh_tokens)
         .with_brain(&brain, exporter.clone())
@@ -175,19 +240,43 @@ impl Server {
             data_dir = %config.data_dir.display(),
             timezone = config.timezone,
             brain = %brain.root().display(),
+            cockpit = ?brain.cockpit_dir(),
             conversation_id = hub.conversation_id(),
             version = hub::CORE_VERSION,
             "core starting"
         );
         // step 7: memory and personas, shared by the hub (context, status) and the MCP tools
-        let memory = std::sync::Arc::new(memory::Memory::new(brain.root(), &config.timezone));
+        let memory = std::sync::Arc::new(if cockpit.is_some() {
+            // step 8: memory/archy/ in the cockpit, with its front matter and data classes
+            memory::Memory::in_cockpit(brain.memory_dir(), brain.lessons_path(), &config.timezone)
+        } else {
+            memory::Memory::new(brain.root(), &config.timezone)
+        });
         let personas = std::sync::Arc::new({
             let exporter = exporter.clone();
-            persona::Personas::new(&config.config_dir)
-                .with_dir(brain.personas_dir())
+            persona::Personas::of_brain(&brain)
                 .with_on_change(move || exporter.export_logged("persona changed"))
         });
-        let hub = hub.with_personal(memory.clone(), personas.clone());
+        let hub = hub
+            .with_personal(memory.clone(), personas.clone())
+            .with_mappe(mappe.clone());
+        let hub = match &cockpit {
+            Some(c) => hub.with_cockpit(c.clone()),
+            None => hub,
+        };
+        let hub = match &runway {
+            Some(rw) => {
+                info!(url = rw.config().url, "requests go to runway");
+                let tz = clock::parse_tz(&config.timezone).unwrap_or(chrono_tz::Europe::Berlin);
+                hub.with_runway(runway::spawn(
+                    rw.clone(),
+                    handle.clone(),
+                    tz,
+                    runway_stop.clone(),
+                ))
+            }
+            None => hub,
+        };
         let stage_files = hub.stage_files();
         let hub_task = tokio::spawn(hub.run(rx));
 
@@ -197,7 +286,6 @@ impl Server {
             shutdown: token.clone(),
             allowed_origins: std::sync::Arc::new(config.allowed_origins.clone()),
         };
-        let modules = modules::Modules::new(handle.clone());
         if let Some(dir) = config.modules_dir.clone() {
             tokio::spawn(modules::run(
                 modules.clone(),
@@ -214,6 +302,8 @@ impl Server {
             config.config_dir.clone(),
             memory,
             personas,
+            cockpit,
+            runway,
             token.child_token(),
         );
         // the stage (step 6): its page, its files, and a look at its documents every 500 ms
@@ -305,6 +395,7 @@ impl Server {
             shutdown.await;
             info!("shutting down");
             t.cancel();
+            runway_stop.cancel();
         });
 
         let http = axum::serve(tcp, app).with_graceful_shutdown(token.clone().cancelled_owned());

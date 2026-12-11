@@ -1,0 +1,13 @@
+{
+  "_comment": "Seed of the fake runway (checks/lib/fake_runway.py): invented tasks of Max Beispiel from the test brain. Due dates are relative to the day the fake starts with an empty state (today, tomorrow, -1d …, local time).",
+  "tasks": [
+    {"description": "Rückruf Frau Mustermann wegen Thekenhöhe", "tags": ["next", "@telefon"], "project": "ladenbau-cafe-lindenblatt", "due": "today 16:00"},
+    {"description": "Eichenplatten für die Theke beim Holzhandel bestellen", "tags": ["next", "@computer"], "project": "ladenbau-cafe-lindenblatt", "due": "-1d 12:00"},
+    {"description": "Angebot Küchenregal schreiben", "tags": ["next", "@computer"], "due": "tomorrow 12:00"},
+    {"description": "Lieferung Formatkreissäge: Platz in der Werkstatt freiräumen", "tags": ["next", "@werkstatt"], "due": "+5d 08:00"},
+    {"description": "Steuerberater: Unterlagen für das dritte Quartal", "tags": ["waiting"], "annotations": ["Warten auf: Steuerbüro Beispiel, seit 28.11.2026"]},
+    {"description": "Idee: Wandregal aus Restholz für den Laden", "tags": ["someday"]},
+    {"description": "Schleifpapier Körnung 120 nachkaufen"},
+    {"description": "Fotos vom Ladenbau für die Website sortieren"}
+  ]
+}

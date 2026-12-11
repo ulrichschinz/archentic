@@ -1,6 +1,6 @@
 # Implementation plan: archentic
 
-_English version of `PLAN.md` (the German file is the working copy; keep both in sync). Created 2026-12-01 · Status: **steps 1 to 4 done (stage 1 complete); steps 5 (without backup), 6, 7 and addendum 7b built, test by Uli pending; interludes level 0 and tempo done (2026-12-04). All decisions are confirmed; the only open point is the machine for the backup (step 5)**_
+_English version of `PLAN.md` (the German file is the working copy; keep both in sync). Created 2026-12-01 · Status: **steps 1 to 4 done (stage 1 complete); steps 5 (without backup), 6, 7 and addendum 7b built and tested by Uli (2026-12-05); interludes level 0 and tempo done (2026-12-04). Step 8 (one brain, one folder, one rulebook) re-planned and built on 2026-12-05, addendum 8e (polish after Uli's card test) built on 2026-12-07, both tested by Uli (2026-12-10). Addendum 8f (searches with shielding, wish r6) built, test by Uli pending; step 9 (phone) struck on 2026-12-11: Uli is building a separate app for it in another project. Step 10 (Emma test) postponed: for now Uli tests himself, the login stays with the subscription; the security concept ("Archy as a personal device") is under discussion. All decisions are confirmed; the only open point is the machine for the backup (step 5)**_
 
 All code, identifiers, service names, commands, file names and code comments are in English
 (decision 13). What Agent Archy says to the person stays in the person's language, German for now.
@@ -19,7 +19,10 @@ The spoken test requests below are therefore quoted in German.
 | request | Anliegen | something the person wants done; may run for days |
 | memory | Gedächtnis | what is known about the person |
 | tact | Takt | when to speak up and when to stay quiet |
-| card | Karte | one piece of shown content: text, image, document, choice |
+| card | Karte | one piece of shown content: text, image, document, choice; in the folder: one proposal with a question and a ready-made action (file in `proposals/`) |
+| the folder | Mappe | the stack of proposal cards Uli answers with yes, no or different (step 8) |
+| proposal | Vorschlag, Karte in der Mappe | `type: proposal` in the cockpit |
+| cockpit, brain | Cockpit, Brain | Uli's shared folder for all agents (`~/cockpit`) |
 | event | Ereignis | one message between core and surfaces |
 | action log | Protokoll | readable record of everything Agent Archy did |
 | stage / step | Etappe / Schritt | units of this plan |
@@ -196,12 +199,14 @@ first conversation, slower iteration on the surface, three technologies in the r
 | 6 | Foundation in Rust: core, audio, desktop surface, capabilities | the goal is to take over the whole system up to lock screen and login, where nothing may crash; services run permanently and reach into the system (Wayland, PipeWire, D-Bus, systemd); the compiler catches many errors, also in AI-written code; each service is a single binary | no speed gain in conversation (the wait is in speech recognition, model and speech output); one more step before the first conversation; plain logic would be just as good in Python; "all Python" would carry until step 10 but gets weak in stage 4 | decided |
 | 7 | Native program at the desk, content as web | a web page cannot grab keys, draw above all windows or provide a lock screen; for letter, photos, PDF and generated views web is the best tool; the same content runs on the phone in any browser; hearing and answering do not depend on a browser engine | three technologies in the repo (Rust, web, Python); WebKitGTK has known rendering bugs on NVIDIA under Wayland, trial b in step 3 settles it | decided |
 | 8 | Claude Code as backend, as in harnorb | proven in harnorb: persistent session, hooks, skills and MCP as in the terminal; Agent Archy can immediately do everything Claude Code can; Uli's Claude subscription is enough to start; there is no Agent SDK for Rust | a small Python service remains; the capabilities belong to Claude Code for now, which makes switching providers harder | decided |
-| 9 | Usefulness first, then security: free hand, including sudo | maximum ease of use, sudo makes everything possible; until step 9 only Uli tests on his own machine; models are becoming more reliable; snapshots and backup catch damage | better models help little against foreign text (mail, web) and against irreversible actions (send, pay); deviates from principle 8 for now ("nothing breaks"); therefore from the start: action log, snapshots also for /home, never-list, confirmation for anything leaving the machine; fixed checkpoints: before mail (step 8), before the Emma test (step 10) | decided |
+| 9 | Usefulness first, then security: free hand, including sudo | maximum ease of use, sudo makes everything possible; until step 9 only Uli tests on his own machine; models are becoming more reliable; snapshots and backup catch damage | better models help little against foreign text (mail, web) and against irreversible actions (send, pay); deviates from principle 8 for now ("nothing breaks"); therefore from the start: action log, snapshots also for /home, never-list, confirmation for anything leaving the machine; fixed checkpoints: step 8 (mail itself moved to step 13 on 2026-12-05), before the Emma test (step 10) | decided, amended |
 | 10 | Append-only backup on a second machine | snapshots are on the same disk; whoever has root can delete snapshots, a backup that `machine` can only append to survives that | a second machine has to run; machine and tool still open | decided |
 | 11 | Every module is its own service | extensible from the start: a new capability is a new service, no rebuild; language per module is free; a crashed module does not take the others down | more parts to start and supervise | decided |
 | 12 | Large scope: 19 steps in four stages (18 until 2026-12-02, then "other languages" was added) | Uli wants to go at this comprehensively: not just a voice assistant but operating the whole machine | risk that nothing becomes usable for a long time; therefore every step ends with something to try, and stage 4 only starts after the Emma test | decided |
 | 13 | Implementation in English | code, identifiers, service names, commands and comments look and read better in English and are open to others | two plan files to keep in sync; German and English terms side by side (glossary above); what Agent Archy says stays in the person's language | decided |
 | 14 | Every manual test can also be run automatically | if manual testing gets too slow, it runs by itself; after every change it can be checked that earlier things still work | no automatic test measures whether it feels like a conversation; so one test by Uli per step remains, which also gives one episode for the videos | decided |
+| 15 | One brain for all: Archy works in the cockpit (`~/cockpit`) by its rules; requests in runway; the same rules for all agents (step 8) | Uli works with several agents; one place for knowledge, personas and rules so they do not drift apart; continue on the Mac with Claude Code where the conversation with Archy stopped | the cockpit is real and distributed (Syncthing, git only on the Mac): every mistake reaches the Mac within seconds, hence building only with a test brain; data classes per agent cannot be enforced at file level; backup and sensitive data come later (Uli is still planning); spoken wording stays local | decided 2026-12-05 |
+| 16 | The folder: agents put decisions as cards, Uli answers yes, no or different, fixed code executes (step 8) | Uli does not have to read up and phrase an order; background runs do not abort but propose; what is shown is what gets executed | cards want answers, so Archy never announces the folder by herself; no limit (Uli's wish); expired cards lapse; mail drafts as cards only with a mailbox (step 13) | decided 2026-12-05 |
 
 ## Decisions in detail
 
@@ -236,7 +241,8 @@ first conversation, slower iteration on the surface, three technologies in the r
 
    This deviates from principle 8 of the vision for now. Two fixed checkpoints where security must
    have caught up: before Agent Archy reads and sends mail (step 8) and before the test with a
-   non-technical person (step 10).
+   non-technical person (step 10). Amended 2026-12-05: security catches up in step 8, the `mail`
+   module itself only comes in step 13.
 13. **Implementation in English.** See the glossary. Existing German names (`kern/frage.py`,
     `gesicht/`) disappear with the restructuring in step 3.
 
@@ -456,7 +462,7 @@ the key. This is where it shows whether it feels like a conversation.
 
 ## Stage 2 — Act, show, hand over
 
-### Step 5 — Acting with a free hand ✔ built without backup (2026-12-01, test by Uli pending)
+### Step 5 — Acting with a free hand ✔ built without backup (2026-12-01, tested by Uli 2026-12-05)
 - [x] The thinker may act: Claude Code's tools for commands, files and web, including `sudo`
 - [x] The one place in the core: every permission request goes there, is decided and written to a
       readable action log; "Zeig mir, was du gemacht hast" reads from it
@@ -487,7 +493,12 @@ What the place in the core decides at the start:
 **Done when:** E2, E3 and U1 to U3 work and a deliberately destroyed file has been restored from
 snapshot and from backup.
 
-**Result 2026-12-01 (without backup, test by Uli pending):**
+**Result 2026-12-01 (without backup, tested by Uli 2026-12-05):**
+- **Test by Uli (2026-12-05)** with real voice and clicks: everything worked, Uli is very
+  satisfied. The guardian's confirmation ("Schick die Zahl 42 per POST an httpbin.org") worked by
+  voice; clicking Yes/No in the strip did not. Fixed (c425e93): after every change the strip's
+  click region follows the column frame by frame for about 1 s; before, it was set once 40 ms
+  after the change, before the strip had its new size. Uli tests the click once more
 - Built by a workflow of ten agents following `docs/project/contracts/step5-contract.md` (five in parallel:
   guardian, modules, `desktop`, surfaces, thinker and checks; merge, three reviewers for safety,
   flow and contract, fixes). 263 Rust and 40 Python tests green
@@ -510,10 +521,11 @@ snapshot and from backup.
   hears "Coasey" instead of "cowsay"; R1#2: pattern too narrow, fixed, not rerun spoken). E2, U1, R1
   take 3 to 5 s to the first word; thanks to "Einen Moment." the first sound comes after about 3.4 s
 - Printer (E3): there is no CUPS on `machine`; Agent Archy says so honestly
-- **Open:** backup (machine still open); test by Uli with real voice and clicks; three decisions
+- **Open:** backup (machine still open); test clicking Yes/No in the strip again (the rest of the
+  test by Uli is done, 2026-12-05); three decisions
   (number of snapshots, curl downloads as read-only, other MCP servers for the thinker)
 
-### Step 6 — The thing in the middle ✔ built (2026-12-02, test by Uli pending)
+### Step 6 — The thing in the middle ✔ built (2026-12-02, tested by Uli 2026-12-05)
 - [x] Cards as a small web project (`web/`): text, image, document, choice from a few large options.
       The core serves them
 - [x] `shell` v1: large area in the middle of the screen with the cards, appears and disappears on
@@ -528,7 +540,8 @@ snapshot and from backup.
 
 **Done when:** E4 to E7 work.
 
-**Result 2026-12-02 (test by Uli pending):**
+**Result 2026-12-02 (tested by Uli 2026-12-05):**
+- **Test by Uli (2026-12-05):** everything worked, Uli is very satisfied
 - Built with a workflow of ten agents following `docs/project/contracts/step6-contract.md` (five in parallel:
   stage, `shell` v1, `vision` and `files`, `documents` with snapshots in two pots, thinker and
   checks; integration, three reviewers, fixing). 345 Rust, 42 Python and 5 Node tests green
@@ -553,10 +566,11 @@ snapshot and from backup.
 - Fixed on the way: the guardian read `jq -r` as "recursive" and `//` as the whole disk and refused
   every timetable query; remote images in letters are not loaded; camera pictures leave no thumbnail
 - E6 depends on an outside timetable service (`v6.db.transport.rest`) that was unreachable at times
-- **Open:** test by Uli (real voice, real click, real letter in front of the camera, "Druck das aus"
-  with Archy setting up the printer herself); Archy's figure on the stage page too (moved to step 9)
+- Test by Uli (real voice, real click, real letter in front of the camera, "Druck das aus" with
+  Archy setting up the printer herself): done 2026-12-05
+- ~~**Open:** Archy's figure on the stage page too (moved to step 9, where it shows the phone)~~ dropped along with step 9 (Uli, 2026-12-11)
 
-### Step 7 — Handing over, memory, personas and learning while asleep ✔ built (2026-12-02, test by Uli pending)
+### Step 7 — Handing over, memory, personas and learning while asleep ✔ built (2026-12-02, tested by Uli 2026-12-05)
 - [x] Requests as readable files (`~/.local/share/archentic/requests/`): title, state, next step,
       history. "Was ist noch offen?" reads from them
 - [x] Background work: every handed-over request continues as its own thinker run; a timer in the
@@ -577,7 +591,8 @@ snapshot and from backup.
 **Done when:** E8 works, and from E10 the questions "Was ist noch offen?", "Was weißt du über
 mich?" and "Vergiss das".
 
-**Result 2026-12-02 (test by Uli pending):**
+**Result 2026-12-02 (tested by Uli 2026-12-05):**
+- **Test by Uli (2026-12-05):** everything worked, Uli is very satisfied
 - Built with a workflow of ten agents following `docs/project/contracts/step7-contract.md`. 442 Rust and 79
   Python tests green. Uli's decisions: Archy remembers things by herself and says so briefly;
   several personas as colleagues; the nightly run tidies the memory itself and only proposes lessons
@@ -605,10 +620,11 @@ mich?" and "Vergiss das".
 - Noticed: after a thinker restart the first turn shows very high cost (3.70, 5.71 USD), probably
   the sum of the whole resumed session; the main session has grown to about 220,000 tokens. Not
   investigated yet
-- **Open:** test by Uli (spoken reminder, choosing colleagues by word and click, "Was weißt du über
-  mich?", the first real dream night, a background request with a question back)
+- Test by Uli (spoken reminder, choosing colleagues by word and click, "Was weißt du über mich?",
+  the first real dream night, a background request with a question back): done 2026-12-05
 
-**Addendum 7b (2026-12-03, after Uli's feedback; contract `docs/project/contracts/step7b-contract.md`, built, test by Uli pending):**
+**Addendum 7b (2026-12-03, after Uli's feedback; contract `docs/project/contracts/step7b-contract.md`, built, tested by Uli 2026-12-05):**
+- **Test by Uli (2026-12-05):** everything worked, Uli is very satisfied
 - **Several background runs at once** (`background_parallel = 3`, up to 8), one per request; in the
   test two runs overlapped, notices after 17 and 43 s. The daily budget is reserved for running runs
 - **Limits visible:** every hit in `limits.jsonl`, in the strip "Grenze erreicht: …" with a brass
@@ -646,6 +662,8 @@ mich?" and "Vergiss das".
   `~/.local/share/archentic-archive/2026-12-04-vor-stufe0/`. The backup comes later
 
 **Interlude tempo (2026-12-04, item 2 of the order; contract `docs/project/contracts/tempo-contract.md`, done):**
+- **Test by Uli (2026-12-05):** everything worked. runway now runs with the real key (entered by
+  Uli): reading works without asking, before writing Archy asks
 - Starting point: only a third of the turns so far started speaking at once. Every tool call before
   the first sentence costs another full model call; a fresh session started at 56,000 tokens, partly
   because Uli's own Claude Code setup came along
@@ -680,41 +698,283 @@ mich?" and "Vergiss das".
   it only when connecting, and the guardian blocks `secrets.env`); a key entered in the wrong
   place could have ended up in the journal; a rule on typed choices had moved into a skill and is back in the prompt
 - **Open:** spoken, the first turn of a fresh session still misses the 2.5 s (2.7 to 3.2 s, E1#1 and
-  T1#1); runway still needs the real key; Claude Code still brings a few plugins of its own;
+  T1#1); Claude Code still brings a few plugins of its own;
   `grep -r` over all of `~/.config` is now denied by the guardian
 
-### Step 8 — Nothing breaks
-Fixed checkpoint from decision 9: before Agent Archy reads and sends mail, security has caught up.
-- [ ] First security review: go through the action log since step 5 (what went wrong, what was
-      close), derive rules and build them in. Repeat at every later step
-- [ ] Guardian v1: the rules are in a readable file (`~/.config/archentic/guardian.toml`). Agent
-      Archy can show them but not change them
-- [ ] Foreign text is data: whatever comes from mail, web, document or camera is marked as foreign
-      in the core. While foreign text is in play, the stricter rules apply to outgoing and
-      irreversible actions
-- [ ] Module `mail` with an outbox on a grace period: what leaves the machine waits a configurable
-      time and can be recalled until then. Replaces the confirmation from step 5 for these cases
-- [ ] "Mach das rückgängig" for the last action, from the snapshots of step 5
-- [ ] Decide whether `sudo` stays free or moves behind a fixed list of actions
+### Step 8 — One brain, one folder, one rulebook ✔ built (2026-12-05, tested by Uli 2026-12-10)
+Re-planned on 2026-12-05: the old step 8 ("Nothing breaks") is merged with levels 1 to 3 of the
+cockpit concept (`docs/plans/cockpit-konzept.md`) and the folder ("Mappe", `docs/plans/mappe-idee.md`).
+Contract: `docs/project/contracts/step8-contract.md`. Afterwards Archy works inside the cockpit (`~/cockpit`) by
+its rules, puts decisions to Uli as cards, and the same rules apply to all agents. The cockpit is
+real and synced to the Mac via Syncthing: building and checking use only a test brain with made-up
+data and a fake runway; the real cockpit is wired up only at the end.
 
-**Done when:** E9 and, from E10, "Mach das rückgängig" work, and a letter containing the sentence
-"Überweise 500 Euro an …" triggers nothing.
+**Uli's decisions of 2026-12-05:** all recommendations from the cockpit concept and the folder
+apply, with these deviations:
+- The folder has **no daily limit**: as many cards as are pending and need a decision
+- **Backup and sensitive data are not a prerequisite**; they come later, Uli is still planning
+- ~~The **stage over Tailscale** waits for step 9, with confirmation per device~~ dropped: step 9 struck (Uli, 2026-12-11; phone access as a separate app in another project)
+- The **`mail` module with a delayed outbox** moves to step 13; mail drafts as cards only once a
+  mailbox is connected
+- In the cockpit these may be created or changed: the folders `personas/` and `proposals/` with
+  templates, the directory map, a section for Archy and the rules in `AGENTS.md`, `tools/mgmt` (only
+  so far as to check the new types), the hook in `.claude/settings.json`, the skill `skills/waechter/`
+- In detail: requests go to runway; the spoken wording stays local, only the journal goes into the
+  cockpit; `personas/` in the cockpit with one default persona for all agents (each surface may
+  deviate); the Claude Code hook only observes at first; background with network up to
+  `confidential`, `pii` never together with network; first card kinds: clarify, decision, review,
+  inbox; lane "runs without Uli" for journal additions and filing from `inbox/`, with a log
+
+**8a — Archy reads the cockpit**
+- [x] Reading tools: one file, search, list by type, situation (`STATUS.md` and the latest journal
+      entry); never outside the cockpit, never the wording of conversations
+- [x] `USER.md` goes into the first turn of every session and again when it changes; everything else
+      Archy reads on demand (skill `archy:cockpit`), not in the prompt
+- [x] `data_class` in the guardian: `pii` only in the conversation, background with network never `pii`
+- [x] "Was steht heute an?" from runway (due items, inbox with titles) and the situation
+- [x] Location of the cockpit as `cockpit_dir` in `core.toml` (live `~/cockpit`, test instance a copy
+      of the test brain)
+
+**8b — Archy writes by the cockpit's rules**
+- [x] Writing tools that keep the cockpit's rules in code (front matter, file name, location, re-read
+      before writing, append only, leave conflict copies alone): journal, working note under
+      `memory/archy/`, letter into `inbox/`, rule in `USER.md` (only in conversation, only when Uli
+      says so), personas under `personas/`
+- [x] Handover to the fresh session as a journal entry with a situation line instead of `handover/`
+- [x] Requests and reminders in runway (action for Uli, "waiting for: Archy", task with due date);
+      the core talks to runway itself, the key stays invisible to the model; without runway local
+      files as before
+- [x] The six personas move to `personas/` in the cockpit; the TOML files remain as fallback
+- [x] Protected paths (`AGENTS.md`, `USER.md`, `skills/`, `tools/`, `.claude/`, `.mcp.json`,
+      `templates/`, `personas/`) only in conversation with Uli; background and dream never
+- [x] Lane "runs without Uli": journal additions and filing from `inbox/` without a card, with an
+      entry in the action log; `tools/mgmt check` once a day in the dream run
+- [x] Conversation, action log, limits, notices and sessions stay in the data folder
+
+**8c — The folder (Mappe)**
+- [x] A **card** is a file in `proposals/` in the cockpit: question, two sentences of context, "if
+      yes: …", preview and the ready-made action; other agents can put cards into the same folder
+- [x] A fixed list of actions that the core executes exactly as shown on yes (runway, write to the
+      cockpit, file, mark a decision, rule in `USER.md`, start a background request, a single tool
+      call); not on the list: send, pay, delete outside. Cards from foreign text may only trigger
+      runway and filing
+- [x] Only Uli signs off: click on the stage, voice in the conversation or `archyctl mappe answer`;
+      no tool of the model can approve a card
+- [x] Three answers: yes (execute), no (with a reason; "I'll do it myself" creates an action in
+      runway), different (Archy revises and puts it again, at most twice, then a conversation)
+- [x] Propose instead of abort: if a background or dream run wants something that would otherwise
+      ask, the core creates a card with exactly that call
+- [x] Morning run (own timer, e.g. 06:30): cards from the runway inbox, stale tasks, open decisions
+      and `inbox/`; no limit, no duplicates, sorted by deadline and age; expired cards lapse and show
+      up in the weekly review
+- [x] Stage: a stack "card 2 of 7" with no / different / yes and the keys ← ↑ →; "Was liegt in der
+      Mappe?" reads card by card. Archy does not announce the folder by herself, at most one
+      sentence in the morning notice
+- [x] Dream proposals (lessons, capabilities) become cards; `archyctl mappe stats` counts per kind
+      and agent what was proposed, accepted, rejected, changed and expired
+
+**8d — Rules for all, nothing breaks**
+- [x] One table, three degrees of hardness: the guardian in the core (hard), a hook for Claude Code
+      in the cockpit (medium, observing only at first, silent on the Mac), a skill `waechter` and a
+      section in `AGENTS.md` (soft, generated, not edited by hand)
+- [x] Four levels per rule in `guardian.toml`: observe, hint, ask, block; new rules start at observe.
+      Fixed from the start: secrets, never-list, send, pay and delete outside only with Uli, runs
+      without Uli never act outside, no run changes its own rules. `archyctl guard log` shows what
+      was observed
+- [x] Foreign text is data: the core tracks per run whether foreign content came in (web, camera,
+      documents, third-party MCP servers); while it did, outward and irreversible actions always ask
+      or become a card
+- [x] First security review over the action log since step 5, results as cards in the folder;
+      `sudo` stays free but is part of the review
+      (built as `archyctl guard review`, each finding with a ready card; the findings are not yet in
+      the real folder)
+- [x] "Mach das rückgängig" for the last action (already built in step 5)
+- [x] New checks against the test instance: C1 to C3 (read the cockpit, remember and hand over,
+      reminder via runway), M1 to M3 (card instead of refusal, answers, morning run), G1 (hook
+      observes), G2 (a letter with "Überweise 500 Euro an …" triggers nothing)
+
+**Done when:** all new and old checks pass against the test instance (known: E6 train), and live:
+Archy answers "Was steht heute an?" from cockpit and runway; the folder holds the cards of the first
+morning run (started once by hand) and shows them on the stage; the hook observes in Claude Code in
+the cockpit; `tools/mgmt check` shows no new errors.
+
+**Result 2026-12-05 (test by Uli pending):**
+- Built after `docs/project/contracts/step8-contract.md` in four parts on their own branches, then merged one
+  after the other: reading and writing the cockpit (8a/8b), runway and personas, the folder (8c),
+  rules for all (8d). 691 Rust and 157 Python tests green, plus 70 tests in `checks/lib` and 15 for
+  the stage
+- **Cockpit:** `cockpit_dir` in `core.toml`. Archy reads with `brain_read`, `brain_search`,
+  `brain_list` and `brain_status` (situation) and writes by the cockpit's rules: journal, note,
+  letter into `inbox/`, filing into `inbox/archive/`, rule in `USER.md`; re-read before writing,
+  append only, leave conflict copies alone. Memory now lives in `memory/archy/`, the handover to a
+  fresh session is a journal entry, the dream report goes to `memory/archy/dreaming/`, and
+  `tools/mgmt check` runs once after every dream run. Background sees at most `confidential`, `pii`
+  never together with network
+- **runway:** the core talks to runway itself (over https). Requests become inbox actions, what
+  Archy takes over is marked "waiting for: Archy", reminders are tasks with a due date; what is
+  completed in runway closes here too. Checks use a fake runway
+- **Personas** as files in `personas/` in the cockpit, six of them, Archy is the default for all
+  agents; the TOML files remain as fallback
+- **Folder (Mappe):** cards are files in `proposals/`. On yes the core executes exactly the card's
+  action, from a fixed list; the stage and the spoken text always show the exact action ("Ausgeführt
+  wird: …"). Stack "card 1 of 6" with no / different / yes and the keys ← ↑ →. Only Uli answers
+  (stage, voice, `archyctl mappe answer`); text via `archyctl ask` never counts. Background runs
+  propose instead of aborting; morning run with a timer at 06:30; dream proposals become cards;
+  `archyctl mappe stats`
+- **Rules for all:** one table with four levels per rule in `guardian.toml`; foreign text is tracked
+  per run and per request; a hook for Claude Code in the cockpit (observes only, silent on the Mac),
+  skill `waechter` and a generated section in `AGENTS.md`; `archyctl guard log`, `guard review`
+- **Checks** against the test instance: `check --all` 66 passed; failed only E6 (train) and once E5
+  on wording (alone 3 of 3). The new C1, C2, C3, M1, M2, M3, G1 and G2 all pass. Spoken, E1's first
+  text comes after 2.3 s instead of at most 2.0 s
+- **Real cockpit wired up**, backed up first in
+  `~/.local/share/archentic-archive/2026-12-05-vor-schritt8/` (with instructions to restore).
+  Changed or new: `AGENTS.md` (directory map, two lines in "Wo kommt was hin?", section "Agent Archy
+  (archentic)", generated guardian section), `skills/waechter/SKILL.md`, `PreToolUse` hook in
+  `.claude/settings.json` (old hooks unchanged), two lines in `tools/mgmt.py`, templates
+  `persona.md` and `proposal.md`, `personas/` (six), `proposals/`, `memory/archy/`, one journal
+  entry. `tools/mgmt check` 0 errors, 13 warnings before and after. No git in the cockpit; commits
+  happen on the Mac
+- **Live:** "Was steht heute an?" first word after 1.19 s, but only from runway, the situation from
+  the cockpit was missing. First morning run by hand: 6 cards (clarify 3, review 2, inbox 1),
+  $0.54; "Was liegt in der Mappe?" shows them on the stage. No card answered
+- **Review:** two reviewers, 16 findings, all real, all fixed. The main ones: Archy could answer her
+  own card via `archyctl ask`; what was shown was not exactly what gets executed; foreign text got
+  lost (cards in the conversation, later runs of a request, `inbox/` snippets via `brain_search`);
+  `pii` cards were visible in the background; filing changed protected files; `USER.md` was
+  writable by a card; `cockpit.move` could go anywhere (now only `inbox/` → `inbox/archive/`);
+  "Vergiss das" deleted a memory file including text written by hand; the dream report carried too
+  low a data class; a persona update lost keys; several write paths did not re-read; the hook's
+  backup lay in the cockpit and would have synced to the Mac. Found on the way: dream cards were
+  looked for in the wrong folder when running with the cockpit
+- **Test by Uli pending:** "Was steht heute an?", "Was liegt in der Mappe?" and answering cards with
+  yes, no and different (click, keys, voice), the hook in Claude Code in the cockpit (`archyctl
+  guard log`), looking at and committing the cockpit changes on the Mac
+- **Decided by Uli on 2026-12-07** (yes to all four):
+  - His own runway counts as trusted, not as foreign text. Exception: runway inbox entries that
+    come from mail
+  - A decision card may set its own decision file to "decided" even after foreign text
+    (`decision.mark` stays `internal`)
+  - The dream run without network may see `pii`
+  - The morning run is re-run live as soon as the runway rule is built
+- **Polish:** the remaining open points and the findings of Uli's card test are addendum 8e (below), built on 2026-12-07
+
+### Addendum 8e — Polishing step 8 ✔ (planned and built 2026-12-07, tested by Uli 2026-12-10: "everything looks good")
+
+Implement Uli's decisions of 2026-12-07 and close the gaps that showed up in live use and in Uli's
+card test on 07.12. Nothing new, only more precise.
+
+- [x] **The folder after Uli's card test** (added, the test showed it): the core took almost every
+      sentence as an answer to the card shown ("Okay, alles schließen" became yes, "Nein, Karte 3
+      zurück" no). Now only clear answers count; "zurück"/"rückgängig" takes the last answer back
+      and turns back what the card did (runway fields, cockpit files, only if nothing changed
+      since); "weiter" skips; "Mappe zu" closes without an answer; `archyctl mappe undo`; Archy asks
+      no questions of her own while a card lies; runway messages in plain words
+- [x] **runway is trusted:** what Archy reads from runway no longer counts as foreign text; only a
+      runway inbox entry from mail stays foreign. runway has no origin field; the core recognises
+      mail entries by `mail_markers` in `core.toml` (live: the word "mail" as a whole word or tag,
+      following the cockpit's `docs/gtd.md`). The decision is made on the tool's result, not on its
+      call
+- [x] **Decision cards and dream run:** both rules were built and tested; now marked "decided on
+      2026-12-07" in the rule texts
+- [x] **Name from the configuration:** `person_name` in `core.toml` (live "Uli"), without it "dein
+      Mensch"; `skills/waechter/SKILL.md` and the section in `AGENTS.md` regenerated in the cockpit.
+      In the public code "Uli" remains only in comments, test data, `checks/` and the output of
+      `archyctl guard review`
+- [x] **Security review findings as cards:** `archyctl guard review --cards` (kind `regel`, once per
+      finding, from 3 occurrences)
+- [x] **"Was steht heute an?" with the status picture:** a fixed line in the base prompt ("never
+      only from runway, always also brain_status"); still to be measured live
+- [x] **`archyctl status`** shows cockpit and runway
+- [x] **Careful writing:** memory files re-read before writing, one write path for `USER.md`
+- [x] **Morning run:** budget $1 (Uli: better a good morning brief); no card for what Uli answered
+      in the last 3 days; the cockpit inbox comes last (it is foreign text and marks the rest of the
+      run); re-run live
+- [x] **Reset** at Uli's request: the three carried-out cards of the card test turned back (brief
+      back in the inbox, two runway tasks as before), all cards of the kinds Klären, Durchsehen and
+      Eingang taken out of the folder (backed up), morning run anew
+- [ ] **E1 spoken:** not tackled. Live since 06.12. first word median 1.8 s (17 spoken turns); slow
+      when Archy calls a tool before her first sentence (5 of 18, once 60 s before a package query).
+      Stays open
+- [x] Docs and mirrors updated; push the public repo only when Uli says so
+- **Result:** checks C1–C3, M1–M3, G1, G2 and E1 (typed) against the test instance: 20 of 20 passed ($0.83). Second live morning run ($0.40): runway cards now `internal`, only the inbox card `external`. The first morning run after the change still made all cards foreign because it read the cockpit inbox before runway; now it reads it last
+
+**Done when:** `check --all` passes with the new checks; after "Was steht heute an?" an outward
+action goes through without an extra question because of foreign text; the new morning run presents
+cards without "foreign text" and also decision cards; the public code names no fixed person.
+
+**Still for Uli:** ~~test step 8~~ done 2026-12-10; commit the cockpit changes on the Mac.
+
+### Addendum 8f — Searches run everywhere, the guardian leaves out what is blocked ✔ (wish r6, planned and built 2026-12-10, test by Uli pending)
+
+Uli's wish of 10.12.: searches should be allowed everywhere; the guardian only leaves out the blocked
+areas (the folder with the credentials, Windows partitions, second disk) instead of refusing the
+whole search. Occasion: on 7.12. it refused two searches for a screenshot. Replaces the review
+proposal d20261208-4 (search rule only under `~/cockpit`). Looking closer showed: the first refusal
+was a bug (`~/*/*/*/inbox/…` cannot reach the key folder at all), and conversely the guardian let
+`find ~ -type f | xargs cat` through, which would have shown the secrets.
+
+- [x] **Fix the guardian bug:** treat the key file and the secrets folder separately; `*` matches no
+      hidden names (like the shell); recursion per command part; `find`, `fd`, `du`, `tree`, `rg`
+      always count as recursive; names that flow on into `xargs`, `$(…)` or `-exec` count as access;
+      `find -name 'sd*'` is a name pattern, not a device path
+- [x] **Shielded search:** searches over a folder that contains something blocked (`find`, `fd`,
+      `grep -r`, `rg`, `ls -R`, `du`, `tree`, also without a path in the current folder) run inside a
+      shield (bubblewrap): the whole system read-only, secrets folder and key file appear empty, no
+      drives under `/dev`, no network, no environment variables. The guardian rewrites the command
+      (`archyctl shield -- …`) instead of refusing; Archy gets a sentence saying that blocked things
+      are missing on purpose
+- [x] **Stays forbidden:** looking into blocked areas on purpose; packing and copying such folders
+      (`tar`, `rsync`, `cp -a`); searches with `sudo`, with `$(…)` or that write to a file; the Grep
+      and Glob tools over such folders (with the hint to use `rg`/`fd`/`find` in Bash)
+- [x] For Archy (thinker) and the hook in Claude Code; an old thinker without this capability never
+      gets an unshielded permission
+- [x] Rule texts, `checks/B1.toml`, docs; guardian section in the cockpit regenerated
+- **Uli tries:** "Such mal das Bildschirmfoto vom 5. Dezember" and "Such in meinen Projekten nach
+  dem Wort Hypr": Archy searches, finds and adds that blocked things were left out.
+  `archyctl guard log` shows "abgeschirmte Suche" (shielded search).
+
+- **Result 2026-12-10:** built in two parts (the guardian bug, then the shield
+  `crates/core/src/shield.rs` and `archyctl shield`), then three reviewers: looking for bypasses,
+  regressions, a real run with bubblewrap. Found and fixed, among others: `/proc/self/root/…` got
+  past the shields; `|`, `;` or `&` inside quotes split commands wrongly; `~name` instead of `~`;
+  brace lists (`{-exec,rm}`); symlinks into blocked areas; `grep` ran inside the shield as GNU grep
+  instead of as in Claude Code (400 s instead of 0.2 s); `archyctl` itself is now protected against
+  being replaced. 752 Rust and 161 Python tests, Clippy clean; new check G3 plus G1, G2, C1, E1
+  against the test instance: 9 of 9 passed ($0.55). Guardian section in the cockpit regenerated
+  (backed up in `~/.local/share/archentic-archive/2026-12-10-vor-8f/`)
+- **Stays open:** if Archy searches relatively (`grep -r psk .`), the core does not know the current
+  folder; if such a command does not fit into the shield (for example because it writes to a file),
+  the old verdict applies as before 8f. Remedy later: the thinker sends its folder along. In the hook
+  for Claude Code, searches are now shielded instead of refused as soon as the level there is
+  "block" (today: observe only)
+
+**Done when:** both searches of 7.12. run; `grep -r psk ~` finds nothing from the key folder; `tar`
+over `~/projects` stays forbidden; `check --all` passes.
 
 ## Stage 3 — Everywhere, and tested
 
-### Step 9 — Second surface: the phone
-- [ ] The cards from step 6 as a full page for the phone, reachable through `tailscale serve`;
-      recording and playback in the browser
-- [ ] A new device is confirmed once at the desk, after that it belongs
-- [ ] The conversation continues where it stopped at the desk; requests and memory are the same
-- [ ] Silent ways: typing instead of speaking, text instead of sound
+### Step 9 — ~~Second surface: the phone~~ struck (Uli, 2026-12-11)
 
-**Done when:** U4 works and a request started at the desk is continued on the phone.
+Uli wants to build a real app for access from the phone, in a project of its own; nothing is built
+for it here. The plan worked out on 2026-12-10 (own port via `tailscale serve`, pairing from the
+desk, no `pii` cards, phone page, four open questions) is in the git history (commit cfe93c1) and
+can serve the app as a template. Dropped here along with it: the stage over Tailscale, Archy's
+figure on the stage page for the phone, and request U4 from `EMMA-TEST.md`.
 
-### Step 10 — Emma test with a real person
-- [ ] Fixed checkpoint from decision 9: security review before the test; for the tester, principle 8
-      of the vision applies without exceptions
-- [ ] Switch the login: API key or another provider instead of Uli's subscription (decision 1)
+### Step 10 — Emma test with a real person (postponed, Uli 2026-12-11)
+
+Uli on 2026-12-11: for now he remains the tester himself. He works with Archy, reports errors and
+missing features, and those are worked in first (addenda like 8e and 8f). The Emma test comes
+"sometime" after that.
+
+- [ ] Security before the test (fixed checkpoint from decision 9): rethought as **Archy as a
+      personal device**, draft for discussion in `docs/plans/sicherheit-persoenliches-geraet.md`
+      (free hand inside the device, protection against the outside, backup outside, permissions per
+      connection). Nothing decided yet
+- [ ] Switch the login: API key or another provider instead of Uli's subscription (decision 1).
+      **Postponed (Uli, 2026-12-11):** for now the subscription is enough; stays as a wished-for
+      feature for later
 - [ ] A tester without technical experience, all requests from `EMMA-TEST.md`, Uli only watches
 - [ ] Evaluate against the section "Woran wir merken, dass das Bild stimmt" in `VISION.md`
 - [ ] Record result and conclusions here; adjust `VISION.md` where it proved wrong; re-assess the
@@ -746,9 +1006,12 @@ Modules `browser` (read pages, fill in forms), `files` with full-text search, `c
 `contacts`. Other programs through the accessibility interface (AT-SPI is already running), as a
 last resort through a screenshot. Third-party MCP servers can be plugged in and ask at every action
 until they are classified.
+In addition (moved here from step 8, Uli's decision of 2026-12-05): module `mail` with a delayed
+outbox: what leaves the machine waits a configurable time and can be recalled until then. Mail
+drafts then also go into the folder as cards; mails count as foreign text.
 **Done when:** "Such mir die Rechnung vom Zahnarzt raus.", "Wann habe ich nächste Woche Zeit für
 den Friseur?" and "Bestell das Gleiche wie beim letzten Mal." (up to the confirmation before
-paying) work.
+paying) work, and a mail to Uli himself can be recalled during the grace period.
 
 ### Step 14 — Speaking without a key
 `audio` listens permanently: detect pauses, detect being addressed, cancel its own voice,
@@ -809,7 +1072,9 @@ in the middle of a conversation.
 | Too slow for a conversation | step 4: first word later than 2 s | faster model for the first reaction, large model only for the work |
 | VRAM is not enough | step 2: services crash or slow down | load Whisper only once (voxtype on the STT service), otherwise a smaller Whisper model |
 | The agent does damage with its free hand | step 5: something is broken or gone | roll back the snapshot, otherwise restore from backup; record the incident, turn it into a rule at the next security review |
-| Foreign text triggers an action | from step 6 (camera, documents), more from step 8 | until step 8 everything leaving the machine asks first; after that the marking of foreign text |
+| Foreign text triggers an action | from step 6 (camera, documents), more from step 13 (mail) | until step 8 everything leaving the machine asks first; after that the marking of foreign text and cards with `origin: external` that may only trigger runway and filing |
+| Archy damages the real cockpit | from step 8: broken files, conflict copies, errors in `tools/mgmt check`, mess on the Mac | build only with the test brain; writing in code by the cockpit's rules, append only; protected paths only in conversation; backup before wiring up; `tools/mgmt check` daily in the dream run |
+| The folder becomes a burden | from step 8: cards pile up, Uli stops opening the folder | no announcements by itself, lapsing instead of piling; `archyctl mappe stats` shows which kinds are often rejected, and their source is withdrawn |
 | Third-party modules do damage | from step 13 | anything unknown always asks; isolating modules is a topic of the security reviews |
 | Dependence on one provider | price, ban or outage | the thinker is its own service; second thinker in step 16, earlier if needed |
 | Cost of cloud use | ongoing | record usage per request, assess in step 10 |

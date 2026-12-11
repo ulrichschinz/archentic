@@ -11,4 +11,4 @@
 [Unit]
 Description=archentic test instance (core, thinker, audio without sound, modules)
 Documentation=file://@REPO@/docs/project/contracts/stufe0-contract.md
-Wants=stt.service tts.service archentic-test-core.service archentic-test-thinker-claude.service archentic-test-audio.service archentic-test-desktop.service archentic-test-vision.service archentic-test-files.service archentic-test-documents.service
+Wants=stt.service tts.service archentic-test-runway.service archentic-test-core.service archentic-test-thinker-claude.service archentic-test-audio.service archentic-test-desktop.service archentic-test-vision.service archentic-test-files.service archentic-test-documents.service

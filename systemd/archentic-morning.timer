@@ -1,0 +1,15 @@
+# Starts archentic-morning.service every morning at 06:30 (the Mappe, step 8); a morning missed
+# (computer off) is caught up after the next start (Persistent=true). Another time:
+# `systemctl --user edit archentic-morning.timer` with an empty OnCalendar= and then e.g.
+# OnCalendar=*-*-* 07:15:00.
+[Unit]
+Description=archentic morning run of the Mappe at 06:30
+Documentation=file://@REPO@/docs/project/contracts/step8-contract.md
+
+[Timer]
+OnCalendar=*-*-* 06:30:00
+Persistent=true
+Unit=archentic-morning.service
+
+[Install]
+WantedBy=timers.target

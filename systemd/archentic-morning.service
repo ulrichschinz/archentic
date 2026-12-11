@@ -1,0 +1,18 @@
+# archentic morning run (step 8, the Mappe): a run in the background lane lays cards down for
+# the person (runway inbox, due and stale tasks, decisions that wait, files in the cockpit's
+# inbox/). It only reads and writes cards; afterwards one low notice „… Karten liegen in der
+# Mappe.“ Started by archentic-morning.timer; by hand: `archyctl mappe morning`.
+[Unit]
+Description=archentic morning run of the Mappe (archyctl mappe morning)
+Documentation=file://@REPO@/docs/project/contracts/step8-contract.md
+After=archentic-core.service
+# after a boot (Persistent=true) the core and the thinker may still be starting: try again
+StartLimitIntervalSec=900
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/archyctl mappe morning
+Restart=on-failure
+RestartSec=60
+TimeoutStartSec=120

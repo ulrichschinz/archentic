@@ -13,6 +13,19 @@
 //! ([`MACHINE_LOCAL`]). A change of `brain_dir` takes effect when the core starts again; the core
 //! moves nothing by itself (`archyctl brain move <target>` copies, without deleting).
 //!
+//! Step 8 (`docs/project/contracts/step8-contract.md`): `cockpit_dir` in `core.toml` names the person's
+//! cockpit. `brain_dir` keeps its meaning above; with a cockpit some of Archy's files move into
+//! it, following the cockpit's conventions:
+//!
+//! | what | without `cockpit_dir` | with `cockpit_dir` |
+//! |---|---|---|
+//! | memory (`<topic>.md`) | `<root>/memory/` | `<cockpit>/memory/archy/` (with YAML front matter) |
+//! | dream reports | `<root>/dreams/` | `<cockpit>/memory/archy/dreaming/` |
+//! | handover of a fresh session | `<root>/handover/<date>-<time>.md` | a journal entry `## HH:MM — … (Archy)` in `<cockpit>/journal/YYYY/YYYY-MM-DD.md` |
+//! | requests, lessons, export | `<root>` | `<root>` (unchanged) |
+//!
+//! `<root>` is `brain_dir`, else the data directory. Personas are the persona part's business.
+//!
 //! Many writers (the core, `archyctl`, other agents, Syncthing between machines): every brain
 //! file is written through a temp file and `rename` ([`write_atomic`]), and readers skip
 //! Syncthing's conflict copies (`<name>.sync-conflict-<date>-<time>-<device>.<ext>`) with a
@@ -41,6 +54,12 @@ pub const HANDOVER_DIR: &str = "handover";
 pub const PERSONAS_DIR: &str = "personas";
 /// The Markdown export for other agents.
 pub const EXPORT_DIR: &str = "archentic-export";
+/// Archy's memory inside the cockpit (step 8).
+pub const COCKPIT_MEMORY_DIR: &str = "memory/archy";
+/// The dream reports inside the cockpit (step 8).
+pub const COCKPIT_DREAMING_DIR: &str = "memory/archy/dreaming";
+/// Archy's free working notes inside the cockpit (`brain_note`, step 8).
+pub const COCKPIT_NOTES_DIR: &str = "memory/archy/notes";
 /// Name of the limit recorded when a conflict copy is found.
 pub const CONFLICT_LIMIT: &str = "brain_conflict";
 /// Part of the file name of a Syncthing conflict copy.
@@ -77,6 +96,8 @@ pub struct Brain {
     data_dir: PathBuf,
     config_dir: PathBuf,
     brain_dir: Option<PathBuf>,
+    /// The person's cockpit (step 8), `None` = none.
+    cockpit_dir: Option<PathBuf>,
 }
 
 impl Brain {
@@ -90,7 +111,14 @@ impl Brain {
             data_dir: data_dir.into(),
             config_dir: config_dir.into(),
             brain_dir: brain_dir.filter(|d| !d.as_os_str().is_empty()),
+            cockpit_dir: None,
         }
+    }
+
+    /// The same brain with the person's cockpit (step 8); `None` or empty = none.
+    pub fn with_cockpit(mut self, cockpit_dir: Option<PathBuf>) -> Self {
+        self.cockpit_dir = cockpit_dir.filter(|d| !d.as_os_str().is_empty());
+        self
     }
 
     /// The brain of a core with these settings.
@@ -100,11 +128,17 @@ impl Brain {
             &config.config_dir,
             config.brain_dir.clone(),
         )
+        .with_cockpit(config.cockpit_dir.clone())
     }
 
     /// The `brain_dir` setting, `None` when it is empty.
     pub fn brain_dir(&self) -> Option<&Path> {
         self.brain_dir.as_deref()
+    }
+
+    /// The `cockpit_dir` setting (step 8), `None` when it is empty.
+    pub fn cockpit_dir(&self) -> Option<&Path> {
+        self.cockpit_dir.as_deref()
     }
 
     /// Machine-local files (conversation, logs, state).
@@ -123,8 +157,12 @@ impl Brain {
         self.brain_dir.as_deref().unwrap_or(&self.data_dir)
     }
 
+    /// `<cockpit>/memory/archy/` with a cockpit, else `<root>/memory/`.
     pub fn memory_dir(&self) -> PathBuf {
-        self.root().join(MEMORY_DIR)
+        match &self.cockpit_dir {
+            Some(c) => c.join(COCKPIT_MEMORY_DIR),
+            None => self.root().join(MEMORY_DIR),
+        }
     }
 
     pub fn lessons_path(&self) -> PathBuf {
@@ -135,11 +173,17 @@ impl Brain {
         self.root().join(REQUESTS_DIR)
     }
 
+    /// `<cockpit>/memory/archy/dreaming/` with a cockpit, else `<root>/dreams/`.
     pub fn dreams_dir(&self) -> PathBuf {
-        self.root().join(DREAMS_DIR)
+        match &self.cockpit_dir {
+            Some(c) => c.join(COCKPIT_DREAMING_DIR),
+            None => self.root().join(DREAMS_DIR),
+        }
     }
 
-    /// Where the handover notes of a fresh main session go (step 7b, section 4).
+    /// Where the handover notes of a fresh main session go (step 7b, section 4). With a cockpit
+    /// the handover is a journal entry instead (`<cockpit>/journal/`, see [`crate::cockpit`]);
+    /// this folder is then only read for notes written before.
     pub fn handover_dir(&self) -> PathBuf {
         self.root().join(HANDOVER_DIR)
     }
@@ -165,11 +209,25 @@ impl Brain {
     /// Every place, for `archyctl brain`: the brain files, then what stays on the machine.
     pub fn locations(&self) -> Vec<Location> {
         let shared = self.brain_dir.is_some();
-        let mut out = vec![
+        let in_cockpit = self.cockpit_dir.is_some();
+        let mut out = Vec::new();
+        if let Some(c) = &self.cockpit_dir {
+            out.push(Location {
+                name: "cockpit/",
+                path: c.clone(),
+                shared: true,
+            });
+            out.push(Location {
+                name: "journal/",
+                path: c.join("journal"),
+                shared: true,
+            });
+        }
+        out.extend([
             Location {
                 name: "memory/",
                 path: self.memory_dir(),
-                shared,
+                shared: shared || in_cockpit,
             },
             Location {
                 name: "lessons.md",
@@ -184,7 +242,7 @@ impl Brain {
             Location {
                 name: "dreams/",
                 path: self.dreams_dir(),
-                shared,
+                shared: shared || in_cockpit,
             },
             Location {
                 name: "handover/",
@@ -204,7 +262,7 @@ impl Brain {
                 path: self.export_dir(),
                 shared,
             },
-        ];
+        ]);
         out.extend(MACHINE_LOCAL.iter().map(|name| Location {
             name,
             path: self.data_dir.join(name),
@@ -384,6 +442,31 @@ mod tests {
         assert!(!conv.shared);
         assert!(locs.iter().find(|l| l.name == "personas/").unwrap().shared);
         assert!(locs.iter().find(|l| l.name == "memory/").unwrap().shared);
+    }
+
+    #[test]
+    fn with_cockpit() {
+        let b = Brain::new("/d", "/c", None).with_cockpit(Some(PathBuf::from("/k")));
+        assert_eq!(b.cockpit_dir(), Some(Path::new("/k")));
+        assert_eq!(b.memory_dir(), PathBuf::from("/k/memory/archy"));
+        assert_eq!(b.dreams_dir(), PathBuf::from("/k/memory/archy/dreaming"));
+        // requests, lessons and the export stay at the root
+        assert_eq!(b.requests_dir(), PathBuf::from("/d/requests"));
+        assert_eq!(b.lessons_path(), PathBuf::from("/d/lessons.md"));
+        assert_eq!(b.export_dir(), PathBuf::from("/d/archentic-export"));
+        let locs = b.locations();
+        assert_eq!(locs[0].name, "cockpit/");
+        assert!(locs.iter().find(|l| l.name == "memory/").unwrap().shared);
+        assert!(!locs.iter().find(|l| l.name == "requests/").unwrap().shared);
+        // empty = none
+        assert_eq!(
+            Brain::new("/d", "/c", None).with_cockpit(Some(PathBuf::new())),
+            Brain::new("/d", "/c", None)
+        );
+        // brain_dir and cockpit together: the root is brain_dir
+        let b = Brain::new("/d", "/c", Some("/b".into())).with_cockpit(Some("/k".into()));
+        assert_eq!(b.requests_dir(), PathBuf::from("/b/requests"));
+        assert_eq!(b.memory_dir(), PathBuf::from("/k/memory/archy"));
     }
 
     #[test]

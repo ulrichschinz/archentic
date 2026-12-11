@@ -21,5 +21,9 @@ lets a person talk to **Agent Archy** instead of operating programs. Read these 
    requests in `docs/project/EMMA-TEST.md`; the result is written into the plan, even if it is bad.
 4. Every manual test can also run automatically: `archyctl check --all`.
 5. Every action of the agent passes the guardian in the core and is written to the action log.
+   The guardian's rules are one table (`crates/core/src/rules.rs`); the hook for Claude Code and the
+   generated rule texts come from the same table. See `docs/security.md`.
 6. Build: `cargo test --workspace`; thinker: `cd services/thinker-claude && uv run python -m unittest discover -s tests`.
    Install and start: `scripts/install.sh --start`.
+7. Code, comments and generated texts name no person. How the person is called comes from
+   `person_name` in `core.toml`; test data is invented (`checks/fixtures/`).

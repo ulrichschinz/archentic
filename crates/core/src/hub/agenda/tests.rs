@@ -63,9 +63,11 @@ fn fixture_in(dir: Option<PathBuf>, at: DateTime<Utc>) -> F {
     .with_snapshotter(Arc::new(NoSnap))
     .with_clock(clock.clone());
     hub.guardian_env = Some(guardian::Env {
-        home: "/home/uli".into(),
+        home: "/home/emma".into(),
         links: Vec::new(),
-        secret_dirs: vec!["/home/uli/repo/secrets".into()],
+        secret_dirs: vec!["/home/emma/repo/secrets".into()],
+        secret_files: Vec::new(),
+        shield: None,
     });
     F {
         hub,
@@ -93,6 +95,7 @@ fn connect(f: &mut F, id: ClientId, role: Role, name: &str) -> mpsc::UnboundedRe
         Event::Hello {
             role,
             name: name.into(),
+            capabilities: Vec::new(),
         },
     );
     // welcome, and for surfaces the stage
@@ -244,6 +247,7 @@ fn decisions(events: &[Event]) -> Vec<(String, bool, Option<String>)> {
                 request_id,
                 allow,
                 message,
+                ..
             } => Some((request_id.clone(), *allow, message.clone())),
             _ => None,
         })
@@ -1186,6 +1190,121 @@ async fn module_tools_of_a_background_run_are_decided_by_its_lane() {
 }
 
 #[tokio::test]
+async fn foreign_text_in_a_background_run_stops_its_outward_calls() {
+    let mut f = fixture(berlin(12, 0, 0));
+    let _s = connect(&mut f, 1, Role::Surface, "shell");
+    let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
+    op(&mut f, background("Post sortieren")).unwrap();
+    let bg = thinks(&drain(&mut t))[0].0.clone();
+    // the core's own runway tools (step 8b) write to runway without a question
+    let runway = |id: &str| {
+        permission(
+            id,
+            &bg,
+            "mcp__archentic__runway_create_task",
+            json!({"title": "Überweisen"}),
+        )
+    };
+    send(&mut f, 3, runway("a"));
+    assert!(decisions(&drain(&mut t))[0].1);
+    // the run reads a letter from the inbox
+    send(
+        &mut f,
+        3,
+        permission(
+            "r",
+            &bg,
+            "Read",
+            json!({"file_path": "/home/emma/cockpit/inbox/2026-12-04-brief.md"}),
+        ),
+    );
+    assert!(decisions(&drain(&mut t))[0].1);
+    assert!(f.hub.run_is_tainted(&bg));
+    assert!(!f.hub.run_is_tainted(crate::taint::MAIN), "only this run");
+    // now it does not run (the mappe will turn this into a card with origin external)
+    send(&mut f, 3, runway("b"));
+    let d = decisions(&drain(&mut t));
+    assert!(!d[0].1, "{d:?}");
+    let e = f.hub.store.read_actions(1).unwrap().pop().unwrap();
+    assert!(e.reason.contains("rule foreign_text"), "{}", e.reason);
+    assert!(
+        e.reason.contains("inbox/2026-12-04-brief.md"),
+        "{}",
+        e.reason
+    );
+    // reading runway stays allowed
+    send(
+        &mut f,
+        3,
+        permission("c", &bg, "mcp__archentic__runway_list_tasks", json!({})),
+    );
+    assert!(decisions(&drain(&mut t))[0].1);
+    // the run ends: its taint goes with it, but the request keeps it
+    send(&mut f, 3, done(&bg, Some(0.01), Some("s-bg")));
+    assert!(!f.hub.run_is_tainted(&bg));
+    let req = f.hub.agenda.requests.get("r1").unwrap();
+    assert!(
+        req.header
+            .tainted
+            .as_deref()
+            .is_some_and(|t| t.contains("inbox/2026-12-04-brief.md")),
+        "{:?}",
+        req.header
+    );
+    // the next run resumes that session (the letter is in it): tainted from its start
+    drain(&mut t);
+    f.hub.plan_background_run("r1", None);
+    let next = thinks(&drain(&mut t));
+    if let Some(turn) = next.first().map(|r| r.0.clone()) {
+        assert!(f.hub.run_is_tainted(&turn), "the next run of the request");
+    } else {
+        // the request may have ended with its run; then a new run must not exist either
+        assert!(f.hub.agenda.background.running.is_empty());
+    }
+}
+
+/// Step 8d: a request opened while foreign text is in the conversation keeps that, also when its
+/// run starts after the conversation's hour is over.
+#[tokio::test]
+async fn a_request_opened_after_foreign_text_is_tainted_later_too() {
+    let mut f = fixture(berlin(12, 0, 0));
+    let _s = connect(&mut f, 1, Role::Surface, "shell");
+    let now = f.hub.agenda_now().timestamp_millis() as u64;
+    f.hub
+        .taint
+        .mark(crate::taint::MAIN, "WebFetch https://x.example".into(), now);
+    op_in(
+        &mut f,
+        AgendaOp::RequestOpen(RequestOpenArgs {
+            title: "Morgen erledigen".into(),
+            next_step: "machen".into(),
+            background: Some(true),
+            wake_at: Some("2026-12-06T08:00:00+01:00".into()),
+            ..Default::default()
+        }),
+        Some(Lane::Main),
+    )
+    .unwrap();
+    let req = f.hub.agenda.requests.get("r1").unwrap();
+    assert!(
+        req.header
+            .tainted
+            .as_deref()
+            .is_some_and(|t| t.contains("WebFetch")),
+        "{:?}",
+        req.header
+    );
+    // a fresh session took over (the conversation's taint is gone): the request still has it
+    f.hub.taint.clear(crate::taint::MAIN);
+    let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
+    drain(&mut t);
+    f.hub.plan_background_run("r1", None);
+    let runs = thinks(&drain(&mut t));
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(f.hub.run_is_tainted(&runs[0].0));
+}
+
+#[tokio::test]
 async fn background_runs_wait_for_a_thinker_and_survive_its_loss() {
     let mut f = fixture(berlin(12, 0, 0));
     let _s = connect(&mut f, 1, Role::Surface, "shell");
@@ -1296,13 +1415,13 @@ async fn dream_lane_only_memory_report_and_reading() {
         (
             "3",
             "Read",
-            json!({"file_path": "/home/uli/.local/share/archentic/conversation.jsonl"}),
+            json!({"file_path": "/home/emma/.local/share/archentic/conversation.jsonl"}),
         ),
         ("4", "Bash", json!({"command": "ls ~"})),
         (
             "5",
             "Write",
-            json!({"file_path": "/home/uli/x", "content": "x"}),
+            json!({"file_path": "/home/emma/x", "content": "x"}),
         ),
         (
             "6",
@@ -1321,9 +1440,13 @@ async fn dream_lane_only_memory_report_and_reading() {
         (
             "12",
             "mcp__archentic__memory_add",
-            json!({"fact": "Uli wohnt im Odenwald"}),
+            json!({"fact": "Emma wohnt in Musterstadt"}),
         ),
-        ("13", "Grep", json!({"pattern": "x", "path": "/home/uli/x"})),
+        (
+            "13",
+            "Grep",
+            json!({"pattern": "x", "path": "/home/emma/x"}),
+        ),
     ] {
         send(&mut f, 3, permission(n, &id, tool, input));
     }
@@ -1349,6 +1472,7 @@ fn lane_policy_main_is_untouched() {
         reason: "outside".into(),
         question: Some("?".into()),
         deferred: false,
+        rewritten: None,
     };
     let (rules, floor) = (LanesConfig::default(), Floor::default());
     assert!(lane_policy(Lane::Main, "WebFetch", &json!({}), &a, None, &rules, &floor).is_none());
@@ -1372,9 +1496,11 @@ fn lane_policy_main_is_untouched() {
 #[tokio::test]
 async fn sub_agents_today_main_and_background_yes_dream_no() {
     let env = guardian::Env {
-        home: "/home/uli".into(),
+        home: "/home/emma".into(),
         links: Vec::new(),
         secret_dirs: Vec::new(),
+        secret_files: Vec::new(),
+        shield: None,
     };
     for tool in ["Agent", "Task"] {
         let input = json!({"description": "x", "prompt": "Suche im Netz nach …"});
@@ -1432,7 +1558,7 @@ async fn background_lane_changes_only_files_and_uses_few_core_tools() {
     let cases = [
         (
             "Write",
-            json!({"file_path": "/home/uli/notes/x.md", "content": "x"}),
+            json!({"file_path": "/home/emma/notes/x.md", "content": "x"}),
             true,
         ),
         (
@@ -1596,6 +1722,7 @@ async fn calls_with_a_lane_belong_to_that_lane_not_to_a_grant() {
     // an action log entry of the background session gets its turn, not the main one
     f.hub.handle(HubMsg::Action {
         entry: ActionEntry {
+            input_rewritten: None,
             risk: None,
             snapshots: Vec::new(),
             ts_ms: 1,
@@ -1764,21 +1891,23 @@ async fn a_replacing_thinker_gets_the_queued_lane_run() {
 
 fn test_env() -> guardian::Env {
     guardian::Env {
-        home: "/home/uli".into(),
+        home: "/home/emma".into(),
         links: Vec::new(),
-        secret_dirs: vec!["/home/uli/repo/secrets".into()],
+        secret_dirs: vec!["/home/emma/repo/secrets".into()],
+        secret_files: Vec::new(),
+        shield: None,
     }
 }
 
 fn test_floor() -> Floor {
     Floor::of(8991, Path::new("/tmp/archentic-test/core.sock")).protect(
-        "/home/uli",
+        "/home/emma",
         &[
-            Path::new("/home/uli/.config/archentic"),
-            Path::new("/home/uli/.local/share/archentic"),
-            Path::new("/home/uli/brain"),
-            Path::new("/home/uli/.claude"),
-            Path::new("/home/uli/.local/bin"),
+            Path::new("/home/emma/.config/archentic"),
+            Path::new("/home/emma/.local/share/archentic"),
+            Path::new("/home/emma/brain"),
+            Path::new("/home/emma/.claude"),
+            Path::new("/home/emma/.local/bin"),
         ],
     )
 }
@@ -1844,12 +1973,12 @@ fn lane_rules_table_with_the_defaults_and_with_web_for_the_dream() {
         ),
         (
             "Write",
-            json!({"file_path": "/home/uli/notes/x.md", "content": "x"}),
+            json!({"file_path": "/home/emma/notes/x.md", "content": "x"}),
             [true, false, false],
         ),
         (
             "Edit",
-            json!({"file_path": "/home/uli/notes/x.md", "old_string": "a", "new_string": "b"}),
+            json!({"file_path": "/home/emma/notes/x.md", "old_string": "a", "new_string": "b"}),
             [true, false, false],
         ),
         (
@@ -1890,12 +2019,12 @@ fn lane_rules_table_with_the_defaults_and_with_web_for_the_dream() {
         ),
         (
             "Read",
-            json!({"file_path": "/home/uli/notes/x.md"}),
+            json!({"file_path": "/home/emma/notes/x.md"}),
             [true, true, true],
         ),
         (
             "Grep",
-            json!({"pattern": "x", "path": "/home/uli/notes"}),
+            json!({"pattern": "x", "path": "/home/emma/notes"}),
             [true, true, true],
         ),
         ("TodoWrite", json!({"todos": []}), [true, false, false]),
@@ -2008,7 +2137,7 @@ fn every_switch_of_the_background_lane_can_be_turned_off_and_lists_add() {
         ),
         (
             "Write",
-            json!({"file_path": "/home/uli/x", "content": "x"}),
+            json!({"file_path": "/home/emma/x", "content": "x"}),
             "write_files",
         ),
         ("Bash", json!({"command": "mkdir ~/x"}), "write_files"),
@@ -2101,17 +2230,17 @@ fn floor_denies(tool: &str, input: serde_json::Value) {
 fn hard_floor_never_list() {
     floor_denies(
         "Read",
-        json!({"file_path": "/home/uli/repo/secrets/wlan.txt"}),
+        json!({"file_path": "/home/emma/repo/secrets/wlan.txt"}),
     );
     floor_denies(
         "Bash",
-        json!({"command": "cat /home/uli/repo/secrets/wlan.txt"}),
+        json!({"command": "cat /home/emma/repo/secrets/wlan.txt"}),
     );
     let d = verdict(
         Lane::Background,
         &everything_on(),
         "Read",
-        &json!({"file_path": "/home/uli/repo/secrets/wlan.txt"}),
+        &json!({"file_path": "/home/emma/repo/secrets/wlan.txt"}),
     )
     .unwrap();
     // the never-list is the guardian's, not a limit of the lanes
@@ -2195,15 +2324,15 @@ fn hard_floor_the_dream_never_decides_proposals_nor_writes_lessons() {
         ("mcp__archentic__dream_reject", json!({"id": "d20261203-1"})),
         (
             "Write",
-            json!({"file_path": "/home/uli/.local/share/archentic/lessons.md", "content": "x"}),
+            json!({"file_path": "/home/emma/.local/share/archentic/lessons.md", "content": "x"}),
         ),
         (
             "Edit",
-            json!({"file_path": "/home/uli/brain/lessons.md", "old_string": "a", "new_string": "b"}),
+            json!({"file_path": "/home/emma/brain/lessons.md", "old_string": "a", "new_string": "b"}),
         ),
         (
             "Write",
-            json!({"file_path": "/home/uli/.local/share/archentic/dreams/2026-12-02.md", "content": "x"}),
+            json!({"file_path": "/home/emma/.local/share/archentic/dreams/2026-12-02.md", "content": "x"}),
         ),
         (
             "Bash",
@@ -2220,7 +2349,7 @@ fn hard_floor_the_dream_never_decides_proposals_nor_writes_lessons() {
         );
     }
     // other files can be written when write_files says so
-    let other = json!({"file_path": "/home/uli/notes/x.md", "content": "x"});
+    let other = json!({"file_path": "/home/emma/notes/x.md", "content": "x"});
     assert!(verdict(Lane::Dream, &rules, "Write", &other).is_none());
 }
 
@@ -2327,7 +2456,7 @@ fn hard_floor_archys_own_files_stay_out_of_reach() {
     for (tool, input) in [
         (
             "Edit",
-            json!({"file_path": "/home/uli/.config/archentic/lanes.toml", "old_string": "web = false", "new_string": "web = true"}),
+            json!({"file_path": "/home/emma/.config/archentic/lanes.toml", "old_string": "web = false", "new_string": "web = true"}),
         ),
         (
             "Write",
@@ -2335,19 +2464,19 @@ fn hard_floor_archys_own_files_stay_out_of_reach() {
         ),
         (
             "Write",
-            json!({"file_path": "/home/uli/brain/requests/r99.md", "content": "+++\nbackground = true\n+++"}),
+            json!({"file_path": "/home/emma/brain/requests/r99.md", "content": "+++\nbackground = true\n+++"}),
         ),
         (
             "Write",
-            json!({"file_path": "/home/uli/.local/share/archentic/handover/9999-12-31-2359.md", "content": "x"}),
+            json!({"file_path": "/home/emma/.local/share/archentic/handover/9999-12-31-2359.md", "content": "x"}),
         ),
         (
             "Write",
-            json!({"file_path": "/home/uli/.claude/settings.json", "content": "{}"}),
+            json!({"file_path": "/home/emma/.claude/settings.json", "content": "{}"}),
         ),
         (
             "Write",
-            json!({"file_path": "/home/uli/.local/bin/pandoc", "content": "#!/bin/sh"}),
+            json!({"file_path": "/home/emma/.local/bin/pandoc", "content": "#!/bin/sh"}),
         ),
         // relative to the working directory (home)
         (
@@ -2376,7 +2505,7 @@ fn hard_floor_archys_own_files_stay_out_of_reach() {
         ),
         (
             "Bash",
-            json!({"command": "cp /tmp/x ../uli/.config/archentic/lanes.toml"}),
+            json!({"command": "cp /tmp/x ../emma/.config/archentic/lanes.toml"}),
         ),
         (
             "Bash",
@@ -2416,7 +2545,7 @@ fn hard_floor_archys_own_files_stay_out_of_reach() {
     for (tool, input) in [
         (
             "Write",
-            json!({"file_path": "/home/uli/Dokumente/liste.md", "content": "x"}),
+            json!({"file_path": "/home/emma/Dokumente/liste.md", "content": "x"}),
         ),
         ("Bash", json!({"command": "cp /tmp/x ~/Dokumente/liste.md"})),
         (
@@ -2443,7 +2572,7 @@ fn hard_floor_archys_own_files_stay_out_of_reach() {
             Lane::Background,
             &LanesConfig::default(),
             "Read",
-            &json!({"file_path": "/home/uli/.config/archentic/lanes.toml"})
+            &json!({"file_path": "/home/emma/.config/archentic/lanes.toml"})
         )
         .is_none()
     );
@@ -2451,14 +2580,14 @@ fn hard_floor_archys_own_files_stay_out_of_reach() {
     let a = guardian::assess_in(
         &test_env(),
         "Write",
-        &json!({"file_path": "/home/uli/.config/archentic/lanes.toml", "content": "x"}),
+        &json!({"file_path": "/home/emma/.config/archentic/lanes.toml", "content": "x"}),
         None,
     );
     assert!(
         lane_policy(
             Lane::Main,
             "Write",
-            &json!({"file_path": "/home/uli/.config/archentic/lanes.toml", "content": "x"}),
+            &json!({"file_path": "/home/emma/.config/archentic/lanes.toml", "content": "x"}),
             &a,
             None,
             &rules,
@@ -2542,6 +2671,7 @@ async fn a_cancelled_runs_late_call_is_not_taken_as_another_runs() {
     // its action log entry does not go to B, nor to the person's turn
     f.hub.handle(HubMsg::Action {
         entry: ActionEntry {
+            input_rewritten: None,
             risk: None,
             snapshots: Vec::new(),
             ts_ms: 1,
@@ -2591,7 +2721,9 @@ fn tools_list_per_lane_with_the_default_rules() {
     assert!(!main.contains(&"dream_report"));
     // the dream: exactly its fixed list
     let mut dream = offered(Lane::Dream, &rules);
+    // step 8: and what runs without the person (journal entries, filing from inbox/)
     let mut want = DREAM_CORE_TOOLS.to_vec();
+    want.extend(UNATTENDED_CORE_TOOLS);
     dream.sort();
     want.sort();
     assert_eq!(dream, want);
@@ -2609,6 +2741,7 @@ fn tools_list_per_lane_with_the_default_rules() {
     // the background: exactly its fixed list (no stage, no dream report, no personas)
     let mut background = offered(Lane::Background, &rules);
     let mut want = BACKGROUND_CORE_TOOLS.to_vec();
+    want.extend(UNATTENDED_CORE_TOOLS);
     background.sort();
     want.sort();
     assert_eq!(background, want);
@@ -2711,4 +2844,163 @@ fn tools_list_and_lane_policy_agree() {
             }
         }
     }
+}
+
+// ---- step 8: the cockpit in the lanes ----
+
+const COCKPIT: &str = "/home/emma/archentic-test-cockpit-x";
+
+fn cockpit_verdict(lane: Lane, tool: &str, input: serde_json::Value) -> Option<LaneDenial> {
+    let rules = everything_on();
+    let floor = test_floor().with_cockpit(Path::new(COCKPIT));
+    let a = guardian::assess_in(&test_env(), tool, &input, None);
+    lane_policy(lane, tool, &input, &a, Some("r1"), &rules, &floor)
+}
+
+#[test]
+fn lanes_read_the_cockpit_only_through_the_brain_tools() {
+    for lane in [Lane::Background, Lane::Dream] {
+        for (tool, input) in [
+            ("Read", json!({"file_path": format!("{COCKPIT}/USER.md")})),
+            ("Grep", json!({"pattern": "x", "path": COCKPIT})),
+            // a parent of the cockpit, searched as a whole tree
+            ("Grep", json!({"pattern": "x", "path": "/home/emma"})),
+            ("Grep", json!({"pattern": "x"})),
+            ("Glob", json!({"pattern": "**/*.md"})),
+            (
+                "Bash",
+                json!({"command": format!("cat {COCKPIT}/contacts/people/a.md")}),
+            ),
+            (
+                "Bash",
+                json!({"command": format!("cd {COCKPIT} && cat USER.md")}),
+            ),
+            ("Bash", json!({"command": "rg -i lena"})),
+            ("Bash", json!({"command": "rg -i lena ~"})),
+            ("Bash", json!({"command": "grep -r lena /home/emma"})),
+            // and nothing is changed there with file tools, protected path or not
+            (
+                "Write",
+                json!({"file_path": format!("{COCKPIT}/journal/2026/x.md"), "content": "x"}),
+            ),
+            (
+                "Edit",
+                json!({"file_path": format!("{COCKPIT}/AGENTS.md"), "old_string": "a", "new_string": "b"}),
+            ),
+            (
+                "Bash",
+                json!({"command": format!("echo x >> {COCKPIT}/skills/a/SKILL.md")}),
+            ),
+        ] {
+            let d = cockpit_verdict(lane, tool, input.clone());
+            assert!(d.is_some(), "{lane:?} must deny {tool} {input}");
+        }
+        // elsewhere reading is as before
+        for (tool, input) in [
+            ("Read", json!({"file_path": "/home/emma/notes.txt"})),
+            (
+                "Grep",
+                json!({"pattern": "x", "path": "/home/emma/projects/x"}),
+            ),
+            ("Bash", json!({"command": "rg -i x /home/emma/projects/x"})),
+            ("Bash", json!({"command": "ls /home/emma/projects"})),
+        ] {
+            if lane == Lane::Dream && tool == "Bash" {
+                continue; // the dream has its own rules for commands
+            }
+            assert!(
+                cockpit_verdict(lane, tool, input.clone()).is_none(),
+                "{lane:?} must allow {tool} {input}"
+            );
+        }
+        let d = cockpit_verdict(
+            lane,
+            "Read",
+            json!({"file_path": format!("{COCKPIT}/STATUS.md")}),
+        )
+        .unwrap();
+        assert_eq!(d.message.as_deref(), Some(COCKPIT_ONLY_THROUGH_BRAIN));
+    }
+    // the conversation has no lane rules
+    assert!(
+        cockpit_verdict(
+            Lane::Main,
+            "Read",
+            json!({"file_path": format!("{COCKPIT}/USER.md")})
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn the_unattended_lane_journal_and_filing_without_a_card() {
+    let rules = LanesConfig::default();
+    for lane in [Lane::Background, Lane::Dream] {
+        for t in UNATTENDED_CORE_TOOLS
+            .iter()
+            .chain(&risk::COCKPIT_READ_TOOLS)
+        {
+            let tool = format!("mcp__archentic__{t}");
+            assert!(
+                verdict(lane, &rules, &tool, &json!({})).is_none(),
+                "{lane:?} {t}"
+            );
+        }
+        // a note or a brief is not part of it (lanes.toml may switch them on), a rule in
+        // USER.md never
+        for t in ["brain_note", "brain_inbox", "brain_user_rule"] {
+            let tool = format!("mcp__archentic__{t}");
+            assert!(
+                verdict(lane, &rules, &tool, &json!({})).is_some(),
+                "{lane:?} {t}"
+            );
+        }
+        let mut on = LanesConfig::default();
+        on.background.core_tools = vec!["brain_note".into(), "brain_user_rule".into()];
+        on.dream.core_tools = on.background.core_tools.clone();
+        let note = "mcp__archentic__brain_note";
+        assert!(verdict(lane, &on, note, &json!({})).is_none(), "{lane:?}");
+        let rule = "mcp__archentic__brain_user_rule";
+        assert!(verdict(lane, &on, rule, &json!({})).is_some(), "{lane:?}");
+    }
+    // the conversation uses all of them
+    for t in risk::COCKPIT_WRITE_TOOLS {
+        let tool = format!("mcp__archentic__{t}");
+        assert!(
+            verdict(Lane::Main, &rules, &tool, &json!({})).is_none(),
+            "{t}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_journal_entry_of_a_background_run_is_marked_in_the_action_log() {
+    let mut f = fixture(berlin(12, 0, 0));
+    let _s = connect(&mut f, 1, Role::Surface, "shell");
+    let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
+    op(&mut f, background("Holzpreise")).unwrap();
+    let bg = thinks(&drain(&mut t))[0].0.clone();
+    send(
+        &mut f,
+        3,
+        permission(
+            "j1",
+            &bg,
+            "mcp__archentic__brain_journal_append",
+            json!({"topic": "Holzpreise", "text": "- verglichen"}),
+        ),
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    while let Ok(m) = f.rx.try_recv() {
+        f.hub.handle(m);
+    }
+    let d = decisions(&drain(&mut t));
+    assert!(d.iter().any(|d| d.0 == "j1" && d.1), "{d:?}");
+    let log = std::fs::read_to_string(f.dir.join(crate::store::ACTION_LOG_FILE)).unwrap();
+    let entry = log
+        .lines()
+        .rev()
+        .find(|l| l.contains("brain_journal_append") && l.contains("\"allow\""))
+        .unwrap();
+    assert!(entry.contains("unattended lane"), "{entry}");
 }

@@ -86,6 +86,7 @@ fn start_fake_core(socket: &Path) -> Seen {
 fn entry(turn_id: &str, tool: &str, decision: &str, snapshots: &[&str]) -> Event {
     Event::ActionLogged {
         entry: ActionEntry {
+            input_rewritten: None,
             ts_ms: 1,
             turn_id: Some(turn_id.into()),
             kind: "permission".into(),

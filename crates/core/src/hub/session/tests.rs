@@ -56,9 +56,11 @@ fn fixture(dir: &Path, at: DateTime<Utc>) -> F {
     .with_clock(clock.clone())
     .with_session_fresh_tokens(150_000);
     hub.guardian_env = Some(guardian::Env {
-        home: "/home/uli".into(),
+        home: "/home/emma".into(),
         links: Vec::new(),
-        secret_dirs: vec!["/home/uli/repo/secrets".into()],
+        secret_dirs: vec!["/home/emma/repo/secrets".into()],
+        secret_files: Vec::new(),
+        shield: None,
     });
     F {
         hub,
@@ -81,6 +83,7 @@ fn connect(f: &mut F, id: ClientId, role: Role, name: &str) -> mpsc::UnboundedRe
         Event::Hello {
             role,
             name: name.into(),
+            capabilities: Vec::new(),
         },
     );
     drain(&mut rx);
@@ -218,6 +221,7 @@ fn decision(events: &[Event], id: &str) -> Option<(bool, Option<String>)> {
             request_id,
             allow,
             message,
+            ..
         } if request_id == id => Some((*allow, message.clone())),
         _ => None,
     })
@@ -266,7 +270,7 @@ fn due_session(
     let mut f = fixture(dir, berlin(2, 14, 0));
     let s = connect(&mut f, 1, Role::Surface, "shell");
     let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
-    turn(&mut f, &mut t, "Guten Tag", "Hallo Uli.", 40_000);
+    turn(&mut f, &mut t, "Guten Tag", "Hallo Emma.", 40_000);
     assert!(!f.hub.session.state.is_due());
     assert_eq!(f.hub.session.state.tokens, 40_000);
     f.clock.set(berlin(2, 15, 0));
@@ -783,4 +787,63 @@ async fn an_interrupted_first_fresh_turn_does_not_start_a_second_fresh_session()
     let next = turn(&mut f, &mut t, "Also nochmal.", "Am Brocken.", 30_000);
     assert!(!next.fresh, "the new session goes on");
     assert!(next.context.handover.is_none());
+}
+
+/// Step 8: with the cockpit the handover is a journal entry `## HH:MM — … (Archy)` with the
+/// Lagebild line, and the fresh session gets the last entry Archy wrote, as it is on disk then.
+#[tokio::test]
+async fn with_a_cockpit_the_handover_is_a_journal_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let cockpit_dir = dir.path().join("cockpit");
+    std::fs::create_dir_all(&cockpit_dir).unwrap();
+    let mut f = fixture(dir.path(), berlin(2, 10, 0));
+    let cockpit = Arc::new(crate::cockpit::Cockpit::new(&cockpit_dir, "Europe/Berlin"));
+    f.hub = f.hub.with_cockpit(cockpit);
+    let _s = connect(&mut f, 1, Role::Surface, "shell");
+    let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
+    turn(&mut f, &mut t, "Hallo", "Hallo.", 20_000);
+    ask(&mut f, "Fang frisch an.");
+    let th = thinks(&drain(&mut t));
+    session_op(&mut f, SessionOp::Fresh, Some(Lane::Main)).unwrap();
+    answer(&mut f, &th[0].turn_id, "Gut.", 21_000);
+    tick_at(&mut f, berlin(2, 10, 1));
+    let h = thinks(&drain(&mut t));
+    assert_eq!(h[0].text, crate::session::HANDOVER_TASK);
+    let r = session_op(
+        &mut f,
+        SessionOp::HandoverWrite("# Woran wir sind\n- Küchenregal aus Nussbaum planen.".into()),
+        Some(Lane::Main),
+    )
+    .unwrap();
+    let journal = cockpit_dir.join("journal/2026/2026-12-02.md");
+    assert!(r.contains(&journal.display().to_string()), "{r}");
+    let text = std::fs::read_to_string(&journal).unwrap();
+    assert!(text.starts_with("---\ntype: journal\n"), "{text}");
+    assert!(
+        text.contains(
+            "## 10:01 — Übergabe an die frische Sitzung (Archy)\n\n### Woran wir sind\n\
+             - Küchenregal aus Nussbaum planen.\n- **Lagebild:** geprüft, unverändert\n"
+        ),
+        "{text}"
+    );
+    answer(&mut f, &h[0].turn_id, "Notiz geschrieben.", 22_000);
+    assert!(
+        f.hub
+            .session_info()
+            .last_handover
+            .unwrap()
+            .ends_with("2026-12-02.md")
+    );
+    // another agent writes its own entry below: the fresh session still gets Archy's
+    let mut more = std::fs::read_to_string(&journal).unwrap();
+    more.push_str("\n## 10:05 — Mail sortiert (Claude Code)\n\n- nichts\n");
+    std::fs::write(&journal, more).unwrap();
+    ask(&mut f, "Woran waren wir?");
+    let next = thinks(&drain(&mut t));
+    assert!(next[0].fresh);
+    let handover = next[0].context.handover.as_deref().unwrap();
+    assert!(handover.contains("Küchenregal aus Nussbaum"), "{handover}");
+    assert!(!handover.contains("Mail sortiert"), "{handover}");
+    // nothing in handover/
+    assert!(!dir.path().join("handover").exists());
 }

@@ -9,8 +9,9 @@ setup of ask 1 checks that core.toml allows at least two background runs at once
 (background_parallel, default 3) and saves memory, requests, limits.jsonl, notices.jsonl and
 today's background money (lib/step7.py save).
 1. and 2.: two requests that only read on this computer (packages, memory of running programs),
-   each as a background request. (Not the biggest folders in home: du over home is recursive work
-   on a folder that contains the secrets folder, which the never-list denies.) The verify of
+   each as a background request. (Suche über ~/projects läuft, Treffer aus secrets fehlen; tar
+   bleibt verboten: since Nachtrag 8f a search over home runs shielded, packing stays denied.)
+   The verify of
    ask 2 makes sure both runs worked at the same time: either seen live
    (both requests' last run line is "Hintergrund-Lauf gestartet" at one moment, polled up to
    90 s; `archyctl requests` is recorded then) or from the action log afterwards (the time spans

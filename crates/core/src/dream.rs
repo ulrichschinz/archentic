@@ -199,6 +199,9 @@ pub enum DreamOp {
 pub struct OpContext {
     /// Lane of the turn that calls (`None`: not known).
     pub lane: Option<Lane>,
+    /// Step 8d: the calling run read foreign text. Its proposals are marked `foreign` in the
+    /// report and never become cards (they could carry an injected rule into `USER.md`).
+    pub tainted: bool,
 }
 
 // ---- other parts of the core ----
@@ -407,6 +410,20 @@ pub fn collect_input_in(
     until_ms: u64,
     timezone: &str,
 ) -> DreamInput {
+    collect_input_with(dir, brain, None, None, since_ms, until_ms, timezone)
+}
+
+/// [`collect_input_in`] with the memory's topic files in `memory_dir` (step 8: the cockpit's
+/// `memory/archy/`; `None` = `<brain>/memory`), only those up to the data class `max`.
+pub fn collect_input_with(
+    dir: &Path,
+    brain: &Path,
+    memory_dir: Option<PathBuf>,
+    max: Option<crate::cockpit::DataClass>,
+    since_ms: u64,
+    until_ms: u64,
+    timezone: &str,
+) -> DreamInput {
     let tz = clock::parse_tz(timezone).unwrap_or(chrono_tz::Europe::Berlin);
     let in_span = |ts: u64| ts > since_ms && ts <= until_ms;
 
@@ -454,7 +471,10 @@ pub fn collect_input_in(
     }
     let n_actions = actions.len();
 
-    let memory = cut(&read_memory(brain), MAX_MEMORY_CHARS);
+    let memory = cut(
+        &read_memory(&memory_dir.unwrap_or_else(|| brain.join(MEMORY_DIR)), max),
+        MAX_MEMORY_CHARS,
+    );
     let lessons = cut(
         fs::read_to_string(brain.join(LESSONS_FILE))
             .unwrap_or_default()
@@ -570,8 +590,11 @@ fn action_line(e: &ActionEntry, tz: &Tz) -> String {
     line
 }
 
-fn read_memory(dir: &Path) -> String {
-    let mut files: Vec<PathBuf> = fs::read_dir(dir.join(MEMORY_DIR))
+/// The topic files in `memory_dir` (`<root>/memory`, or `<cockpit>/memory/archy` in step 8).
+/// `max`: with the cockpit (step 8) only files up to this data class (a dream with web sees no
+/// `pii`, [`crate::guardian::max_data_class`]).
+fn read_memory(memory_dir: &Path, max: Option<crate::cockpit::DataClass>) -> String {
+    let mut files: Vec<PathBuf> = fs::read_dir(memory_dir)
         .map(|r| {
             r.flatten()
                 .map(|e| e.path())
@@ -585,6 +608,12 @@ fn read_memory(dir: &Path) -> String {
     let mut out = String::new();
     for f in files {
         let text = fs::read_to_string(&f).unwrap_or_default();
+        if let Some(max) = max {
+            let (meta, _) = crate::cockpit::split_front_matter(&text);
+            if crate::cockpit::DataClass::of(meta.as_ref()) > max {
+                continue;
+            }
+        }
         let text = text.trim();
         if text.is_empty() {
             continue;
@@ -810,6 +839,8 @@ pub struct Proposal {
     pub text: String,
     pub state: ProposalState,
     pub why: Option<String>,
+    /// Written by a dream run that read foreign text (step 8d): no card for it.
+    pub foreign: bool,
     /// The report it stands in.
     pub file: PathBuf,
     /// Line index in that file.
@@ -871,6 +902,7 @@ pub fn parse_proposals(text: &str, file: &Path) -> Vec<Proposal> {
             text: body.to_string(),
             state,
             why,
+            foreign: comment.split_whitespace().any(|w| w == "foreign"),
             file: file.to_path_buf(),
             line: i,
         });
@@ -878,9 +910,9 @@ pub fn parse_proposals(text: &str, file: &Path) -> Vec<Proposal> {
     out
 }
 
-/// All reports, oldest first.
-fn report_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(dir.join(DREAMS_DIR))
+/// All reports in `dreams_dir`, oldest first.
+fn report_files(dreams_dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dreams_dir)
         .map(|r| {
             r.flatten()
                 .map(|e| e.path())
@@ -894,9 +926,14 @@ fn report_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// All proposals of all reports, oldest first.
+/// All proposals of all reports in `<dir>/dreams/`, oldest first.
 pub fn all_proposals(dir: &Path) -> Vec<Proposal> {
-    report_files(dir)
+    proposals_in(&dir.join(DREAMS_DIR))
+}
+
+/// All proposals of all reports in `dreams_dir`, oldest first.
+pub fn proposals_in(dreams_dir: &Path) -> Vec<Proposal> {
+    report_files(dreams_dir)
         .iter()
         .flat_map(|f| parse_proposals(&fs::read_to_string(f).unwrap_or_default(), f))
         .collect()
@@ -926,6 +963,7 @@ pub fn render_report(
     date: NaiveDate,
     first_n: u64,
     timezone: &str,
+    foreign: bool,
 ) -> (String, Vec<String>) {
     let tz = clock::parse_tz(timezone).unwrap_or(chrono_tz::Europe::Berlin);
     let since_dt = local(run.since_ms, &tz);
@@ -992,9 +1030,10 @@ pub fn render_report(
         let id = format!("d{compact}-{}", first_n + i as u64);
         let _ = writeln!(
             out,
-            "- [ ] {} <!-- id={id} kind={} -->",
+            "- [ ] {} <!-- id={id} kind={}{} -->",
             clean(&p.text),
-            p.kind.as_str()
+            p.kind.as_str(),
+            if foreign { " foreign" } else { "" }
         );
         if let Some(why) = p.why.as_deref().map(clean).filter(|w| !w.is_empty()) {
             let _ = writeln!(out, "  Anlass: {why}");
@@ -1011,9 +1050,9 @@ pub fn render_report(
 }
 
 /// The proposal numbers of a date already used (by other reports than `except`).
-fn next_proposal_number(dir: &Path, date: NaiveDate, except: Option<&Path>) -> u64 {
+fn next_proposal_number(dreams_dir: &Path, date: NaiveDate, except: Option<&Path>) -> u64 {
     let prefix = format!("d{}-", date.format("%Y%m%d"));
-    all_proposals(dir)
+    proposals_in(dreams_dir)
         .iter()
         .filter(|p| except.is_none_or(|e| p.file != e))
         .filter_map(|p| p.id.strip_prefix(&prefix)?.parse::<u64>().ok())
@@ -1023,8 +1062,8 @@ fn next_proposal_number(dir: &Path, date: NaiveDate, except: Option<&Path>) -> u
 }
 
 /// Path of a new report of `date`: `<date>.md`, else `<date>-2.md`, …
-fn new_report_path(dir: &Path, date: NaiveDate) -> PathBuf {
-    let base = dir.join(DREAMS_DIR);
+fn new_report_path(dreams_dir: &Path, date: NaiveDate) -> PathBuf {
+    let base = dreams_dir;
     let first = base.join(format!("{date}.md"));
     if !first.exists() {
         return first;
@@ -1139,6 +1178,24 @@ pub fn add_lesson(
     Ok(id)
 }
 
+/// Step 8: mark the open proposal `id` of the reports in `dreams_dir` as accepted or rejected (its card
+/// in the Mappe was answered). `Ok(false)` if there is no open proposal with that id.
+pub fn mark_proposal(
+    dreams_dir: &Path,
+    id: &str,
+    accepted: bool,
+    extra: &str,
+    date: NaiveDate,
+) -> Result<bool, String> {
+    let Some(p) = proposals_in(dreams_dir)
+        .into_iter()
+        .find(|p| p.id == id && p.state == ProposalState::Open)
+    else {
+        return Ok(false);
+    };
+    mark(&p, accepted, extra, date).map(|_| true)
+}
+
 /// Rewrite one proposal line as decided.
 fn mark(p: &Proposal, accepted: bool, extra: &str, date: NaiveDate) -> Result<(), String> {
     let text = fs::read_to_string(&p.file).map_err(|e| format!("{}: {e}", p.file.display()))?;
@@ -1207,14 +1264,39 @@ pub struct Prepared {
 }
 
 /// The dream state of the hub.
-#[derive(Debug)]
 pub struct Dream {
     /// Data directory: `dream-state.json`, the conversation and the action log.
     dir: PathBuf,
-    /// Brain root ([`crate::brain::Brain::root`]): memory, lessons, requests, `dreams/`.
+    /// Brain root ([`crate::brain::Brain::root`]): lessons, requests.
     brain: PathBuf,
+    /// The memory's topic files and the reports (`<root>/memory`, `<root>/dreams`; step 8 with
+    /// a cockpit: `memory/archy/` and `memory/archy/dreaming/` there).
+    memory_dir: PathBuf,
+    dreams_dir: PathBuf,
+    /// Step 8: the reports are in the cockpit (they get its front matter).
+    in_cockpit: bool,
+    /// Step 8c: where the proposals become cards in the Mappe (none yet: they stay in the
+    /// report only).
+    cards: Option<std::sync::Arc<dyn crate::cockpit::ProposalCards>>,
+    /// Step 8: the highest data class of the memory the dream's input may hold (the hub sets it
+    /// from the dream's lane rules before each run; only in the cockpit).
+    max_class: crate::cockpit::DataClass,
     timezone: String,
     running: Option<Run>,
+}
+
+impl std::fmt::Debug for Dream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Dream")
+            .field("dir", &self.dir)
+            .field("brain", &self.brain)
+            .field("memory_dir", &self.memory_dir)
+            .field("dreams_dir", &self.dreams_dir)
+            .field("in_cockpit", &self.in_cockpit)
+            .field("cards", &self.cards.is_some())
+            .field("running", &self.running)
+            .finish()
+    }
 }
 
 impl Dream {
@@ -1224,9 +1306,20 @@ impl Dream {
         Self {
             dir: dir.to_path_buf(),
             brain: dir.to_path_buf(),
+            memory_dir: dir.join(MEMORY_DIR),
+            dreams_dir: dir.join(DREAMS_DIR),
+            in_cockpit: false,
+            cards: None,
+            max_class: crate::cockpit::DataClass::Pii,
             timezone: timezone.into(),
             running: None,
         }
+    }
+
+    /// Step 8: what the next dream's input may hold of the memory (see
+    /// [`crate::guardian::max_data_class`]).
+    pub fn set_max_class(&mut self, max: crate::cockpit::DataClass) {
+        self.max_class = max;
     }
 
     pub fn dir(&self) -> &Path {
@@ -1236,6 +1329,27 @@ impl Dream {
     /// Memory, lessons, requests and reports in `root` (`brain_dir`, step 7b).
     pub fn set_brain_root(&mut self, root: &Path) {
         self.brain = root.to_path_buf();
+        self.memory_dir = root.join(MEMORY_DIR);
+        self.dreams_dir = root.join(DREAMS_DIR);
+    }
+
+    /// Step 8: the memory's topic files and the reports elsewhere (the cockpit's
+    /// `memory/archy/` and `memory/archy/dreaming/`); `in_cockpit` gives the reports the
+    /// cockpit's front matter.
+    pub fn set_dirs(&mut self, memory_dir: PathBuf, dreams_dir: PathBuf, in_cockpit: bool) {
+        self.memory_dir = memory_dir;
+        self.dreams_dir = dreams_dir;
+        self.in_cockpit = in_cockpit;
+    }
+
+    /// Step 8c: the dream's proposals become cards in the Mappe through `cards`.
+    pub fn set_cards(&mut self, cards: std::sync::Arc<dyn crate::cockpit::ProposalCards>) {
+        self.cards = Some(cards);
+    }
+
+    /// Where the reports are.
+    pub fn dreams_dir(&self) -> &Path {
+        &self.dreams_dir
     }
 
     /// Where memory, lessons, requests and `dreams/` are.
@@ -1265,7 +1379,15 @@ impl Dream {
             None => read_state(&self.dir).last_until_ms.unwrap_or(0),
         };
         let until_ms = clock::now_ms();
-        let input = collect_input_in(&self.dir, &self.brain, since_ms, until_ms, &self.timezone);
+        let input = collect_input_with(
+            &self.dir,
+            &self.brain,
+            Some(self.memory_dir.clone()),
+            self.in_cockpit.then_some(self.max_class),
+            since_ms,
+            until_ms,
+            &self.timezone,
+        );
         if input.turns == 0 && !force {
             let tz = now.timezone();
             return Err(NoDream::Skip(if since_ms == 0 {
@@ -1378,7 +1500,12 @@ impl Dream {
             return Err(NOT_DREAMING.into());
         }
         let tz = clock::parse_tz(&self.timezone).unwrap_or(chrono_tz::Europe::Berlin);
-        let dir = self.brain.clone();
+        let dir = self.dreams_dir.clone();
+        let in_cockpit = self.in_cockpit;
+        let cards = self.cards.clone();
+        // the report carries the highest class the dream's input could hold (its memory input
+        // goes up to `max_class`), never below confidential: a summary of pii is pii
+        let class = self.max_class.max(crate::cockpit::DataClass::Confidential);
         let Some(run) = self.running.as_mut() else {
             return Err(NOT_DREAMING.into());
         };
@@ -1394,9 +1521,45 @@ impl Dream {
             .clone()
             .unwrap_or_else(|| new_report_path(&dir, date));
         let first_n = next_proposal_number(&dir, date, Some(&path));
-        let (text, ids) = render_report(&args, &run.info, date, first_n, &self.timezone);
+        let (mut text, ids) =
+            render_report(&args, &run.info, date, first_n, &self.timezone, ctx.tainted);
+        if in_cockpit {
+            // step 8: a working note of Archy's in the cockpit, with its front matter
+            text = format!(
+                "---\ntype: note\ntitle: \"Nächtlicher Rückblick {date}\"\nstatus: draft\n\
+                 date: {date}\ntags: [archy, dreaming]\ndata_class: {}\n---\n\n{text}",
+                class.as_str()
+            );
+        }
         write_atomic(&path, &text)?;
         let again = run.report.replace(path.clone()).is_some();
+        // step 8c: every proposal becomes a card in the Mappe (when the core has one)
+        if !again
+            && !ctx.tainted
+            && let Some(cards) = &cards
+        {
+            let proposals = args
+                .proposals
+                .iter()
+                .filter(|p| !clean(&p.text).is_empty())
+                .take(MAX_PROPOSALS);
+            for (p, id) in proposals.zip(&ids) {
+                let card = crate::cockpit::DreamProposal {
+                    id: id.clone(),
+                    kind: match p.kind {
+                        ProposalKind::Lesson => "regel",
+                        ProposalKind::Capability => "faehigkeit",
+                    },
+                    text: clean(&p.text),
+                    why: p.why.as_deref().map(clean).filter(|w| !w.is_empty()),
+                    report: path.clone(),
+                };
+                match cards.dream_proposal(&card) {
+                    Ok(r) => info!(proposal = id, card = r, "dream proposal put into the Mappe"),
+                    Err(e) => warn!(proposal = id, "dream proposal not put into the Mappe: {e}"),
+                }
+            }
+        }
         let changes = args
             .memory_changes
             .iter()
@@ -1410,11 +1573,15 @@ impl Dream {
         {
             notices.add_notice(text, NoticePriority::Low);
         }
-        let rel = path
-            .strip_prefix(&dir)
-            .unwrap_or(&path)
-            .display()
-            .to_string();
+        let rel = if in_cockpit {
+            crate::session::display_path(&path)
+        } else {
+            // `dreams/<date>.md`, relative to the brain root
+            path.strip_prefix(dir.parent().unwrap_or(&dir))
+                .unwrap_or(&path)
+                .display()
+                .to_string()
+        };
         Ok(format!(
             "Bericht geschrieben: {rel} ({changes} Gedächtnis-Änderungen, Vorschläge: {}). Fertig; \
              antworte nur noch mit einem Satz.",
@@ -1427,7 +1594,7 @@ impl Dream {
     }
 
     fn proposals_text(&self, all: bool) -> String {
-        let list: Vec<Proposal> = all_proposals(&self.brain)
+        let list: Vec<Proposal> = proposals_in(&self.dreams_dir)
             .into_iter()
             .filter(|p| all || p.state == ProposalState::Open)
             .collect();
@@ -1446,6 +1613,7 @@ impl Dream {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let state = match p.state {
+                ProposalState::Open if p.foreign => "offen, aus einem Lauf mit fremdem Text",
                 ProposalState::Open => "offen",
                 ProposalState::Accepted => "bestätigt",
                 ProposalState::Rejected => "verworfen",
@@ -1466,7 +1634,7 @@ impl Dream {
 
     fn find_open(&self, id: &str) -> Result<Proposal, String> {
         let id = id.trim();
-        let p = all_proposals(&self.brain)
+        let p = proposals_in(&self.dreams_dir)
             .into_iter()
             .find(|p| p.id == id)
             .ok_or_else(|| format!("Keinen Vorschlag {id} gefunden (siehe dream_proposals)."))?;
@@ -1549,6 +1717,7 @@ mod tests {
 
     fn action(ts: u64, turn: &str, kind: &str, tool: &str, decision: &str) -> ActionEntry {
         ActionEntry {
+            input_rewritten: None,
             ts_ms: ts,
             turn_id: Some(turn.into()),
             kind: kind.into(),
@@ -1625,7 +1794,7 @@ mod tests {
         fs::create_dir_all(d.join(REQUESTS_DIR)).unwrap();
         fs::write(
             d.join(REQUESTS_DIR).join("r1.md"),
-            "+++\nid = \"r1\"\ntitle = \"Wertstoffhof\"\nstate = \"waiting\"\nnext_step = \"Uli fragen\"\nbackground = true\n+++\n\n## Verlauf\n",
+            "+++\nid = \"r1\"\ntitle = \"Wertstoffhof\"\nstate = \"waiting\"\nnext_step = \"Emma fragen\"\nbackground = true\n+++\n\n## Verlauf\n",
         )
         .unwrap();
         fs::write(
@@ -1671,7 +1840,7 @@ mod tests {
         assert!(
             input
                 .requests
-                .contains("r1 „Wertstoffhof“ (waiting) — nächster Schritt: Uli fragen")
+                .contains("r1 „Wertstoffhof“ (waiting) — nächster Schritt: Emma fragen")
         );
         assert!(!input.requests.contains("r2"), "done requests are left out");
         let text = assignment(&input, TZ);
@@ -1766,7 +1935,7 @@ mod tests {
 
     fn report_args() -> ReportArgs {
         ReportArgs {
-            summary: "Uli hat über Kaffee gesprochen.\nEin Missverständnis mit morgen.".into(),
+            summary: "Emma hat über Kaffee gesprochen.\nEin Missverständnis mit morgen.".into(),
             memory_changes: vec![
                 MemoryChange {
                     before: Some("m1 „Trinkt Kaffee schwarz“ + m2 „Mag schwarzen Kaffee“".into()),
@@ -1778,7 +1947,7 @@ mod tests {
                 ProposalInput {
                     text: "Wenn nach Mitternacht „morgen“ fällt,\n nachfragen, welcher Tag gemeint ist. <!-- x -->".into(),
                     kind: ProposalKind::Lesson,
-                    why: Some("Am 2.12. um 09:05 musste Uli korrigieren.".into()),
+                    why: Some("Am 2.12. um 09:05 musste Emma korrigieren.".into()),
                 },
                 ProposalInput {
                     text: "Den Wochenplan montags selbst zeigen.".into(),
@@ -1802,12 +1971,14 @@ mod tests {
     fn dream_ctx() -> OpContext {
         OpContext {
             lane: Some(Lane::Dream),
+            ..Default::default()
         }
     }
 
     fn main_ctx() -> OpContext {
         OpContext {
             lane: Some(Lane::Main),
+            ..Default::default()
         }
     }
 
@@ -1886,14 +2057,14 @@ mod tests {
         assert!(text.contains(&format!(
             "- [ ] Wenn nach Mitternacht „morgen“ fällt, nachfragen, welcher Tag gemeint ist. x <!-- id=d{compact}-1 kind=lesson -->"
         )), "{text}");
-        assert!(text.contains("  Anlass: Am 2.12. um 09:05 musste Uli korrigieren."));
+        assert!(text.contains("  Anlass: Am 2.12. um 09:05 musste Emma korrigieren."));
         let props = parse_proposals(&text, &path);
         assert_eq!(props.len(), 2);
         assert_eq!(props[0].kind, ProposalKind::Lesson);
         assert_eq!(props[0].state, ProposalState::Open);
         assert_eq!(
             props[0].why.as_deref(),
-            Some("Am 2.12. um 09:05 musste Uli korrigieren.")
+            Some("Am 2.12. um 09:05 musste Emma korrigieren.")
         );
         assert_eq!(props[1].kind, ProposalKind::Capability);
         assert_eq!(props[1].why, None);
@@ -1929,6 +2100,88 @@ mod tests {
             "{err:?}"
         );
         assert!(d.prepare(None, true).is_ok(), "forced");
+    }
+
+    /// Step 8: with the cockpit the report goes to `memory/archy/dreaming/` with front matter,
+    /// the memory is read from `memory/archy/`, and every proposal is handed to the Mappe.
+    #[test]
+    fn in_the_cockpit_the_report_is_a_note_and_proposals_become_cards() {
+        #[derive(Default)]
+        struct Cards(std::sync::Mutex<Vec<crate::cockpit::DreamProposal>>);
+        impl crate::cockpit::ProposalCards for Cards {
+            fn dream_proposal(&self, p: &crate::cockpit::DreamProposal) -> Result<String, String> {
+                self.0.lock().unwrap().push(p.clone());
+                Ok(format!("proposals/{}.md", p.id))
+            }
+        }
+        let dir = fixture();
+        let cockpit = dir.path().join("cockpit");
+        fs::create_dir_all(cockpit.join("memory/archy")).unwrap();
+        fs::write(
+            cockpit.join("memory/archy/places.md"),
+            "---\ntype: note\ndata_class: pii\n---\n- Wohnt in Musterstadt <!-- id=m9 -->\n",
+        )
+        .unwrap();
+        let cards = std::sync::Arc::new(Cards::default());
+        let mut d = Dream::new(dir.path(), TZ);
+        d.set_dirs(
+            cockpit.join("memory/archy"),
+            cockpit.join("memory/archy/dreaming"),
+            true,
+        );
+        d.set_cards(cards.clone());
+        let mut prepared = d.prepare(Some("2026-12-02"), false).unwrap();
+        assert!(
+            prepared.text.contains("Wohnt in Musterstadt"),
+            "the cockpit's memory"
+        );
+        prepared.look_back = false;
+        d.started("turn-dream".into(), &prepared);
+        let (r, _) = apply(&mut d, DreamOp::Report(report_args()), &dream_ctx());
+        let r = r.unwrap();
+        let today = clock::now_in(TZ).date_naive();
+        let path = cockpit
+            .join("memory/archy/dreaming")
+            .join(format!("{today}.md"));
+        assert!(r.contains("memory/archy/dreaming"), "{r}");
+        let text = fs::read_to_string(&path).unwrap();
+        let (meta, body) = crate::cockpit::split_front_matter(&text);
+        let meta = meta.unwrap();
+        assert_eq!(meta.get("type"), Some("note"));
+        assert_eq!(meta.get("status"), Some("draft"));
+        // the dream saw pii memory (Wohnort): its report is pii too, never readable by a run
+        // with network
+        assert_eq!(meta.get("data_class"), Some("pii"));
+        assert!(body.starts_with("# Nächtlicher Rückblick"), "{body}");
+        assert!(!dir.path().join(DREAMS_DIR).exists());
+        // the proposals: in the report and as cards
+        assert_eq!(parse_proposals(&text, &path).len(), 2);
+        let got = cards.0.lock().unwrap().clone();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].kind, "regel");
+        assert_eq!(got[1].kind, "faehigkeit");
+        assert_eq!(got[0].report, path);
+        assert!(got[0].why.as_deref().unwrap().contains("09:05"));
+        // the person decides in the conversation as before, the line is found and rewritten
+        let id = got[1].id.clone();
+        let (r, _) = apply(
+            &mut d,
+            DreamOp::Reject(ProposalIdArgs { id: id.clone() }),
+            &main_ctx(),
+        );
+        r.unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("---\ntype: note"), "front matter kept");
+        assert!(
+            text.contains(&format!("id={id} kind=capability rejected=")),
+            "{text}"
+        );
+        d.finished("turn-dream", Some(0.2), None);
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("Kosten: 0.20 $")
+        );
     }
 
     #[test]
@@ -2037,6 +2290,7 @@ mod tests {
         let mut d = Dream::new(dir.path(), TZ);
         let ctx = OpContext {
             lane: Some(Lane::Background),
+            ..Default::default()
         };
         let (r, _) = apply(
             &mut d,

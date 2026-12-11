@@ -26,6 +26,7 @@ use tokio_tungstenite::tungstenite::Message;
 fn action(turn: &str, tool: &str, input: serde_json::Value, risk: &str, snaps: &[&str]) -> Event {
     Event::ActionLogged {
         entry: ActionEntry {
+            input_rewritten: None,
             ts_ms: 0,
             turn_id: Some(turn.into()),
             kind: "permission".into(),

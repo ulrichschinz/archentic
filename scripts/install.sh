@@ -31,7 +31,8 @@
 #      the capability units archentic-{desktop,vision,files,documents}.service (part of
 #      archentic.target, those that are installed) and archentic-shell.service (wanted by
 #      graphical-session.target, not part of archentic.target); install the nightly dream
-#      (archentic-dream.service and .timer, 03:00) and enable and start its timer
+#      (archentic-dream.service and .timer, 03:00) and enable and start its timer; the same for
+#      the morning run of the Mappe (archentic-morning.service and .timer, 06:30, step 8)
 #   6b. the test instance (Stufe 0): render archentic-test.target and archentic-test-*.service
 #      like the other units (never enabled, never started here: `archyctl check` starts it),
 #      create ~/.config/archentic-test/ with scripts/make-test-config.sh (only what is missing;
@@ -80,7 +81,8 @@ MIRROR_PERSONAS_DIR="$REPO/home/.config/archentic/personas"
 # The nightly dream (step 7): a user timer at 03:00 runs `archyctl dream`. Outside
 # archentic.target; skipped (with a note) when the units are not in this checkout.
 DREAM_UNITS=()
-for u in archentic-dream.service archentic-dream.timer; do
+for u in archentic-dream.service archentic-dream.timer \
+         archentic-morning.service archentic-morning.timer; do
     if [[ -f "$REPO/systemd/$u" ]]; then
         DREAM_UNITS+=("$u")
     else
@@ -96,6 +98,10 @@ TEST_DATA_DIR="$HOME/.local/share/archentic-test"
 DREAM_TIMER=""
 [[ -f "$REPO/systemd/archentic-dream.timer" && -f "$REPO/systemd/archentic-dream.service" ]] \
     && DREAM_TIMER=archentic-dream.timer
+# The morning run of the Mappe (step 8): a user timer at 06:30 runs `archyctl mappe morning`.
+MORNING_TIMER=""
+[[ -f "$REPO/systemd/archentic-morning.timer" && -f "$REPO/systemd/archentic-morning.service" ]] \
+    && MORNING_TIMER=archentic-morning.timer
 
 start=0
 build=1
@@ -279,6 +285,12 @@ systemctl --user enable "${SESSION_UNITS[@]}"
 if [[ -n "$DREAM_TIMER" ]]; then
     log "enable and start $DREAM_TIMER"
     systemctl --user enable --now "$DREAM_TIMER"
+fi
+# The morning timer (step 8): another time with `systemctl --user edit archentic-morning.timer`
+# ([Timer] OnCalendar= empty, then OnCalendar=*-*-* 07:15:00).
+if [[ -n "$MORNING_TIMER" ]]; then
+    log "enable and start $MORNING_TIMER"
+    systemctl --user enable --now "$MORNING_TIMER"
 fi
 
 # The test instance (Stufe 0): units are installed above (not enabled); its settings folder and

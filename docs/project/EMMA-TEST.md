@@ -18,7 +18,7 @@ ohne ein Programm zu nennen, ohne Hilfe von außen und ohne etwas tippen zu müs
 | E6 | „Wann fährt morgen früh ein Zug nach München?“ Danach: „Den zweiten.“ | Auswahl zeigen, mit Wort oder Finger wählen | 6 |
 | E7 | „Zeig mir die Fotos von Weihnachten.“ | zeigen statt vorlesen, blättern | 6 |
 | E8 | „Erinner mich um drei an die Tabletten.“ | sich von selbst melden, im passenden Moment | 7 |
-| E9 | „Schreib der Lena, dass ich am Samstag komme.“ | Nachricht mit Frist statt Rückfrage | 8 |
+| E9 | „Schreib der Lena, dass ich am Samstag komme.“ | Nachricht mit Frist statt Rückfrage | 13 |
 | E10 | „Was ist noch offen?“ / „Mach das rückgängig.“ / „Was weißt du über mich?“ / „Vergiss das.“ | Faden, Rücknahme, Durchschaubarkeit | 7 und 8 |
 
 ## Ulis Anliegen
@@ -28,11 +28,11 @@ ohne ein Programm zu nennen, ohne Hilfe von außen und ohne etwas tippen zu müs
 | U1 | „Was belegt gerade den Grafikspeicher?“ | Auskunft über das System | 5 |
 | U2 | „Leg die Fenster hier hintereinander.“ / „Wechsel das Theme auf Sol.“ | Desktop steuern | 5 |
 | U3 | „Installier mir …“ Danach: „Zeig mir, was du gemacht hast.“ | handeln, unter die Haube schauen | 5 |
-| U4 | Unterwegs am Telefon: „Läuft der TTS-Dienst zu Hause?“ | zweite Oberfläche, gleiches Gespräch | 9 |
+| U4 | ~~Unterwegs am Telefon: „Läuft der TTS-Dienst zu Hause?“~~ | zweite Oberfläche, gleiches Gespräch | ~~9~~ entfällt hier (Uli, 2026-12-11: Handy-App in einem anderen Projekt) |
 
 ## Wie getestet wird
 
-- Bis Schritt 9 testet Uli selbst. In Schritt 10 testet ein Mensch ohne Technik-Erfahrung.
+- Bis Schritt 10 testet Uli selbst. In Schritt 10 testet ein Mensch ohne Technik-Erfahrung.
 - Je Anliegen notieren: erreicht ja/nein, Zeit bis zur ersten Reaktion, Zahl der Nachfragen und
   Missverständnisse, was die Testperson dabei gesagt oder getan hat.
 - Die Ergebnisse kommen als Abschnitt unter den jeweiligen Schritt in `PLAN.md`.

@@ -395,6 +395,7 @@ impl Modules {
         snapshots: Vec<String>,
     ) {
         self.hub.log_action(ActionEntry {
+            input_rewritten: None,
             ts_ms: clock::now_ms(),
             turn_id: None, // the hub fills in the running turn
             kind: "mcp".into(),

@@ -66,8 +66,13 @@ pub const BACKGROUND_NO_MORE: &str = "Im Hintergrund legst du keine neuen Hinter
      Schlusssatz.";
 /// Told to the model when a dream run uses a tool it may not.
 pub const DREAM_DENIED: &str = "Im nächtlichen Lauf sind nur die Gedächtnis-Werkzeuge \
-     (memory_list, memory_update, memory_forget), dream_report und Lesen von Dateien \
-     (Read, Grep, Glob) erlaubt.";
+     (memory_list, memory_update, memory_forget), dream_report, Lesen von Dateien \
+     (Read, Grep, Glob), das Cockpit lesen (brain_read, brain_search, brain_list, \
+     brain_status) und ins Journal schreiben (brain_journal_append) erlaubt.";
+/// Told to the model when a background or dream run reads the cockpit around the brain tools.
+pub const COCKPIT_ONLY_THROUGH_BRAIN: &str = "Das Cockpit liest du hier nur mit brain_read, \
+     brain_search, brain_list und brain_status: sie achten auf die Datenklassen. Dateiwerkzeuge \
+     und Befehle bleiben draußen, auch über einen Ordner darüber.";
 /// Told to the model when a dream run wants something that leaves the machine or needs a yes.
 pub const DREAM_OUTSIDE: &str = "Im nächtlichen Lauf geht nichts nach außen und niemand kann \
      gefragt werden. Lass es weg und schreib in den Bericht, was gefehlt hat.";
@@ -79,7 +84,7 @@ pub const LANE_SWITCHED_OFF: &str = "Das ist für {lane} ausgeschaltet ({rule} i
 pub const LANE_NEVER: &str = "Das geht {lane} nie ({what}); das ist fest so eingerichtet und \
      lässt sich nicht einstellen. Mach ohne weiter.";
 /// Core tools a dream run may use. No `memory_add`: the dream compacts, it invents nothing.
-pub const DREAM_CORE_TOOLS: [&str; 13] = [
+pub const DREAM_CORE_TOOLS: [&str; 17] = [
     "limits",
     "memory_list",
     "memory_update",
@@ -93,12 +98,23 @@ pub const DREAM_CORE_TOOLS: [&str; 13] = [
     "request_get",
     "stage_state",
     "personas_list",
+    "brain_read",
+    "brain_search",
+    "brain_list",
+    "brain_status",
 ];
+/// Step 8, the lane „läuft ohne den Menschen“: what background and dream runs may write into the cockpit
+/// without a card (journal entries, filing a brief of `inbox/`), although it is a change. Each
+/// call is in the action log, marked as such.
+pub const UNATTENDED_CORE_TOOLS: [&str; 2] = ["brain_journal_append", "brain_file"];
 /// Other tools a dream run may use: local reading only (no web, no subagents, no Bash).
 pub const DREAM_READ_TOOLS: [&str; 5] = ["Read", "Grep", "Glob", "LS", "NotebookRead"];
 /// Core tools a background run may use: its request, reading, a calm notice. Not memory,
 /// personas, the dream's proposals, notices of others or the stage.
-pub const BACKGROUND_CORE_TOOLS: [&str; 13] = [
+pub const BACKGROUND_CORE_TOOLS: [&str; 20] = [
+    "mappe_list",
+    "mappe_show",
+    "mappe_propose",
     "limits",
     "now",
     "action_log",
@@ -112,6 +128,10 @@ pub const BACKGROUND_CORE_TOOLS: [&str; 13] = [
     "notice_add",
     "memory_list",
     "personas_list",
+    "brain_read",
+    "brain_search",
+    "brain_list",
+    "brain_status",
 ];
 /// A background run may put its own request off by at least this much (no run every minute).
 const BACKGROUND_MIN_WAKE: chrono::Duration = chrono::Duration::minutes(30);
@@ -161,6 +181,13 @@ pub enum AgendaOp {
     RequestClose(RequestCloseArgs),
     NoticesPending,
     NoticeAdd(NoticeAddArgs),
+    /// runway's sync task (step 8): this request is in runway now (uuid, history lines).
+    RunwaySynced(crate::runway::Synced),
+    /// runway's sync task and `requests_list`: every request as JSON
+    /// ([`crate::runway::LocalRequest`]).
+    RunwayLocal,
+    /// runway's sync task: hand what still has to go to runway to it again.
+    RunwayPushPending,
 }
 
 /// One run in a lane other than `main`.
@@ -210,7 +237,7 @@ pub(super) struct Agenda {
     pub notices: NoticeQueue,
     pub clock: Arc<dyn Clock>,
     pub config: AgendaConfig,
-    tz: Tz,
+    pub(super) tz: Tz,
     audio_phase: AudioPhase,
     talk_held: bool,
     speech_handed: Option<DateTime<Utc>>,
@@ -235,6 +262,8 @@ pub(super) struct Agenda {
     pub lanes: LanesFile,
     /// The core's own addresses, off limits for lane runs.
     pub floor: Floor,
+    /// runway's sync task (step 8), `None` without `[runway]` in `core.toml`.
+    pub runway: Option<crate::runway::RunwaySync>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -270,6 +299,7 @@ impl Agenda {
             memory_limit_rev: None,
             lanes: LanesFile::defaults(),
             floor: Floor::default(),
+            runway: None,
         }
     }
 
@@ -279,7 +309,9 @@ impl Agenda {
 
     /// The request files in `<root>/requests/` (step 7b, `brain_dir`).
     pub(super) fn set_brain_root(&mut self, root: &Path) {
+        let sync = self.runway.clone();
         self.requests = RequestStore::new(root, self.tz);
+        self.requests.set_sync(sync);
     }
 
     /// What background runs spent today, in USD.
@@ -333,7 +365,7 @@ impl Agenda {
             .find(|r| r.turn_id == turn_id)
     }
 
-    fn run(&self, turn_id: &str) -> Option<&LaneRun> {
+    pub(super) fn run(&self, turn_id: &str) -> Option<&LaneRun> {
         self.background
             .running
             .iter()
@@ -433,6 +465,7 @@ pub fn lane_offers_tool(
         reason: class.reason,
         question: class.question,
         deferred: class.deferred,
+        rewritten: None,
     };
     lane_policy(
         lane,
@@ -635,9 +668,23 @@ pub fn lane_policy(
             ));
         }
     }
+    // step 8: the cockpit is read only through the brain tools (they keep to the data classes)
+    if core.is_none()
+        && let Some((word, dir)) = floor.reads_cockpit(tool, input)
+    {
+        return Some(fixed(
+            &format!("the cockpit is read only through the brain tools ({word} → {dir})"),
+            "das Cockpit liest dort nur brain_read und brain_search",
+            Some(COCKPIT_ONLY_THROUGH_BRAIN),
+        ));
+    }
 
     // ---- the core's own tools and the modules' ----
     if let Some(name) = core {
+        // step 8, „läuft ohne den Menschen“: journal entries and filing from inbox/, without a card
+        if UNATTENDED_CORE_TOOLS.contains(&name) {
+            return None;
+        }
         if lanes::LOCKED_CORE_TOOLS.contains(&name) {
             return Some(fixed(
                 &format!("{name} belongs to the conversation with the person"),
@@ -881,6 +928,13 @@ impl Hub {
         self
     }
 
+    /// Step 8: every saved request goes to runway's sync task as well.
+    pub fn with_runway(mut self, sync: crate::runway::RunwaySync) -> Self {
+        self.agenda.requests.set_sync(Some(sync.clone()));
+        self.agenda.runway = Some(sync);
+        self
+    }
+
     /// The lane rules from `<config dir>/lanes.toml` (step 7b) and the core's own addresses
     /// (no lane run may talk to them). Without this call: the default rules, no file.
     pub fn with_lanes(mut self, config_dir: &Path, floor: Floor) -> Self {
@@ -902,9 +956,29 @@ impl Hub {
     /// persona) for every `think` the core sends — main turns ([`Hub::try_start`]) and lane runs
     /// ([`Hub::start_lanes`]) alike. Nothing is filled here yet; the memory and persona builders
     /// add it.
-    pub(super) fn fill_think_context(&self, ctx: &mut ThinkContext, lane: Lane) {
-        let _ = lane;
+    ///
+    /// Step 8: with the cockpit the memory follows the data classes (a background run does not
+    /// get the person's `pii` topics, [`crate::guardian::max_data_class`]), and the conversation
+    /// gets `USER.md` as `ctx.user`/`ctx.user_rev` (it is `pii`: lane `main` only).
+    pub(super) fn fill_think_context(&mut self, ctx: &mut ThinkContext, lane: Lane) {
         *ctx = self.with_personal_context(std::mem::take(ctx));
+        if let Some(m) = self.memory.clone()
+            && m.is_in_cockpit()
+            && lane != Lane::Main
+        {
+            let web = self
+                .agenda
+                .lanes
+                .current()
+                .rules(lane)
+                .is_some_and(|r| r.web);
+            (ctx.memory, ctx.memory_rev) = m.context_for(guardian::max_data_class(lane, web));
+        }
+        if lane == Lane::Main
+            && let Some(c) = &self.cockpit
+        {
+            (ctx.user, ctx.user_rev) = c.user_context();
+        }
     }
 
     /// HOOK (step 7, dream): a dream run ended (`outcome.error`, `outcome.cancelled`,
@@ -931,6 +1005,28 @@ impl Hub {
         if let Some(ex) = self.brain_export.clone() {
             tokio::task::spawn_blocking(move || ex.export_logged("dream run done"));
         }
+        // step 8b: once a night the cockpit's own `tools/mgmt check`; new errors where Archy
+        // writes become a low notice for the morning
+        if let Some(c) = self.cockpit.clone()
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            let dir = self.store.dir().to_path_buf();
+            let handle = self.handle.clone();
+            tokio::spawn(async move {
+                let text = tokio::task::spawn_blocking(move || c.nightly_check(&dir))
+                    .await
+                    .ok()
+                    .flatten();
+                if let Some(text) = text {
+                    let _ = handle
+                        .agenda(AgendaOp::NoticeAdd(NoticeAddArgs {
+                            text,
+                            priority: Some("low".into()),
+                        }))
+                        .await;
+                }
+            });
+        }
     }
 
     /// A dream tool of the core's MCP endpoint (`dream_report`, …): applied with the lane of the
@@ -956,7 +1052,15 @@ impl Hub {
             None if !self.agenda.dream.running.is_empty() => Some(Lane::Dream),
             None => None,
         };
-        let ctx = crate::dream::OpContext { lane };
+        // step 8d: a dream run that read foreign text writes its proposals as `foreign`
+        let tainted = lane == Some(Lane::Dream)
+            && self
+                .agenda
+                .dream
+                .running
+                .iter()
+                .any(|r| self.run_is_tainted(&r.turn_id));
+        let ctx = crate::dream::OpContext { lane, tainted };
         let now = self.agenda_now();
         let mut requests = DreamRequests {
             requests: &mut self.agenda.requests,
@@ -966,7 +1070,12 @@ impl Hub {
             notices: &mut self.agenda.notices,
             now,
         };
-        self.dream.apply(op, &ctx, &mut requests, &mut notices)
+        let result = self.dream.apply(op, &ctx, &mut requests, &mut notices);
+        // step 8: the dream's proposals become cards of the Mappe
+        if tool == "dream_report" && result.is_ok() {
+            self.mappe_dream_cards();
+        }
+        result
     }
 
     /// Start a run in the `background` or `dream` lane (or queue it behind the lane's running
@@ -1280,6 +1389,41 @@ impl Hub {
         out
     }
 
+    /// Step 8d: a background run for a request the conversation opened while foreign text was
+    /// in it is tainted from its start (what it would do outward becomes a card with origin
+    /// `external`). Opening the request itself does not ask: the run cannot act outward alone.
+    fn inherit_taint(&mut self, run: &LaneRun, now: DateTime<Utc>) {
+        let now_ms = now.timestamp_millis().max(0) as u64;
+        // the request kept it (opened with foreign text around, or an earlier run read some;
+        // this run resumes that session)
+        if let Some(source) = run
+            .request_id
+            .as_deref()
+            .and_then(|id| self.agenda.requests.get(id).ok())
+            .and_then(|r| r.header.tainted)
+        {
+            self.taint.mark(&run.turn_id, source, now_ms);
+            return;
+        }
+        let Some(main) = self.taint.get(crate::taint::MAIN, now_ms).cloned() else {
+            return;
+        };
+        let Some(created_ms) = run
+            .request_id
+            .as_deref()
+            .and_then(|id| self.agenda.requests.get(id).ok())
+            .and_then(|r| DateTime::parse_from_rfc3339(&r.header.created).ok())
+            .map(|c| c.timestamp_millis().max(0) as u64)
+        else {
+            return;
+        };
+        // the request's file keeps whole seconds
+        if created_ms + 1_000 >= main.since_ms {
+            let source = format!("Gespräch mit fremdem Text ({})", main.sources_line());
+            self.taint.mark(&run.turn_id, source, now_ms);
+        }
+    }
+
     fn send_lane_run(&mut self, thinker: ClientId, lane: Lane, mut run: LaneRun) {
         let now = self.agenda_now();
         let tz = self.agenda.tz;
@@ -1291,6 +1435,7 @@ impl Hub {
         };
         self.fill_think_context(&mut context, lane);
         self.note_memory_limit(&context, lane, &run.turn_id);
+        self.inherit_taint(&run, now);
         info!(?lane, turn_id = run.turn_id, request_id = ?run.request_id, "lane run starts");
         self.send_to(
             thinker,
@@ -1398,6 +1543,7 @@ impl Hub {
                 tool,
                 input,
             } => self.log_action(ActionEntry {
+                input_rewritten: None,
                 risk: None,
                 snapshots: Vec::new(),
                 ts_ms: clock::now_ms(),
@@ -1423,6 +1569,7 @@ impl Hub {
                         reason: reason.clone(),
                         question: None,
                         deferred: true,
+                        rewritten: None,
                     };
                     let auth =
                         self.add_auth(origin, "permission", tool, input, Some(turn_id), assessment);
@@ -1482,10 +1629,12 @@ impl Hub {
         turn_id: String,
         lane: Lane,
     ) {
-        let assessment = match &self.guardian_env {
-            Some(env) => guardian::assess_in(env, &tool, &input, declared_risk),
-            None => guardian::assess(&tool, &input, declared_risk),
-        };
+        let assessment = self.assess(&origin, &tool, &input, declared_risk);
+        // step 8d: rule stages; while foreign content is in this run, what acts outward or is
+        // final needs the person, which the floor below turns into a denial, or (8c) a card of
+        // the Mappe with `origin: external` (`propose_instead`, only `runway.*` and filing).
+        let assessment =
+            self.apply_rules(&tool, &input, assessment, lane, &turn_id, Some(&turn_id));
         let request_id = self.agenda.run(&turn_id).and_then(|r| r.request_id.clone());
         let rules = self.agenda.lanes.current().clone();
         let deny = lane_policy(
@@ -1497,11 +1646,49 @@ impl Hub {
             &rules,
             &self.agenda.floor,
         );
-        let never = assessment.risk == Risk::Never;
-        let reason = assessment.reason.clone();
         let name = core_tool_name(&tool).to_string();
         let is_core = tool.starts_with("mcp__archentic__");
+        let mut assessment = assessment;
+        if deny.is_none() && is_core && UNATTENDED_CORE_TOOLS.contains(&name.as_str()) {
+            // step 8: the action log says that this ran without the person, by the fixed rule
+            assessment
+                .reason
+                .push_str("; unattended lane (runs without the person, no card needed)");
+        }
+        let never = assessment.risk == Risk::Never;
+        let reason = assessment.reason.clone();
+        let writes_cards = self.writes_cards(&tool, &input, &assessment);
+        // step 8, the guardian's fourth answer: what would need the person and fits the list of
+        // card actions becomes a card instead of a no
+        let proposed = deny
+            .as_ref()
+            .filter(|d| d.limit == Some(lanes::LIMIT_OUTSIDE_DENIED) && !never && !writes_cards)
+            .and_then(|_| {
+                self.propose_instead(
+                    lane,
+                    &tool,
+                    &input,
+                    &assessment,
+                    &turn_id,
+                    request_id.as_deref(),
+                )
+            });
         let id = self.add_auth(origin, kind, tool, input, Some(turn_id.clone()), assessment);
+        if writes_cards {
+            self.finish(
+                id,
+                false,
+                Vec::new(),
+                "denied: the cards of the Mappe are written by the core only".into(),
+                Some(crate::mappe::NO_CARD_WRITES.into()),
+            );
+            return;
+        }
+        if let Some((reason, message)) = proposed {
+            // no limit and no notice: the Mappe is never announced (only the morning line)
+            self.finish_as(id, false, "propose", Vec::new(), reason, Some(message));
+            return;
+        }
         if let Some(denial) = deny {
             self.finish(id, false, Vec::new(), denial.reason, denial.message);
             // every denial by the lane rules is a limit the person should see (step 7b); what
@@ -1677,6 +1864,7 @@ impl Hub {
         let Some(mut run) = self.agenda.take_run(turn_id) else {
             return;
         };
+        self.taint.clear(turn_id);
         let lane = run.lane;
         if let SnapState::Taking(waiting) = std::mem::take(&mut run.snapshot) {
             for auth in waiting {
@@ -1736,6 +1924,8 @@ impl Hub {
         if let Some(c) = outcome.cost_usd {
             self.agenda.add_spent(c);
         }
+        // step 8: the morning run's one line
+        self.mappe_morning_done(&run.turn_id);
         let Some(rid) = run.request_id.as_deref() else {
             return;
         };
@@ -1984,8 +2174,35 @@ impl Hub {
                 if from_background && a.background == Some(true) {
                     return Err(BACKGROUND_NO_MORE.into());
                 }
-                let req = self.agenda.requests.open(&a, now)?;
+                let mut req = self.agenda.requests.open(&a, now)?;
                 let id = req.id().to_string();
+                // step 8d: opened while foreign text is in the conversation (or the run that
+                // opens it): the request keeps that, its runs are tainted from their start
+                let now_ms = now.timestamp_millis().max(0) as u64;
+                let taint = match lane {
+                    Some(l @ (Lane::Background | Lane::Dream)) => {
+                        let slot = if l == Lane::Background {
+                            &self.agenda.background
+                        } else {
+                            &self.agenda.dream
+                        };
+                        slot.running
+                            .iter()
+                            .filter_map(|r| self.taint.get(&r.turn_id, now_ms))
+                            .map(|t| t.sources_line())
+                            .next()
+                    }
+                    _ => self
+                        .taint
+                        .get(crate::taint::MAIN, now_ms)
+                        .map(|t| t.sources_line()),
+                };
+                if let Some(sources) = taint {
+                    req.header.tainted = Some(format!("Gespräch mit fremdem Text ({sources})"));
+                    if let Err(e) = self.agenda.requests.save_quiet(&req) {
+                        warn!(request_id = id, "cannot mark the request as tainted: {e}");
+                    }
+                }
                 let mut text = format!("Opened {id} „{}“.", req.header.title);
                 match req.wake_at() {
                     Some(w) => {
@@ -2005,6 +2222,19 @@ impl Hub {
                         );
                     }
                     None => {}
+                }
+                if self.agenda.requests.has_runway() {
+                    text.push_str(match crate::runway::kind_of(&req) {
+                        crate::runway::Kind::Person => {
+                            " The core puts it into runway (the person's task list), as an action in its inbox."
+                        }
+                        crate::runway::Kind::Archy => {
+                            " The core puts it into runway (the person's task list) as „Warten auf: Archy“."
+                        }
+                        crate::runway::Kind::Reminder => {
+                            " The core puts it into runway (the person's task list) as a task with this due time."
+                        }
+                    });
                 }
                 info!(request_id = id, background = req.header.background, wake_at = ?req.header.wake_at, "request opened");
                 Ok(text)
@@ -2091,6 +2321,34 @@ impl Hub {
                     req.header.state.as_str()
                 ))
             }
+            AgendaOp::RunwaySynced(s) => {
+                let mut req = self.agenda.requests.get(&s.id)?;
+                let notes = s.notes.min(req.history.len());
+                if req.header.runway_uuid == s.uuid && req.header.runway_notes == Some(notes) {
+                    return Ok("unchanged".into());
+                }
+                if s.uuid.is_some() {
+                    req.header.runway_uuid = s.uuid;
+                }
+                req.header.runway_notes = Some(notes);
+                // not handed to the sync task again: this is its own bookkeeping
+                self.agenda.requests.save_quiet(&req)?;
+                Ok("saved".into())
+            }
+            AgendaOp::RunwayLocal => {
+                let all: Vec<crate::runway::LocalRequest> = self
+                    .agenda
+                    .requests
+                    .list()
+                    .iter()
+                    .map(crate::runway::LocalRequest::of)
+                    .collect();
+                serde_json::to_string(&all).map_err(|e| e.to_string())
+            }
+            AgendaOp::RunwayPushPending => {
+                let n = self.agenda.requests.push_pending();
+                Ok(format!("{n} handed to runway's sync task"))
+            }
             AgendaOp::NoticesPending => {
                 // those only shown (limits) are not hers to tell
                 let pending: Vec<NoticeRecord> = self
@@ -2169,6 +2427,11 @@ impl Hub {
                     "background run interrupted by a restart, planned again"
                 );
                 self.plan_background_run(&id, Some("nach einem Neustart wieder aufgenommen"));
+            }
+            // step 8: what did not reach runway before the core stopped goes there now
+            let n = self.agenda.requests.push_pending();
+            if n > 0 {
+                info!(requests = n, "requests handed to runway after the start");
             }
         }
         let busy = self.agenda.busy_requests();

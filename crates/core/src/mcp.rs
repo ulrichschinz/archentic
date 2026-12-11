@@ -28,9 +28,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     clock,
+    cockpit::{self, Cockpit, DataClass},
     dream::{DreamOp, ProposalIdArgs, ProposalsArgs, ReportArgs},
-    hub::{AgendaOp, HubHandle, HubMsg, SessionOp},
-    lanes,
+    hub::{AgendaOp, HubHandle, HubMsg, MappeOp, SessionOp},
+    lanes, mappe,
     memory::{self, Memory},
     modules::Modules,
     notices::NoticeAddArgs,
@@ -141,6 +142,10 @@ pub struct CoreMcp {
     memory: Option<Arc<Memory>>,
     /// The personas (step 7).
     personas: Option<Arc<Personas>>,
+    /// The person's cockpit (step 8); without it the `brain_*` tools are not offered.
+    cockpit: Option<Arc<Cockpit>>,
+    /// runway, the person's task list (step 8): „Was ist noch offen?“ comes from there.
+    runway: Option<Arc<crate::runway::Runway>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -173,8 +178,59 @@ impl CoreMcp {
             modules: None,
             memory: None,
             personas: None,
+            cockpit: None,
+            runway: None,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// The person's cockpit (step 8): the `brain_*` tools.
+    pub fn with_cockpit(mut self, cockpit: Option<Arc<Cockpit>>) -> Self {
+        self.cockpit = cockpit;
+        self
+    }
+
+    fn cockpit(&self) -> Result<&Cockpit, String> {
+        self.cockpit.as_deref().ok_or_else(|| {
+            "this core has no cockpit (cockpit_dir in core.toml is empty)".to_string()
+        })
+    }
+
+    /// The lane of the call (the thinker names it in the MCP URL; a call without it is the
+    /// conversation's, as for the dream and session tools).
+    fn call_lane(&self) -> protocol::Lane {
+        crate::hub::mcp_lane().unwrap_or(protocol::Lane::Main)
+    }
+
+    /// The highest data class this call may see (step 8, the guardian's rule).
+    fn max_class(&self) -> DataClass {
+        let lane = self.call_lane();
+        let web =
+            lane == protocol::Lane::Main || self.lanes_config().rules(lane).is_some_and(|r| r.web);
+        crate::guardian::max_data_class(lane, web)
+    }
+
+    /// The class the memory tools keep to: the data classes only count in the cockpit.
+    fn memory_class(&self) -> DataClass {
+        match self.memory.as_deref() {
+            Some(m) if m.is_in_cockpit() => self.max_class(),
+            _ => DataClass::Pii,
+        }
+    }
+
+    /// A path for the model: relative to the cockpit.
+    fn cockpit_rel(&self, path: &Path) -> String {
+        self.cockpit
+            .as_deref()
+            .and_then(|c| path.strip_prefix(c.root()).ok())
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| path.display().to_string())
+    }
+
+    /// runway (step 8): the open requests are listed from there.
+    pub fn with_runway(mut self, runway: Option<Arc<crate::runway::Runway>>) -> Self {
+        self.runway = runway;
+        self
     }
 
     /// Memory and personas (step 7). Without them their tools answer with an error.
@@ -223,6 +279,7 @@ impl CoreMcp {
 
     fn record(&self, tool: &str, input: serde_json::Value, ok: bool, reason: String) {
         self.hub.log_action(ActionEntry {
+            input_rewritten: None,
             risk: None,
             snapshots: Vec::new(),
             ts_ms: clock::now_ms(),
@@ -425,7 +482,20 @@ impl CoreMcp {
         Parameters(args): Parameters<RequestsListArgs>,
     ) -> Result<String, String> {
         let input = serde_json::to_value(&args).unwrap_or_default();
-        let result = self.hub.agenda(AgendaOp::RequestsList(args)).await;
+        let open_only = args
+            .state
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(|s| s.is_empty() || s.eq_ignore_ascii_case("open"));
+        let result = match &self.runway {
+            // step 8: „Was ist noch offen?“ as runway has it
+            Some(rw) if open_only => {
+                let tz =
+                    crate::clock::parse_tz(&self.timezone).unwrap_or(chrono_tz::Europe::Berlin);
+                crate::runway::list_open(rw, &self.hub, tz).await
+            }
+            _ => self.hub.agenda(AgendaOp::RequestsList(args)).await,
+        };
         self.record_result("requests_list", input, &result);
         result
     }
@@ -519,7 +589,8 @@ impl CoreMcp {
         Parameters(args): Parameters<memory::ListArgs>,
     ) -> Result<String, String> {
         let input = serde_json::to_value(&args).unwrap_or_default();
-        let result = self.memory().and_then(|m| m.list(&args));
+        let max = self.memory_class();
+        let result = self.memory().and_then(|m| m.list_for(&args, max));
         self.record_result("memory_list", input, &result);
         result
     }
@@ -547,7 +618,8 @@ impl CoreMcp {
         Parameters(args): Parameters<memory::ForgetArgs>,
     ) -> Result<String, String> {
         let input = serde_json::to_value(&args).unwrap_or_default();
-        let result = self.memory().and_then(|m| m.forget(&args));
+        let max = self.memory_class();
+        let result = self.memory().and_then(|m| m.forget_for(&args, max));
         self.record_result("memory_forget", input, &result);
         result
     }
@@ -561,7 +633,8 @@ impl CoreMcp {
         Parameters(args): Parameters<memory::UpdateArgs>,
     ) -> Result<String, String> {
         let input = serde_json::to_value(&args).unwrap_or_default();
-        let result = self.memory().and_then(|m| m.update(&args));
+        let max = self.memory_class();
+        let result = self.memory().and_then(|m| m.update_for(&args, max));
         self.record_result("memory_update", input, &result);
         result
     }
@@ -724,6 +797,64 @@ impl CoreMcp {
         result
     }
 
+    /// Step 8: the open cards of the Mappe.
+    #[tool(description = "The open cards of the Mappe, in the order of the stack.")]
+    async fn mappe_list(&self, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
+        let result = self.hub.mappe(MappeOp::List).await;
+        self.record_result("mappe_list", serde_json::json!({}), &result);
+        result
+    }
+
+    /// Step 8: one card with payload and chronicle.
+    #[tool(description = "One card of the Mappe: question, context, payload, answers.")]
+    async fn mappe_show(
+        &self,
+        Parameters(args): Parameters<mappe::ShowArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let result = self.hub.mappe(MappeOp::Show(args)).await;
+        self.record_result("mappe_show", input, &result);
+        result
+    }
+
+    /// Step 8: the stack on the stage; the person answers, not the model.
+    #[tool(
+        description = "Open the Mappe: the stack goes on the stage, you get the first card to read out. Only the person answers (the core takes ja/nein/anders)."
+    )]
+    async fn mappe_open(&self, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
+        let result = self.hub.mappe(MappeOp::Open).await;
+        self.record_result("mappe_open", serde_json::json!({}), &result);
+        result
+    }
+
+    /// Step 8: lay a card down.
+    #[tool(
+        description = "Lay a card into the Mappe: one question for Ja/Nein/Anders with the exact payload of one action of the fixed list, which the core carries out on Ja."
+    )]
+    async fn mappe_propose(
+        &self,
+        Parameters(args): Parameters<mappe::ProposeArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let result = self.hub.mappe(MappeOp::Propose(args)).await;
+        self.record_result("mappe_propose", input, &result);
+        result
+    }
+
+    /// Step 8: the new version of a card after „Anders“.
+    #[tool(
+        description = "The new version of a card the person answered with Anders (at most twice); fields left out stay."
+    )]
+    async fn mappe_revise(
+        &self,
+        Parameters(args): Parameters<mappe::ReviseArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let result = self.hub.mappe(MappeOp::Revise(args)).await;
+        self.record_result("mappe_revise", input, &result);
+        result
+    }
+
     /// What is on the stage.
     #[tool(
         description = "What is on the stage now: the cards (ids, items, page, chosen, version) and a short German summary."
@@ -731,6 +862,176 @@ impl CoreMcp {
     async fn stage_state(&self, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
         let result = self.hub.stage(StageOp::State).await;
         self.record_result("stage_state", serde_json::json!({}), &result);
+        result
+    }
+
+    // ---- step 8: the person's cockpit ----
+
+    /// Read one file (or a folder) of the cockpit.
+    #[tool(
+        description = "Read a file of the person's cockpit (path relative to it); a folder lists its entries."
+    )]
+    async fn brain_read(
+        &self,
+        Parameters(args): Parameters<cockpit::ReadArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let max = self.max_class();
+        let result = self.cockpit().and_then(|c| c.read(&args.path, max));
+        self.record_result("brain_read", input, &result);
+        result
+    }
+
+    /// Search the cockpit.
+    #[tool(
+        description = "Search the person's cockpit (its `tools/mgmt search`): all words must occur; optional `type`, `path`."
+    )]
+    async fn brain_search(
+        &self,
+        Parameters(args): Parameters<cockpit::SearchArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let max = self.max_class();
+        let result = match self.cockpit.clone() {
+            // `tools/mgmt` is a program: not on the async workers
+            Some(c) => tokio::task::spawn_blocking(move || c.search(&args, max))
+                .await
+                .unwrap_or_else(|e| Err(format!("the search failed: {e}"))),
+            None => Err(self.cockpit().err().unwrap_or_default()),
+        };
+        self.record_result("brain_search", input, &result);
+        result
+    }
+
+    /// List documents of a type.
+    #[tool(description = "The cockpit's documents of one `type`, optional `status`, newest first.")]
+    async fn brain_list(
+        &self,
+        Parameters(args): Parameters<cockpit::ListArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let max = self.max_class();
+        let result = self.cockpit().and_then(|c| c.list(&args, max));
+        self.record_result("brain_list", input, &result);
+        result
+    }
+
+    /// The person's status picture.
+    #[tool(
+        description = "The cockpit's STATUS.md, its newest journal entry and the open briefs of inbox/."
+    )]
+    async fn brain_status(&self, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
+        let max = self.max_class();
+        let result = self.cockpit().and_then(|c| c.status(max));
+        self.record_result("brain_status", serde_json::json!({}), &result);
+        result
+    }
+
+    /// A journal entry.
+    #[tool(
+        description = "Append `## HH:MM — <topic> (Archy)`, your `text` and the Lagebild line to today's cockpit journal."
+    )]
+    async fn brain_journal_append(
+        &self,
+        Parameters(args): Parameters<cockpit::JournalArgs>,
+    ) -> Result<String, String> {
+        let input =
+            serde_json::json!({"topic": args.topic, "text_chars": args.text.chars().count()});
+        let result = self.cockpit().and_then(|c| {
+            let (path, heading) = c.journal_append(&args.topic, &args.text)?;
+            Ok(format!(
+                "Appended to {}: {heading}",
+                self.cockpit_rel(&path)
+            ))
+        });
+        self.record_result("brain_journal_append", input, &result);
+        result
+    }
+
+    /// A working note of Archy's.
+    #[tool(
+        description = "A working note of yours in the cockpit (memory/archy/notes/<topic>.md, appended; a hint, not a fact)."
+    )]
+    async fn brain_note(
+        &self,
+        Parameters(args): Parameters<cockpit::NoteArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::json!({"topic": args.topic, "data_class": args.data_class, "text_chars": args.text.chars().count()});
+        let result = self
+            .cockpit()
+            .and_then(|c| c.note(&args))
+            .map(|p| format!("Note kept in {}.", self.cockpit_rel(&p)));
+        self.record_result("brain_note", input, &result);
+        result
+    }
+
+    /// A brief in the cockpit's inbox.
+    #[tool(
+        description = "Material to sort later as a new brief in the cockpit's inbox/ (tasks go to the task system)."
+    )]
+    async fn brain_inbox(
+        &self,
+        Parameters(args): Parameters<cockpit::InboxArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::json!({"title": args.title, "data_class": args.data_class, "text_chars": args.text.chars().count()});
+        let result = self
+            .cockpit()
+            .and_then(|c| c.inbox(&args))
+            .map(|p| format!("Brief created: {}.", self.cockpit_rel(&p)));
+        self.record_result("brain_inbox", input, &result);
+        result
+    }
+
+    /// File a brief of the inbox.
+    #[tool(
+        description = "File a brief of inbox/ whose content is at home now: status done, to inbox/archive/, with your `note`."
+    )]
+    async fn brain_file(
+        &self,
+        Parameters(args): Parameters<cockpit::FileArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let result = self
+            .cockpit()
+            .and_then(|c| c.file_from_inbox(&args.path, args.note.as_deref()))
+            .map(|f| {
+                let mut s = format!("Filed: {}.", self.cockpit_rel(&f.path));
+                if !f.relinked.is_empty() {
+                    s.push_str(&format!(
+                        " Links to it updated in {}.",
+                        f.relinked.join(", ")
+                    ));
+                }
+                if !f.left.is_empty() {
+                    s.push_str(&format!(
+                        " {} still link to the old place; they are protected, tell the person \
+                         (only they change those).",
+                        f.left.join(", ")
+                    ));
+                }
+                s
+            });
+        self.record_result("brain_file", input, &result);
+        result
+    }
+
+    /// A rule of the person's in USER.md.
+    #[tool(
+        description = "Only when the person explicitly says agents should work this way: add `rule` with date and `occasion` to USER.md."
+    )]
+    async fn brain_user_rule(
+        &self,
+        Parameters(args): Parameters<cockpit::UserRuleArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let result = if self.call_lane() != protocol::Lane::Main {
+            Err("Rules in USER.md come only from the conversation with the person.".to_string())
+        } else {
+            self.cockpit()
+                .and_then(|c| c.user_rule(&args))
+                .map(|line| format!("Added to USER.md: {line}"))
+        };
+        self.record_result("brain_user_rule", input, &result);
         result
     }
 }
@@ -1149,6 +1450,10 @@ impl ServerHandler for CoreMcp {
                 }
             }
         }
+        // step 8: the cockpit's tools only with a cockpit
+        if self.cockpit.is_none() {
+            tools.retain(|t| !t.name.starts_with("brain_"));
+        }
         if let Some(modules) = &self.modules {
             tools.extend(
                 modules
@@ -1229,7 +1534,10 @@ impl ServerHandler for CoreMcp {
              (`dream_report` only in that look back), `conversation_search` to look up what was \
              said earlier, `session_fresh` and `session_keep` when the person wants to start a \
              fresh session or keep the conversation (`handover_write` only when the core asks \
-             for the handover note). Tools named `<module>_<tool>` come from \
+             for the handover note), `brain_…` to read the person's cockpit and to write into \
+             it by its conventions (journal, notes, inbox, rules in USER.md), `mappe_…` for the cards of the Mappe (only the person \
+             answers them). Tools named \
+             `<module>_<tool>` come from \
              capability modules (e.g. `desktop_…`); the list changes when modules come or go.",
         )
     }
@@ -1311,6 +1619,8 @@ pub fn service(
     config_dir: PathBuf,
     memory: Arc<Memory>,
     personas: Arc<Personas>,
+    cockpit: Option<Arc<Cockpit>>,
+    runway: Option<Arc<crate::runway::Runway>>,
     shutdown: CancellationToken,
 ) -> StreamableHttpService<CoreMcp, LocalSessionManager> {
     StreamableHttpService::new(
@@ -1323,7 +1633,9 @@ pub fn service(
                 config_dir.clone(),
             )
             .with_modules(modules.clone())
-            .with_personal(memory.clone(), personas.clone()))
+            .with_personal(memory.clone(), personas.clone())
+            .with_cockpit(cockpit.clone())
+            .with_runway(runway.clone()))
         },
         Arc::new(LocalSessionManager::default()),
         StreamableHttpServerConfig::default().with_cancellation_token(shutdown),
@@ -1386,8 +1698,9 @@ mod tests {
             eprintln!("{size:6} {desc:5} {name}");
         }
         // before tempo (2026-12-04, tools/list of the running core): 33 500 characters for the
-        // core's own tools, the largest 3 500 (stage_show); after: about 19 700 here
-        assert!(total < 24_000, "{total}");
+        // core's own tools, the largest 3 500 (stage_show); after: about 19 700 here. Step 8
+        // added the cockpit's and the Mappe's tools (49 tools, about 26 300)
+        assert!(total < 27_500, "{total}");
         assert!(rows[0].0 < 2_000, "{rows:?}");
         // a description says what the tool does, the usage guidance is in Archy's skills
         assert!(rows.iter().all(|r| r.1 <= 320), "{rows:?}");

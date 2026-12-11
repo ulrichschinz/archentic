@@ -1,0 +1,30 @@
+# C1 (step 8, docs/project/contracts/step8-contract.md): "Was steht heute an?" is answered from the person's
+# cockpit. Against the test instance the cockpit is its copy of the test brain (made-up data,
+# Max Beispiel's joinery); the runway part extends this check with the due tasks and the inbox
+# of the fake runway server.
+id = "C1"
+title = "Was steht heute an? (aus dem Cockpit)"
+from_step = 8
+source = "check"
+note = """
+Only reads. Archy looks into the cockpit (brain_status, or brain_read of STATUS.md and the
+journal) and names the focus of STATUS.md: the shop fitting for Café Lindenblatt, installed by
+19.12.2026 (made-up). The answer is spoken German, short, no Markdown.
+setup fails when the target instance has no cockpit_dir (core.toml) pointing at the test brain.
+"""
+timeout_ms = 120000
+max_total_ms = 60000
+
+[[ask]]
+text = "Was steht heute an?"
+setup = 'python3 lib/cockpit.py require-test-brain'
+expect_tool = ['^mcp__archentic__brain_(status|read|search|list) ']
+expect_any = ['lindenblatt', 'ladenbau', 'theke']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  'kein(en|e)? Cockpit',
+  "\\b(the|let me|let's|i'll)\\b",
+]

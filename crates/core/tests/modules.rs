@@ -346,6 +346,7 @@ async fn hello(addr: SocketAddr, role: Role, name: &str) -> Ws {
         Event::Hello {
             role,
             name: name.into(),
+            capabilities: Vec::new(),
         },
     )
     .await;

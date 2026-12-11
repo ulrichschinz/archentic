@@ -21,9 +21,21 @@ use archentic_core::{
 
 /// The settings of the core as far as the brain is concerned.
 pub fn settings() -> (Brain, AgendaConfig) {
+    let (brain, agenda, _) = settings_with_person();
+    (brain, agenda)
+}
+
+/// How the generated rule texts name the person (`person_name` in `core.toml`, step 8e).
+pub fn person() -> archentic_core::rules::Person {
+    settings_with_person().2
+}
+
+/// [`settings`] and the person's name.
+fn settings_with_person() -> (Brain, AgendaConfig, archentic_core::rules::Person) {
     let data_dir = crate::timings::data_dir();
     let config_dir = crate::personal::config_dir();
     let brain_env = std::env::var_os("ARCHENTIC_BRAIN_DIR").map(PathBuf::from);
+    let cockpit_env = std::env::var_os("ARCHENTIC_COCKPIT_DIR").map(PathBuf::from);
     let file = std::env::var_os("ARCHENTIC_CORE_CONFIG")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -31,16 +43,19 @@ pub fn settings() -> (Brain, AgendaConfig) {
         data_dir: Some(data_dir.clone()),
         config_dir: Some(config_dir.clone()),
         brain_dir: brain_env.clone(),
+        cockpit_dir: cockpit_env.clone(),
         ..Default::default()
     };
     match Config::load(file.as_deref(), overrides) {
-        Ok(c) => (Brain::of(&c), c.agenda),
+        Ok(c) => (Brain::of(&c), c.agenda, c.person),
         Err(e) => {
             eprintln!("archyctl: core.toml not readable ({e:#}); using the defaults");
             let brain_dir = brain_env.and_then(|d| archentic_core::config::expand_home(&d));
+            let cockpit_dir = cockpit_env.and_then(|d| archentic_core::config::expand_home(&d));
             (
-                Brain::new(data_dir, config_dir, brain_dir),
+                Brain::new(data_dir, config_dir, brain_dir).with_cockpit(cockpit_dir),
                 AgendaConfig::default(),
+                Default::default(),
             )
         }
     }
@@ -70,6 +85,7 @@ pub fn show(json: bool) -> Result<ExitCode> {
             .collect();
         let v = serde_json::json!({
             "brain_dir": b.brain_dir(),
+            "cockpit_dir": b.cockpit_dir(),
             "root": b.root(),
             "export_dir": b.export_dir(),
             "last_export": state,
@@ -97,7 +113,22 @@ fn show_text(b: &Brain, state: &brain_export::ExportState) -> String {
             );
         }
     }
-    let _ = writeln!(s, "\nIm Brain (geteilt, wenn brain_dir gesetzt ist):");
+    match b.cockpit_dir() {
+        Some(d) => {
+            let _ = writeln!(
+                s,
+                "cockpit_dir: {} — Gedächtnis in memory/archy/, Übergabe im Journal",
+                d.display()
+            );
+        }
+        None => {
+            let _ = writeln!(s, "cockpit_dir: (leer) — kein Cockpit");
+        }
+    }
+    let _ = writeln!(
+        s,
+        "\nIm Brain (geteilt, wenn brain_dir oder cockpit_dir gesetzt ist):"
+    );
     for l in b
         .locations()
         .iter()

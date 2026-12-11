@@ -22,6 +22,13 @@
       "description": "First message of every client.",
       "type": "object",
       "properties": {
+        "capabilities": {
+          "description": "What the client can do beyond the basics, e.g. [`CAPABILITY_UPDATED_INPUT`] (a\nthinker that runs a `permission_decision`'s `updated_input`). Missing = none.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "name": {
           "description": "Short name, e.g. `archyctl`, `thinker-claude`, `shell`.",
           "type": "string"
@@ -339,6 +346,17 @@
             "type": "string"
           }
         },
+        "cockpit": {
+          "description": "The person's cockpit (step 8e), if one is set. Missing from older cores.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CockpitStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "conversation_id": {
           "type": "string"
         },
@@ -374,6 +392,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "runway": {
+          "description": "runway (step 8e), if it is set. Missing from older cores.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunwayStatus"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "thinker_connected": {
@@ -740,6 +769,112 @@
       ]
     },
     {
+      "description": "The person answered a card of the Mappe: a click on the stage (`from_stage`), a voice\nanswer goes through `ask`, `archyctl mappe answer`. Never from the thinker. The core\nanswers the sender with `mappe_reply`.",
+      "type": "object",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/ProposalAnswer"
+        },
+        "from_stage": {
+          "description": "Clicked on the card shown on the stage (the core then checks it still is the card\nthat was shown).",
+          "type": "boolean",
+          "default": false
+        },
+        "proposal_id": {
+          "type": "string"
+        },
+        "reason": {
+          "description": "For `no`: `unwichtig`, `falsch verstanden`, `mache ich selbst`, `nicht jetzt` or free\ntext.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "For `revise`: what should be different.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "mappe_answer"
+        }
+      },
+      "required": [
+        "type",
+        "proposal_id",
+        "answer"
+      ]
+    },
+    {
+      "description": "Take an answer back (`archyctl mappe undo`): the card is open again and what its Ja did\nis turned back where that is safe. Never from the thinker. Answered with `mappe_reply`.",
+      "type": "object",
+      "properties": {
+        "before": {
+          "description": "How a runway task was before the card, for a card older than the core's picture of\nit (the fields the card changed, e.g. `{\"due\": \"2026-12-04\", \"project\": \"\"}`)."
+        },
+        "proposal_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "mappe_undo"
+        }
+      },
+      "required": [
+        "type",
+        "proposal_id"
+      ]
+    },
+    {
+      "description": "`archyctl mappe open|close|morning`, the morning timer. Answered with `mappe_reply`.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/MappeAction",
+          "default": "open"
+        },
+        "type": {
+          "type": "string",
+          "const": "mappe_command"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "Answer to `mappe_answer` and `mappe_command`.",
+      "type": "object",
+      "properties": {
+        "message": {
+          "description": "Plain German, e.g. „Erledigt: Die Entscheidung steht jetzt auf entschieden.“",
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "status": {
+          "description": "The card's status afterwards (`done`, `failed`, `rejected`, `revise`, …).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "mappe_reply"
+        }
+      },
+      "required": [
+        "type",
+        "ok",
+        "message"
+      ]
+    },
+    {
       "description": "Archy speaks up by herself (a reminder, a request is done, a question from the\nbackground). Sent when the core delivers it, which follows the rules of tact; the core\nalso sends the text as `speak`.",
       "type": "object",
       "properties": {
@@ -1014,6 +1149,9 @@
         "type": {
           "type": "string",
           "const": "permission_decision"
+        },
+        "updated_input": {
+          "description": "r6: run the tool with this input instead (only with `allow`, only to a thinker that\nannounced [`CAPABILITY_UPDATED_INPUT`]): a Bash search rewritten to\n`<home>/.local/bin/archyctl shield -- '<command>'`; every other field unchanged."
         }
       },
       "required": [
@@ -1064,6 +1202,31 @@
         "turn_id",
         "tool",
         "input"
+      ]
+    },
+    {
+      "description": "Step 8e: the result of a tool whose foreign text the core decides by what came back\n(today the `runway` MCP server: trusted, except inbox entries from mail). Sent by the\nthinker after the tool ran and before the model goes on, so the next call is decided\nwith it. `result`: the text blocks of the result, joined with newlines (cut to 256 KiB).",
+      "type": "object",
+      "properties": {
+        "result": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "think_tool_result"
+        }
+      },
+      "required": [
+        "type",
+        "turn_id",
+        "tool",
+        "result"
       ]
     },
     {
@@ -1193,6 +1356,9 @@
         "input": {
           "description": "The tool input as given (may be shortened for very large inputs)."
         },
+        "input_rewritten": {
+          "description": "r6: the input that ran instead (a search run shielded), if the guardian rewrote it."
+        },
         "kind": {
           "description": "`permission` (a `can_use_tool` request), `mcp` (a call to the core's own MCP tools),\n`tool` (a tool use reported by the thinker).",
           "type": "string"
@@ -1317,6 +1483,17 @@
           "default": 0,
           "minimum": 0
         },
+        "proposal": {
+          "description": "Step 8: only for kind `proposal`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProposalView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "text": {
           "type": [
             "string",
@@ -1408,7 +1585,44 @@
           "description": "2 to 6 numbered choices: `items[]` (`label`, `detail?`, `path?` for a picture), `chosen`.",
           "type": "string",
           "const": "choice"
+        },
+        {
+          "description": "Step 8: one card of the Mappe (a proposal file in `proposals/`), shown as a stack:\n`title` is the question, `text` the context, the rest in `proposal`. Put on the stage only\nby the core (`mappe_open`), answered with `mappe_answer` (Nein / Anders / Ja).",
+          "type": "string",
+          "const": "proposal"
         }
+      ]
+    },
+    "CockpitStatus": {
+      "description": "The person's cockpit in `status` (step 8e).",
+      "type": "object",
+      "properties": {
+        "dir": {
+          "description": "The folder.",
+          "type": "string"
+        },
+        "last_write": {
+          "description": "The last write in it as far as cheaply known (today's or yesterday's journal, `STATUS.md`,\nthe folder itself), local time RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_write_file": {
+          "description": "Which file that was (relative).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reachable": {
+          "description": "The folder is there (with its `AGENTS.md`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "dir",
+        "reachable"
       ]
     },
     "Lane": {
@@ -1470,6 +1684,26 @@
         "lane",
         "running",
         "since"
+      ]
+    },
+    "MappeAction": {
+      "description": "Step 8: `archyctl mappe …` and the morning timer.",
+      "oneOf": [
+        {
+          "description": "Put the stack of open cards on the stage.",
+          "type": "string",
+          "const": "open"
+        },
+        {
+          "description": "Take the stack off the stage.",
+          "type": "string",
+          "const": "close"
+        },
+        {
+          "description": "Start the morning run (background lane, „Karten vorlegen“).",
+          "type": "string",
+          "const": "morning"
+        }
       ]
     },
     "NoticePriority": {
@@ -1542,6 +1776,117 @@
         "prompt"
       ]
     },
+    "ProposalAnswer": {
+      "description": "Step 8: an answer to a card of the Mappe.",
+      "oneOf": [
+        {
+          "description": "Ja: the core carries out exactly the card's payload.",
+          "type": "string",
+          "const": "yes"
+        },
+        {
+          "description": "Nein, optionally with a reason.",
+          "type": "string",
+          "const": "no"
+        },
+        {
+          "description": "Anders: the person says what should be different; Archy reworks the card.",
+          "type": "string",
+          "const": "revise"
+        }
+      ]
+    },
+    "ProposalView": {
+      "description": "Step 8: what a `proposal` card shows besides its question (`title`) and context (`text`).",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "description": "Who laid it down (`archy`, `claude-code`, …).",
+          "type": "string"
+        },
+        "data_class": {
+          "description": "`data_class` of the card.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expires": {
+          "description": "Until when it stands (`YYYY-MM-DD`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "if_yes": {
+          "description": "The line „Bei Ja: …“ (without the words „Bei Ja:“).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "description": "Position in the stack, 1-based („Karte 2 von 7“).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "kind": {
+          "description": "`klaeren`, `entscheidung`, `durchsehen`, `eingang`, `regel`, `faehigkeit`, `freigabe`.",
+          "type": "string"
+        },
+        "origin": {
+          "description": "`internal`, or `external` when it came from a foreign text (only filing and runway).",
+          "type": "string"
+        },
+        "preview": {
+          "description": "What would be done, as plain text (Markdown).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposal_id": {
+          "description": "The card file's name without `.md` (`2026-12-05-stundensatz-2027`): what `mappe_answer`\nnames.",
+          "type": "string"
+        },
+        "reversible": {
+          "description": "`yes`, `window` or `no`: can it be taken back.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "round": {
+          "description": "How often it was reworked after „Anders“ (0 for the first version).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "source": {
+          "description": "Where it comes from (a path in the cockpit or a runway id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total": {
+          "description": "Open cards in the stack.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "proposal_id",
+        "index",
+        "total",
+        "agent",
+        "kind",
+        "origin"
+      ]
+    },
     "Role": {
       "description": "What kind of client is talking to the core.",
       "oneOf": [
@@ -1555,6 +1900,37 @@
           "type": "string",
           "const": "thinker"
         }
+      ]
+    },
+    "RunwayStatus": {
+      "description": "runway in `status` (step 8e). Only the host of its URL, never the key.",
+      "type": "object",
+      "properties": {
+        "connected": {
+          "description": "The last call worked.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why the last call failed, if it was after the last one that worked.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "last_ok": {
+          "description": "The last call that worked, local time RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "host",
+        "connected"
       ]
     },
     "SessionAction": {
@@ -1749,6 +2125,19 @@
         "timezone": {
           "description": "IANA time zone of the machine, e.g. `Europe/Berlin`.",
           "type": "string"
+        },
+        "user": {
+          "description": "Step 8: the person's profile and rules for the way agents work (`USER.md` of the\ncockpit, front matter left out, at most 8000 characters). Only in the conversation (lane\n`main`, it is `pii`); same rule as `memory`, with `user_rev`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_rev": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
         }
       },
       "required": [

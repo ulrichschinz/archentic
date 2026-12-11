@@ -270,7 +270,11 @@ mod tests {
              persona_create (read), persona_update (read), dream_report (read), \
              dream_proposals (read), dream_accept (read), dream_reject (read), \
              limits (read), lanes_get (read), lanes_set (change), session_fresh (read), session_keep (read), handover_write (read), \
-             conversation_search (read)"
+             conversation_search (read), brain_read (read), brain_search (read), \
+             brain_list (read), brain_status (read), brain_journal_append (change), \
+             brain_note (change), brain_inbox (change), brain_file (change), \
+             brain_user_rule (change), mappe_list (read), mappe_show (read), mappe_open (read), \
+             mappe_propose (read), mappe_revise (read)"
         );
     }
 

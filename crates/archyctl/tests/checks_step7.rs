@@ -128,6 +128,8 @@ fn start_fake_core(socket: &Path, dir: &Path) -> Core {
                                 open_confirms: vec![],
                                 persona: None,
                                 lane_runs: vec![],
+                                cockpit: None,
+                                runway: None,
                             });
                         }
                         Event::Ask {

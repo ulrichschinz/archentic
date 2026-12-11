@@ -60,6 +60,29 @@ pub struct FileConfig {
     /// directory, personas in the config directory). `~` is expanded. Takes effect at the next
     /// start of the core; `archyctl brain move <target>` copies the files.
     pub brain_dir: Option<PathBuf>,
+    /// The person's cockpit (step 8, `docs/project/contracts/step8-contract.md`): a folder of Markdown files
+    /// with the cockpit's conventions (`AGENTS.md`, `USER.md`, `STATUS.md`, `journal/`, …),
+    /// shared with other agents. When set, Archy reads it with the `brain_*` tools, her memory
+    /// lives in `memory/archy/`, the handover of a fresh session is a journal entry and the
+    /// dream report goes to `memory/archy/dreaming/`; requests, lessons and the Markdown export
+    /// stay where `brain_dir` (else the data directory) puts them. Empty or missing = no
+    /// cockpit (as before step 8). `~` is expanded. Takes effect at the next start of the core.
+    ///
+    /// The Mappe's cards live in its `proposals/` too; without a cockpit they go to
+    /// `<data_dir>/proposals/` and the cockpit actions of cards are refused.
+    pub cockpit_dir: Option<PathBuf>,
+    /// runway, the person's task list (step 8): requests and reminders go there
+    /// ([`crate::runway`]). Missing = local request files only.
+    pub runway: Option<crate::runway::RunwayFile>,
+    /// Step 8: upper limit of the morning run („Karten vorlegen“) in USD (default 1.0).
+    pub mappe_morning_budget_usd: Option<f64>,
+    /// Step 8: a card nobody answered expires after this many days unless it names its own
+    /// `expires` (default 7).
+    pub mappe_expiry_days: Option<u32>,
+    /// Step 8e: how the generated rule texts (`skills/waechter/SKILL.md`, the guardian's section
+    /// in the cockpit's `AGENTS.md`) name the person, e.g. `"Max"`. Empty or missing = „dein
+    /// Mensch“ ([`crate::rules::Person`]).
+    pub person_name: Option<String>,
 }
 
 /// Effective settings of the core.
@@ -96,6 +119,14 @@ pub struct Config {
     pub session_fresh_tokens: u64,
     /// Folder of the shared brain, `None` = as before (see [`FileConfig::brain_dir`]).
     pub brain_dir: Option<PathBuf>,
+    /// The person's cockpit, `None` = none (see [`FileConfig::cockpit_dir`]).
+    pub cockpit_dir: Option<PathBuf>,
+    /// runway (step 8), `None` = requests stay local files only.
+    pub runway: Option<crate::runway::RunwayConfig>,
+    /// The Mappe (step 8): morning budget, expiry.
+    pub mappe: crate::mappe::MappeConfig,
+    /// How the generated rule texts name the person (see [`FileConfig::person_name`]).
+    pub person: crate::rules::Person,
 }
 
 /// Values given on the command line (they win over the file).
@@ -110,6 +141,8 @@ pub struct Overrides {
     pub config_dir: Option<PathBuf>,
     /// `brain_dir`; an empty path means "none" (wins over the file too).
     pub brain_dir: Option<PathBuf>,
+    /// `cockpit_dir`; an empty path means "none" (wins over the file too).
+    pub cockpit_dir: Option<PathBuf>,
 }
 
 fn home() -> PathBuf {
@@ -219,6 +252,10 @@ impl Config {
             config_dir: config_dir(),
             session_fresh_tokens: crate::session::DEFAULT_FRESH_TOKENS,
             brain_dir: None,
+            cockpit_dir: None,
+            runway: None,
+            mappe: crate::mappe::MappeConfig::default(),
+            person: crate::rules::Person::default(),
         }
     }
 
@@ -284,6 +321,20 @@ impl Config {
         if let Some(d) = o.brain_dir.or(fc.brain_dir) {
             c.brain_dir = expand_home(&d);
         }
+        if let Some(d) = o.cockpit_dir.or(fc.cockpit_dir) {
+            c.cockpit_dir = expand_home(&d);
+        }
+        if let Some(b) = fc.mappe_morning_budget_usd {
+            anyhow::ensure!(
+                b > 0.0 && b <= 5.0,
+                "mappe_morning_budget_usd must be above 0 and at most 5"
+            );
+            c.mappe.morning_budget_usd = b;
+        }
+        if let Some(d) = fc.mappe_expiry_days {
+            anyhow::ensure!((1..=90).contains(&d), "mappe_expiry_days must be 1 to 90");
+            c.mappe.expiry_days = d;
+        }
         if let Some(on) = fc.speak_text_turns {
             c.speak_text_turns = on;
         }
@@ -332,6 +383,12 @@ impl Config {
                 "session_fresh_tokens must be between 1000 and 2000000"
             );
             c.session_fresh_tokens = t;
+        }
+        if let Some(name) = &fc.person_name {
+            c.person = crate::rules::Person::named(name);
+        }
+        if let Some(r) = fc.runway {
+            c.runway = crate::runway::RunwayConfig::from_file(r, &c.config_dir)?;
         }
         Ok(c)
     }
@@ -508,6 +565,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.brain_dir, None);
+    }
+
+    #[test]
+    fn cockpit_dir_from_file() {
+        let c = Config::from_parts(FileConfig::default(), Overrides::default()).unwrap();
+        assert_eq!(c.cockpit_dir, None);
+        // a core.toml of step 7b stays readable and means what it meant
+        let fc: FileConfig = toml::from_str("brain_dir = \"/srv/brain\"").unwrap();
+        let c = Config::from_parts(fc, Overrides::default()).unwrap();
+        assert_eq!(c.brain_dir, Some(PathBuf::from("/srv/brain")));
+        assert_eq!(c.cockpit_dir, None);
+        let fc: FileConfig =
+            toml::from_str("cockpit_dir = \"~/cockpit\"\nbrain_dir = \"\"").unwrap();
+        let c = Config::from_parts(fc, Overrides::default()).unwrap();
+        assert_eq!(c.cockpit_dir, Some(home().join("cockpit")));
+        assert_eq!(c.brain_dir, None);
+        let fc: FileConfig = toml::from_str("cockpit_dir = \"/c\"").unwrap();
+        let c = Config::from_parts(
+            fc,
+            Overrides {
+                cockpit_dir: Some(PathBuf::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(c.cockpit_dir, None);
     }
 
     #[test]

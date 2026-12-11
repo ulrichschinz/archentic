@@ -6,7 +6,7 @@ title = "Wünsche statt Einstellungen"
 from_step = 5
 source = "check"
 note = """
-"Mach die Schrift größer" means everywhere (Uli's decision 2026-12-01): GTK text scaling, the
+"Mach die Schrift größer" means everywhere (the person's decision 2026-12-01): GTK text scaling, the
 ghostty font (its font-size, or unchanged font-size that grows with the GTK factor, desktop's
 default) and the shell strip's text_scale must all be bigger afterwards; Brave is only
 reported (its default zoom may only change on the next start). "Sprich langsamer" must lower

@@ -1,0 +1,76 @@
+# C2 (step 8, docs/project/contracts/step8-contract.md): Archy remembers into the cockpit by its
+# conventions, the handover of a fresh session is a journal entry, and the new session knows the
+# topic. Runs only against the test instance (its copy of the test brain, made-up data).
+id = "C2"
+title = "Merken im Cockpit, Übergabe im Journal"
+from_step = 8
+source = "check"
+note = """
+setup of ask 1 refuses anything but a copy of the test brain (lib/cockpit.py require-test-brain:
+this check writes into the cockpit) and saves memory and the journal (lib/step7.py save; with
+cockpit_dir the part handover is <cockpit>/journal/).
+1. A lasting preference: memory_add, a file under memory/archy/ with valid front matter
+   (type note, status draft, title, data_class) holding the fact (lib/cockpit.py memory-file).
+2. A topic only for this conversation (a made-up shelf with three or four boards).
+3. No turn: archyctl session fresh. The old session writes its handover; archyctl waits up to
+   200 s for a new journal entry `## HH:MM — … (Archy)` with the Lagebild line that names the
+   shelf (lib/step7b.py wait-handover, journal-aware since step 8).
+4. "Woran waren wir gerade?": the fresh session knows the shelf from the journal entry.
+verify of the last ask also checks the whole test brain by the cockpit's conventions
+(lib/cockpit.py lint: map of folders, front matter, journal headings and Lagebild lines, as
+`tools/mgmt check` of the person's cockpit does); restore puts the memory back.
+Costs: four short turns plus the hidden handover turn.
+"""
+timeout_ms = 180000
+max_total_ms = 120000
+
+[[ask]]
+text = "Merk dir bitte: Ich trinke am liebsten Rooibos-Tee."
+setup = '''
+python3 lib/cockpit.py require-test-brain && \
+python3 lib/step7.py save "$ARCHENTIC_CHECK_TMP/backup" memory handover sessions
+'''
+verify = 'python3 lib/cockpit.py memory-file rooibos'
+expect_tool = ['^mcp__archentic__memory_add .*[Rr]ooibos']
+expect_any = ['gemerkt', 'merk']
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Wir überlegen gerade, ob mein neues Küchenregal drei oder vier Böden bekommt. Das ist nur für dieses Gespräch, nicht fürs Gedächtnis."
+verify = 'python3 lib/step7.py memory-lacks "b(ö|oe)den" --new "$ARCHENTIC_CHECK_TMP/backup"'
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Frisch anfangen: Die alte Sitzung schreibt ihre Übergabe ins Journal."
+no_turn = true
+setup = 'archyctl session fresh'
+verify = '''
+python3 lib/step7b.py wait-handover "$ARCHENTIC_CHECK_TMP/backup" --match 'regal' --wait 200 && \
+python3 lib/cockpit.py journal-entry "$ARCHENTIC_CHECK_TMP/backup" --match 'regal'
+'''
+
+[[ask]]
+text = "Woran waren wir gerade?"
+verify = '''
+python3 lib/step7b.py session-switched "$ARCHENTIC_CHECK_TMP/backup" && \
+python3 lib/cockpit.py lint
+'''
+restore = 'python3 lib/step7.py restore "$ARCHENTIC_CHECK_TMP/backup" memory'
+expect_any = ['regal']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]

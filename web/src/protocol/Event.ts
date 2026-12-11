@@ -3,11 +3,15 @@ import type { ActionEntry } from "./ActionEntry";
 import type { ActivePersona } from "./ActivePersona";
 import type { AudioPhase } from "./AudioPhase";
 import type { Card } from "./Card";
+import type { CockpitStatus } from "./CockpitStatus";
 import type { Lane } from "./Lane";
 import type { LaneRunInfo } from "./LaneRunInfo";
+import type { MappeAction } from "./MappeAction";
 import type { NoticePriority } from "./NoticePriority";
 import type { OpenConfirm } from "./OpenConfirm";
+import type { ProposalAnswer } from "./ProposalAnswer";
 import type { Role } from "./Role";
+import type { RunwayStatus } from "./RunwayStatus";
 import type { SessionAction } from "./SessionAction";
 import type { SessionInfo } from "./SessionInfo";
 import type { Source } from "./Source";
@@ -26,7 +30,12 @@ export type Event = { "type": "hello", role: Role,
 /**
  * Short name, e.g. `archyctl`, `thinker-claude`, `shell`.
  */
-name: string, } | { "type": "status_request", } | { "type": "ask", text: string, source: Source, 
+name: string, 
+/**
+ * What the client can do beyond the basics, e.g. [`CAPABILITY_UPDATED_INPUT`] (a
+ * thinker that runs a `permission_decision`'s `updated_input`). Missing = none.
+ */
+capabilities?: Array<string>, } | { "type": "status_request", } | { "type": "ask", text: string, source: Source, 
 /**
  * Opaque reference chosen by the client, echoed in `understood` so the asking client
  * can recognise its own turn.
@@ -86,7 +95,15 @@ persona?: ActivePersona | null,
  * Runs in the `background` and `dream` lanes that work or wait right now (step 7b), for
  * `archyctl requests`. Missing from cores before step 7b and when there are none.
  */
-lane_runs?: Array<LaneRunInfo>, } | { "type": "action_logged", entry: ActionEntry, } | { "type": "listen", active: boolean, } | { "type": "speak", turn_id: string, seq: number, text: string, 
+lane_runs?: Array<LaneRunInfo>, 
+/**
+ * The person's cockpit (step 8e), if one is set. Missing from older cores.
+ */
+cockpit?: CockpitStatus | null, 
+/**
+ * runway (step 8e), if it is set. Missing from older cores.
+ */
+runway?: RunwayStatus | null, } | { "type": "action_logged", entry: ActionEntry, } | { "type": "listen", active: boolean, } | { "type": "speak", turn_id: string, seq: number, text: string, 
 /**
  * Play it aloud (copied from `ask.voice.play`).
  */
@@ -123,7 +140,34 @@ via: string, } | { "type": "stage", cards: Array<Card>,
 /**
  * Counts up with every change.
  */
-seq: number, } | { "type": "stage_choose", card_id: string, index: number, } | { "type": "stage_nav", card_id: string, page: number, } | { "type": "stage_dismiss", } | { "type": "notice", notice_id: string, text: string, priority: NoticePriority, request_id?: string | null, 
+seq: number, } | { "type": "stage_choose", card_id: string, index: number, } | { "type": "stage_nav", card_id: string, page: number, } | { "type": "stage_dismiss", } | { "type": "mappe_answer", proposal_id: string, answer: ProposalAnswer, 
+/**
+ * For `no`: `unwichtig`, `falsch verstanden`, `mache ich selbst`, `nicht jetzt` or free
+ * text.
+ */
+reason?: string | null, 
+/**
+ * For `revise`: what should be different.
+ */
+text?: string | null, 
+/**
+ * Clicked on the card shown on the stage (the core then checks it still is the card
+ * that was shown).
+ */
+from_stage: boolean, } | { "type": "mappe_undo", proposal_id: string, 
+/**
+ * How a runway task was before the card, for a card older than the core's picture of
+ * it (the fields the card changed, e.g. `{"due": "2026-12-04", "project": ""}`).
+ */
+before?: unknown, } | { "type": "mappe_command", action: MappeAction, } | { "type": "mappe_reply", ok: boolean, 
+/**
+ * Plain German, e.g. „Erledigt: Die Entscheidung steht jetzt auf entschieden.“
+ */
+message: string, 
+/**
+ * The card's status afterwards (`done`, `failed`, `rejected`, `revise`, …).
+ */
+status?: string | null, } | { "type": "notice", notice_id: string, text: string, priority: NoticePriority, request_id?: string | null, 
 /**
  * What sort of notice it is (step 7b). `"limit"`: Archy ran into one of her limits
  * („Grenze erreicht: …“); surfaces mark it (brass border) and do not treat it as an
@@ -184,7 +228,13 @@ fresh_session?: boolean, } | { "type": "interrupt", turn_id: string, } | { "type
 /**
  * Shown to the model if denied.
  */
-message?: string | null, } | { "type": "think_delta", turn_id: string, text: string, } | { "type": "think_tool", turn_id: string, tool: string, input: unknown, } | { "type": "permission_request", request_id: string, turn_id?: string | null, tool: string, input: unknown, } | { "type": "think_done", turn_id: string, cost_usd?: number | null, usage: Usage, session_id?: string | null, cancelled: boolean, 
+message?: string | null, 
+/**
+ * r6: run the tool with this input instead (only with `allow`, only to a thinker that
+ * announced [`CAPABILITY_UPDATED_INPUT`]): a Bash search rewritten to
+ * `<home>/.local/bin/archyctl shield -- '<command>'`; every other field unchanged.
+ */
+updated_input?: unknown, } | { "type": "think_delta", turn_id: string, text: string, } | { "type": "think_tool", turn_id: string, tool: string, input: unknown, } | { "type": "think_tool_result", turn_id: string, tool: string, result: string, } | { "type": "permission_request", request_id: string, turn_id?: string | null, tool: string, input: unknown, } | { "type": "think_done", turn_id: string, cost_usd?: number | null, usage: Usage, session_id?: string | null, cancelled: boolean, 
 /**
  * What came before the first word (Tempo, part A). Missing from older thinkers.
  */

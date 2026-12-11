@@ -110,12 +110,15 @@ fn answer_with(event: Event, n: &mut u32, audio_connected: bool) -> Vec<Event> {
                 ..Default::default()
             }),
             lane_runs: vec![],
+            cockpit: None,
+            runway: None,
         }],
         // the fake knows two personas
         Event::PersonaSwitch { persona } => match persona.to_lowercase().as_str() {
             "greta" => vec![
                 Event::ActionLogged {
                     entry: protocol::ActionEntry {
+                        input_rewritten: None,
                         ts_ms: 1,
                         turn_id: None,
                         kind: "surface".into(),
@@ -144,6 +147,8 @@ fn answer_with(event: Event, n: &mut u32, audio_connected: bool) -> Vec<Event> {
                         figure: None,
                     }),
                     lane_runs: vec![],
+                    cockpit: None,
+                    runway: None,
                 },
             ],
             _ => vec![Event::Error {
@@ -209,6 +214,7 @@ fn answer_with(event: Event, n: &mut u32, audio_connected: bool) -> Vec<Event> {
                 // the guardian asks; `ohne Antwort`: nobody answers and it times out
                 v.push(Event::ActionLogged {
                     entry: protocol::ActionEntry {
+                        input_rewritten: None,
                         ts_ms: 0,
                         turn_id: Some(ours.clone()),
                         kind: "permission".into(),

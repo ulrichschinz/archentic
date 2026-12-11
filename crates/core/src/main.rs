@@ -41,6 +41,10 @@ struct Cli {
     /// Folder of the shared brain (default: brain_dir in core.toml; empty = data directory)
     #[arg(long, env = "ARCHENTIC_BRAIN_DIR", value_name = "DIR")]
     brain_dir: Option<PathBuf>,
+    /// The person's cockpit (step 8: the Mappe's cards in its proposals/; default: cockpit_dir
+    /// in core.toml; empty = none)
+    #[arg(long, env = "ARCHENTIC_COCKPIT_DIR", value_name = "DIR")]
+    cockpit_dir: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -65,6 +69,7 @@ async fn main() -> Result<()> {
             web_dir: cli.web_dir,
             config_dir: cli.config_dir,
             brain_dir: cli.brain_dir,
+            cockpit_dir: cli.cockpit_dir,
         },
     )?;
     let server = Server::bind(config).await?;

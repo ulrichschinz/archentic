@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The test brain: a small cockpit with invented data in checks/fixtures/brain/ (stage 0).
 
-The test instance gets a fresh copy of it as its `brain_dir` whenever it is reset
+The test instance gets a fresh copy of it as its `cockpit_dir` (step 8) whenever it is reset
 (`~/.local/share/archentic-test/brain/`), so checks never read or write the person's real brain.
 Every person, company, number and event in it is invented (docs/plans/test-brain.md).
 
@@ -18,8 +18,9 @@ Exit code 0 when everything is fine, 1 when the check or the copy failed, 2 on w
 Only standard library. Output in English (it goes into logs and checks.jsonl).
 
 Files and folders the core writes into a brain (memory/, requests/, dreams/, handover/,
-personas/, archentic-export/, lessons.md) are native to archentic and not validated, like the
-native OpenClaw files under memory/ in the person's cockpit.
+archentic-export/, lessons.md) are native to archentic and not validated, like the native
+OpenClaw files under memory/ in the person's cockpit. personas/ (step 8) is a cockpit folder:
+`type: persona` documents, validated like the rest.
 """
 from __future__ import annotations
 
@@ -46,9 +47,16 @@ STATUSES: dict[str, tuple[str, ...]] = {
     "contact-person": ("active", "inactive"),
     "note": ("draft", "stable", "outdated"),
     "brief": ("open", "done"),
+    # step 8: the cards of the Mappe (proposals/)
+    "proposal": ("open", "approved", "rejected", "revise", "done", "failed", "expired"),
 }
-# Written by the core when brain_dir points here (crates/core/src/brain.rs).
-NATIVE = {"memory", "requests", "dreams", "handover", "personas", "archentic-export", "lessons.md"}
+# Written by the core when brain_dir points here (crates/core/src/brain.rs); memory/ is also the
+# cockpit's own working memory, Archy writes memory/archy/ in it when cockpit_dir points here (step 8).
+# personas/ is a cockpit folder (step 8) and validated like the others.
+NATIVE = {"memory", "requests", "dreams", "handover", "archentic-export", "lessons.md",
+          # skills (SKILL.md with their own front matter, e.g. skills/waechter/, step 8d) and
+          # templates: tools/mgmt check of the cockpit skips them too (SKIP_DIRS)
+          "skills", "templates"}
 
 KEY_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
@@ -112,6 +120,9 @@ def documents(root: Path) -> list[Path]:
     for p in sorted(root.rglob("*.md")):
         rel = p.relative_to(root)
         if any(part.startswith(".") for part in rel.parts) or _is_native(rel):
+            continue
+        # a folder's README for people needs no frontmatter (as in tools/mgmt check)
+        if p.name == "README.md" and len(rel.parts) > 1:
             continue
         out.append(p)
     return out

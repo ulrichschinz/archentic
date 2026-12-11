@@ -878,10 +878,10 @@ mod tests {
         let older = at(2, 3, 0).with_timezone(&TZ);
         write_note(dir.path(), None, "Von gestern", older).unwrap();
         // the person corrects the newest one by hand
-        std::fs::write(&other, "Zweite, von Uli berichtigt\n").unwrap();
+        std::fs::write(&other, "Zweite, von Emma berichtigt\n").unwrap();
         let (path, text) = newest_note(dir.path()).unwrap();
         assert_eq!(path, other);
-        assert_eq!(text, "Zweite, von Uli berichtigt\n");
+        assert_eq!(text, "Zweite, von Emma berichtigt\n");
     }
 
     #[test]
@@ -977,7 +977,7 @@ mod tests {
     #[test]
     fn search_finds_words_with_context() {
         let lines = vec![
-            turn(at(1, 9, 0), "Guten Morgen", "Guten Morgen, Uli."),
+            turn(at(1, 9, 0), "Guten Morgen", "Guten Morgen, Emma."),
             turn(
                 at(1, 9, 5),
                 "Wir wandern am Samstag auf den BROCKEN",
@@ -1020,7 +1020,7 @@ mod tests {
         let second = all.find("Wanderschuhe").unwrap();
         assert!(first < second, "newest first");
         // the hit with its date, the exchange before and the one after
-        assert!(all.contains("--- Treffer 3 (2026-12-01 09:05) ---\n[2026-12-01 09:00] Mensch: Guten Morgen\nDu: Guten Morgen, Uli.\n→ [2026-12-01 09:05] Mensch: Wir wandern am Samstag auf den BROCKEN\nDu: Schön, ich merke es mir.\n[2026-12-01 09:10] Mensch: Wie wird das Wetter?"), "{all}");
+        assert!(all.contains("--- Treffer 3 (2026-12-01 09:05) ---\n[2026-12-01 09:00] Mensch: Guten Morgen\nDu: Guten Morgen, Emma.\n→ [2026-12-01 09:05] Mensch: Wir wandern am Samstag auf den BROCKEN\nDu: Schön, ich merke es mir.\n[2026-12-01 09:10] Mensch: Wie wird das Wetter?"), "{all}");
         // all words must be in one exchange
         let two = q("Samstag „Brocken“", None, None, None).unwrap();
         assert!(two.starts_with("1 hit(s)"), "{two}");

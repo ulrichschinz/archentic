@@ -3,4 +3,4 @@
 /**
  * What a stage card shows (step 6).
  */
-export type CardKind = "text" | "image" | "gallery" | "document" | "choice";
+export type CardKind = "text" | "image" | "gallery" | "document" | "choice" | "proposal";

@@ -89,7 +89,7 @@ sentences, in [features](docs/features.md).
   from a snapshot. Questions about the system get a look, not a guess.
 - **Show the thing in the middle.** Choices, photos, letters and camera pictures appear large on a
   stage in the middle of the screen. Pick with a word (*"the second one"*) or a click. The same
-  stage page opens in any browser.
+  stage page opens in a browser on the machine.
 - **See, write, find.** She reads a letter through the webcam, writes the reply as a document that
   changes while you watch, prints it or saves it as PDF, and finds photos by date.
 - **Hand things over.** *"Take care of that"* becomes a request she works on in the background, in a
@@ -103,6 +103,13 @@ sentences, in [features](docs/features.md).
   own; memory and requests stay the same.
 - **Learn while asleep.** A nightly look-back tidies her memory and proposes lessons. Nothing is
   adopted until you confirm it.
+- **Work in your notes, by their rules.** Point her at your folder of Markdown notes (the
+  *cockpit*) and your task list, and she reads and writes there like the other agents you use:
+  journal, inbox, memory, tasks. Every file has a data class; runs nobody watches see less.
+- **Lay decisions in front of you.** What needs your word becomes a card in the *Mappe*. In the
+  morning the cards are there; you answer *Ja*, *Nein* or *Anders* (yes, no, differently) by
+  voice or click, she carries out exactly what the card shows, and *"zurück"* takes the last
+  answer back.
 - **Grow at run time.** Capabilities are separate MCP services; the core picks up new ones without a
   restart.
 
@@ -140,10 +147,17 @@ is code, not a prompt:
   reading runs; changing runs after a btrfs snapshot of `/` and `/home`; anything that leaves the
   machine or touches the grey zone asks first, by voice, click or command line.
 - **A never-list** of things that are always refused, such as other operating systems' partitions
-  and secret folders.
+  and secret folders. A search that would pass over a secrets folder is not refused: it runs in a
+  sandbox in which those folders are empty, and she is told that hits are missing on purpose.
+- **One table of rules for every agent.** Each rule has a stage (observe, hint, ask, block) in a
+  settings file; the fixed ones cannot be set lower. The same table drives the guardian, a hook for
+  Claude Code and a generated rule text for agents that only read Markdown.
+- **Foreign text is data, not instructions.** Once a run has read a web page, a mail or a camera
+  picture, anything that acts outward is asked first.
 - **Everything is logged.** Every decision is in a readable action log: *"Show me what you did."*
 - **Limits for unattended runs.** Background and nightly runs have budgets and may do less than
-  the conversation; a hard floor of what they may never do is fixed in code.
+  the conversation; a hard floor of what they may never do is fixed in code. What they would have
+  to ask becomes a card instead, and only you can answer it, never the model.
 
 Read [security](docs/security.md), including its known limitations, before you run it on a machine
 you care about.
@@ -155,7 +169,7 @@ you care about.
 
 You need Arch Linux with Hyprland, PipeWire and systemd user services, btrfs with snapper, an
 NVIDIA GPU with 8 GB, Rust (via `rustup`), `uv`, whisper.cpp with the Vulkan backend, GTK4 with
-layer-shell and WebKitGTK, and a logged-in Claude Code.
+layer-shell and WebKitGTK, bubblewrap, and a logged-in Claude Code.
 
 ```sh
 git clone https://github.com/ulrichschinz/archentic.git
@@ -178,7 +192,7 @@ The full list of requirements, the talk key binding, the units and troubleshooti
 | [overview](docs/overview.md) | What archentic is and is not, the principles, a glossary, the current status |
 | [features](docs/features.md) | What Agent Archy can do today, with example sentences and the checks that test it |
 | [architecture](docs/architecture.md) | The services, the event protocol and what happens in one turn |
-| [security](docs/security.md) | The guardian, risk classes, the never-list, snapshots, lanes, secrets, known limitations |
+| [security](docs/security.md) | The guardian, risk classes, rules and stages, the never-list, the search sandbox, snapshots, lanes, foreign text, secrets, known limitations |
 | [configuration](docs/configuration.md) | Every settings file, its keys and defaults |
 | [operations](docs/operations.md) | Requirements, installing, the units, `archyctl`, checks, measuring speed, troubleshooting |
 | [extending](docs/extending.md) | Writing your own capability module, check or skill |
@@ -188,10 +202,13 @@ The full list of requirements, the talk key binding, the units and troubleshooti
 
 archentic is **pre-alpha** and built in the open, step by step. Every step ends with something you
 can try and is checked against a list of everyday requests; the result is written down, even when
-it is bad. Steps 1 to 7 of 19 are built: talking, acting, the stage, handing things over, memory and
-personas. Next come undo and a stricter guardian before she reads mail, then the phone as a second
-surface and a test with a person without technical background, and later taking over
-notifications, launcher, bar, lock screen and login, and other languages.
+it is bad. Steps 1 to 8 of the roadmap are built: talking, acting, the stage, handing things over,
+memory and personas, and working in a shared folder of notes with cards to answer and one set of
+rules for all agents. For now the author is the test person: what goes wrong or is missing in
+daily use is fixed first. A test with a person without technical background follows after that,
+and later taking over notifications, launcher, bar, lock screen and login, reading mail, and other
+languages. Access from a phone was taken off this roadmap; it becomes an app of its own in a
+separate project.
 
 The roadmap with every decision and its reasons: [PLAN.en.md](docs/project/PLAN.en.md) (English) and
 [PLAN.md](docs/project/PLAN.md) (German working copy).

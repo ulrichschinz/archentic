@@ -119,6 +119,7 @@ pub async fn run(endpoint: Endpoint, outbox: Outbox, inbox: mpsc::UnboundedSende
                 let _ = out_tx.send(Envelope::new(Event::Hello {
                     role: Role::Surface,
                     name: CLIENT_NAME.into(),
+                    capabilities: Vec::new(),
                 }));
                 outbox.set(Some(out_tx));
                 let _ = inbox.send(Incoming::Connected);

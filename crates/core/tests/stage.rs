@@ -44,6 +44,7 @@ async fn hello(addr: SocketAddr, role: Role, name: &str) -> (Ws, Option<Vec<Card
         Event::Hello {
             role,
             name: name.into(),
+            capabilities: Vec::new(),
         },
     )
     .await;

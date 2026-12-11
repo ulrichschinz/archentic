@@ -22,6 +22,10 @@ tool: string,
  */
 input: unknown, 
 /**
+ * r6: the input that ran instead (a search run shielded), if the guardian rewrote it.
+ */
+input_rewritten?: unknown, 
+/**
  * `allow`, `deny` or `info`.
  */
 decision: string, 

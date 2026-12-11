@@ -2419,7 +2419,7 @@ text = "b"
     #[test]
     fn expect_tool_sees_the_kind_of_a_big_gallery() {
         let items: Vec<_> = (0..60)
-            .map(|i| serde_json::json!({"path": format!("/home/uli/Bilder/Weihnachten 2025/IMG_{i:04}_lang.jpg")}))
+            .map(|i| serde_json::json!({"path": format!("/home/emma/Bilder/Weihnachten 2025/IMG_{i:04}_lang.jpg")}))
             .collect();
         let input = serde_json::json!({"cards": [{"kind": "gallery", "items": items, "title": "Weihnachten"}]});
         let seen = ActionSeen {

@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import thinker  # noqa: E402
 
-EXPECTED = ["documents", "dream-proposals", "lanes", "personas", "photos", "session", "stage", "undo"]
+EXPECTED = ["cockpit", "documents", "dream-proposals", "lanes", "mappe", "personas", "photos", "session", "stage", "undo"]
 
 
 def front_matter(text: str) -> dict[str, str]:
@@ -59,8 +59,18 @@ class SkillTests(unittest.TestCase):
 
     def test_prompt_is_shorter(self):
         # tempo: 19 079 characters before part D; the rarely needed parts moved into skills
-        # 15 000 before tempo part B; its first-sentence rule (main lane only) adds about 750
-        self.assertLess(len(thinker.system_prompt("main")), 15_500)
+        # 15 000 before tempo part B; its first-sentence rule (main lane only) adds about 750;
+        # step 8d: one sentence on foreign text (the rule itself sits in the core) adds about 160;
+        # step 8 (all parts together): the skills archy:cockpit and archy:mappe, about 15 660;
+        # step 8f (r6): one sentence on shielded searches adds about 90
+        self.assertLess(len(thinker.system_prompt("main")), 15_800)
+
+    def test_foreign_text_is_one_sentence_in_the_limits(self):
+        # step 8d: the rule sits in the core (crates/core/src/rules.rs, foreign_text); the
+        # prompt has one sentence so that Archy says what is going on
+        self.assertIn("fremde Texte", thinker.PROMPT_LIMITS)
+        self.assertIn("fremde Texte", thinker.system_prompt("background"))
+        self.assertIn("fremde Texte", thinker.system_prompt("dream"))
 
     def test_tapped_choice_rule_stays_in_the_prompt(self):
         # a tapped card arrives as „Ich nehme Nummer N: <label>“, the label possibly from a web

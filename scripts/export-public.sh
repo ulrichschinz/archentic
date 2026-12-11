@@ -26,13 +26,17 @@ INCLUDE=(
 # Planning documents: exported, but into docs/project/ (contracts into docs/project/contracts/).
 # Only these; the other files under docs/ and docs/plans/ are private notes and stay here.
 PLANNING=(docs/VISION.md docs/PLAN.md docs/PLAN.en.md docs/EMMA-TEST.md)
-CONTRACTS=(step3 step4 step5 step6 step7 step7b stufe0 tempo)
+CONTRACTS=(step3 step4 step5 step6 step7 step7b step8 stufe0 tempo)
 
 # Private names and the strings that must never appear in the public repo come from a file that
-# is not exported itself: TAILNET (replaced by <tailnet>) and FORBIDDEN (extended regex).
+# is not exported itself: TAILNET (replaced by <tailnet>), FORBIDDEN (extended regex, checked
+# against everything) and CODE_FORBIDDEN (extended regex, checked against the code: everything
+# except the planning documents in docs/project/, LICENSE and the licence line of README.md;
+# empty = no second scan).
 PRIVATE="$REPO/scripts/export-public.private"
 TAILNET=""
 FORBIDDEN='BEGIN [A-Z ]*PRIVATE KEY'
+CODE_FORBIDDEN=""
 # shellcheck source=/dev/null
 [[ -f "$PRIVATE" ]] && source "$PRIVATE"
 
@@ -88,6 +92,17 @@ if hits=$(grep -rnIE --exclude-dir=.git -e "$FORBIDDEN" "$TARGET"); then
     echo "export-public.sh: private strings found, do not publish:" >&2
     echo "$hits" >&2
     exit 1
+fi
+
+# Second scan: the code names no person. The planning documents may (docs/project/), so may the
+# licence (LICENSE, the licence line of README.md).
+if [[ -n "$CODE_FORBIDDEN" ]]; then
+    if hits=$(cd "$TARGET" && grep -rnIE --exclude-dir=.git -e "$CODE_FORBIDDEN" . \
+        | grep -vE '^(\./)?(docs/project/|LICENSE:|README\.md:[0-9]+:.*\(LICENSE\) ©)'); then
+        echo "export-public.sh: personal strings found in the code, do not publish:" >&2
+        echo "$hits" >&2
+        exit 1
+    fi
 fi
 
 echo "==> exported to $TARGET"

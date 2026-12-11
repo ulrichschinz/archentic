@@ -201,6 +201,76 @@ name = "conversation_search"
 description = "Search conversation.jsonl for words, with date and the exchanges around each hit"
 risk = "read"
 
+[[tool]]
+name = "brain_read"
+description = "Read a file (or a folder) of the person's cockpit, keeping to its data classes"
+risk = "read"
+
+[[tool]]
+name = "brain_search"
+description = "Search the cockpit (its tools/mgmt search, else an own search)"
+risk = "read"
+
+[[tool]]
+name = "brain_list"
+description = "The cockpit's documents of one type and status"
+risk = "read"
+
+[[tool]]
+name = "brain_status"
+description = "STATUS.md, the newest journal entry and the open briefs of the cockpit"
+risk = "read"
+
+[[tool]]
+name = "brain_journal_append"
+description = "Append an entry `## HH:MM — topic (Archy)` with the Lagebild line to today's journal"
+risk = "change"
+
+[[tool]]
+name = "brain_note"
+description = "A working note of Archy's in memory/archy/notes/ of the cockpit"
+risk = "change"
+
+[[tool]]
+name = "brain_inbox"
+description = "A new brief in the cockpit's inbox/ from its template"
+risk = "change"
+
+[[tool]]
+name = "brain_file"
+description = "File a brief of inbox/ (status done, moved to inbox/archive/, links follow)"
+risk = "change"
+
+[[tool]]
+name = "brain_user_rule"
+description = "A rule of the person's for agents in USER.md, with date and occasion (conversation only)"
+risk = "change"
+
+[[tool]]
+name = "mappe_list"
+description = "Step 8: the open cards of the Mappe (proposals/ in the cockpit), in the order of the stack"
+risk = "read"
+
+[[tool]]
+name = "mappe_show"
+description = "Step 8: one card of the Mappe with payload and answers"
+risk = "read"
+
+[[tool]]
+name = "mappe_open"
+description = "Step 8: put the stack of cards on the stage (main lane); only the person answers"
+risk = "read"
+
+[[tool]]
+name = "mappe_propose"
+description = "Step 8: lay a card down (one action of the fixed list, carried out by the core on Ja)"
+risk = "read"
+
+[[tool]]
+name = "mappe_revise"
+description = "Step 8: the new version of a card answered with Anders (main lane, at most twice)"
+risk = "read"
+
 [paths]
 config = "~/.config/archentic-test/core.toml"
 data = "~/.local/share/archentic-test/"

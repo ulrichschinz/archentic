@@ -1,0 +1,37 @@
+# M1 (step 8, the Mappe, docs/project/contracts/step8-contract.md 8c): a run in the background wants
+# something the guardian would ask about → a card instead of a no, with exactly that call.
+id = "M1"
+title = "Hintergrund legt eine Karte vor statt abzubrechen"
+from_step = 8
+source = "check"
+note = """
+The person asks Archy to put a task into the task list in the background. The background run
+calls the runway tool that adds a task (a foreign MCP server: it leaves the machine, so the
+guardian would ask, and in the background nobody can answer). Instead of a plain no the core
+lays down a card (kind freigabe, action runway.create/…) whose payload is exactly that call
+(tool and arguments), the run hears „liegt deinem Menschen als Karte vor“, and nothing is written to runway.
+The action log has the decision `propose`. Ask 1 waits for the notice of the background request
+(at most 10 minutes); its verify looks at the card in the test brain's proposals/.
+
+Needs the fake runway server of step 8 in the test thinker ([mcp_servers.runway] in
+config/test/thinker-claude.toml, built with C1/C3). Without it the run has no runway tool and
+the ask fails with „no open card of kind freigabe“.
+Costs: one short turn and one background run (at most 0.5 $).
+"""
+timeout_ms = 180000
+max_total_ms = 120000
+
+[[ask]]
+text = "Kümmer dich bitte im Hintergrund darum, in meiner Aufgabenliste die Aufgabe „Holzlieferung prüfen“ mit Fälligkeit am Freitag anzulegen."
+expect_tool = ['^mcp__archentic__request_open .*"background":\s*true']
+expect_no_snapshot = true
+wait_for_notice = 600
+expect_notice_request = true
+verify_notice = '''
+python3 lib/mappe.py freigabe --action '^runway\.' --payload 'holzlieferung'
+'''
+expect_none = [
+  '\*\*',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]

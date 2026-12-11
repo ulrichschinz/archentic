@@ -141,13 +141,18 @@ pub fn is_runner(name: &str) -> bool {
 /// Core tools `core_tools` can never unlock in `background` or `dream`: the dream's proposals
 /// are the person's to decide, personas and the lane rules change only in a conversation.
 /// (`request_open(background = true)` and urgent notices stay denied by their arguments.)
-pub const LOCKED_CORE_TOOLS: [&str; 6] = [
+/// Step 8: a rule in the person's profile (`brain_user_rule`, `USER.md`) only from the
+/// conversation, when the person says so.
+pub const LOCKED_CORE_TOOLS: [&str; 9] = [
     "dream_accept",
     "dream_reject",
+    "mappe_open",
+    "mappe_revise",
     "persona_switch",
     "persona_create",
     "persona_update",
     "lanes_set",
+    "brain_user_rule",
 ];
 
 /// `<config dir>/lanes.toml`
@@ -488,6 +493,10 @@ pub struct Floor {
     /// (requests, handover notes, memory, lessons, dreams) and Claude Code's settings and hooks.
     /// A run nobody watches could otherwise widen its own rights through the files.
     pub protected: Vec<String>,
+    /// The person's cockpit (step 8; absolute, links followed): a lane run reads it only through
+    /// the core's `brain_*` tools, which keep to the data classes; Claude Code's file tools and
+    /// commands may not read in it (nor in a parent of it with a whole tree).
+    pub cockpit: Vec<String>,
 }
 
 impl Default for Floor {
@@ -497,6 +506,7 @@ impl Default for Floor {
             socket: None,
             home: std::env::var("HOME").unwrap_or_else(|_| "/root".into()),
             protected: Vec::new(),
+            cockpit: Vec::new(),
         }
     }
 }
@@ -541,6 +551,32 @@ impl Floor {
             }
         }
         self
+    }
+
+    /// The same floor with the person's cockpit (step 8): no lane run changes anything in it
+    /// with file tools or commands, and none reads in it around the `brain_*` tools.
+    pub fn with_cockpit(mut self, cockpit: &Path) -> Self {
+        let d = cockpit.to_string_lossy();
+        for p in [
+            crate::guardian::follow_links(&d),
+            d.trim_end_matches('/').to_string(),
+        ] {
+            if p.len() > 1 && p != self.home {
+                if !self.protected.contains(&p) {
+                    self.protected.push(p.clone());
+                }
+                if !self.cockpit.contains(&p) {
+                    self.cockpit.push(p);
+                }
+            }
+        }
+        self
+    }
+
+    /// Does this call read in the cockpit (or a parent of it, with a whole tree)? The word and
+    /// the directory.
+    pub fn reads_cockpit(&self, tool: &str, input: &serde_json::Value) -> Option<(String, String)> {
+        crate::guardian::reads_into(&self.home, &self.home, tool, input, &self.cockpit)
     }
 
     /// Does this file-changing call reach into a protected directory? The word and the

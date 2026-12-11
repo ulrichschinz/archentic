@@ -181,7 +181,7 @@ only called when Claude Code's permission rules end in **ask**. Things that skip
   the SDK cannot see them and does not warn.
 - Claude Code's own auto-approvals: read-only tools (Read, Glob, Grep, ToolSearch …) inside the
   working directory and Bash commands it classifies as read-only (`ls`, `wc` …). **Measured
-  2026-12-01 without the hook below:** `Read ~/.zshrc` and `ls /home/uli | wc -l` ran without a
+  2026-12-01 without the hook below:** `Read ~/.zshrc` and `ls /home/<user> | wc -l` ran without a
   `permission_request`; `Read /etc/hostname` and `df -h /; findmnt …` did ask.
 - A `PreToolUse` hook (ours, or one from user/project settings) that returns `allow`.
 

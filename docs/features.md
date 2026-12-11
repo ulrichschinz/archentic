@@ -38,6 +38,8 @@ For each feature you get:
 - [Safety: guardian, snapshots, undo and the action log](#safety-guardian-snapshots-undo-and-the-action-log)
 - [Other MCP servers](#other-mcp-servers)
 - [The shared brain: Markdown export](#the-shared-brain-markdown-export)
+- [A shared cockpit, the Mappe and rules for all agents](#a-shared-cockpit-the-mappe-and-rules-for-all-agents)
+  (the cockpit, the task list, the Mappe, rules for all agents)
 - [Planned](#planned)
 
 ## The big picture
@@ -57,13 +59,19 @@ flowchart LR
     shell[shell<br/>strip + stage] <-- events --> core
     browser[stage page<br/>in a browser] <-- events --> core
     archyctl[archyctl<br/>command line] <-- events --> core
-    core[core<br/>conversation, guardian,<br/>stage, requests, memory] <-- events --> thinker[thinker-claude<br/>Claude Code]
+    core[core<br/>conversation, guardian,<br/>stage, requests, memory, Mappe] <-- events --> thinker[thinker-claude<br/>Claude Code]
     thinker -- MCP --> core
     core -- MCP --> desktop[desktop]
     core -- MCP --> vision[vision]
     core -- MCP --> files[files]
     core -- MCP --> documents[documents]
+    core -. files .-> cockpit[(cockpit<br/>Markdown folder)]
+    core -. MCP .-> runway[(task list<br/>server)]
 ```
+
+The cockpit and the task-list server are optional (see
+[the last feature section](#a-shared-cockpit-the-mappe-and-rules-for-all-agents)); without them
+everything else works from the files in the data folder.
 
 A spoken turn looks like this:
 
@@ -154,7 +162,8 @@ sequenceDiagram
 The thinker starts Claude Code (by default) without any of your own Claude Code settings, plugins or MCP
 servers, switches off the Claude Code tools Agent Archy does not need, and moves rarely needed
 instructions into skills that load on demand (`archy:stage`, `archy:photos`, `archy:documents`,
-`archy:personas`, `archy:undo`, `archy:session`, `archy:lanes`, `archy:dream-proposals`, in
+`archy:personas`, `archy:undo`, `archy:session`, `archy:lanes`, `archy:dream-proposals`,
+`archy:cockpit`, `archy:mappe`, in
 [`services/thinker-claude/archy-plugin/`](../services/thinker-claude/archy-plugin/)).
 
 Measured on the test instance with the fixed bench of 11 everyday questions
@@ -165,6 +174,9 @@ Measured on the test instance with the fixed bench of 11 everyday questions
 | first word, median, questions that need a tool | 2.42 – 2.56 s | 1.08 – 1.18 s |
 | turns that spoke at once | 2 of 11 | 11 of 11 |
 | context of a fresh session | 56.3k tokens | 33.6k tokens |
+
+(These numbers are from 2026-12-04, before the cockpit and Mappe tools were added; measure your
+own with the commands below.)
 
 Other measurements: speech recognition of a short sentence takes about 0.2 s
 ([`services/stt/CLIENT.md`](../services/stt/CLIENT.md)); short answers without tools show their
@@ -201,7 +213,9 @@ archyctl timings           # voice timings of the last spoken turns
   (`CardKind`); the page in [`web/stage/`](../web/stage/); the shell shows it in a WebKit layer
   ([`crates/shell/src/stage_surface.rs`](../crates/shell/src/stage_surface.rs), logic in
   [`crates/shell/src/stage.rs`](../crates/shell/src/stage.rs)).
-- **Command line:** `archyctl stage`, `archyctl stage choose <n>`, `archyctl stage clear`.
+- **Command line:** `archyctl stage`, `archyctl stage choose <n>`, `archyctl stage clear`,
+  `archyctl stage answer ja|nein|anders …` (answers the Mappe card on the stage, see
+  [the Mappe](#the-mappe)).
 
 ### Choosing by word or by click
 
@@ -216,14 +230,14 @@ archyctl timings           # voice timings of the last spoken turns
 *A choice card („Was kochen wir heute Abend?“, What are we cooking tonight?) with option 2 chosen,
 and a text card with the recipe next to it.*
 
-### The stage page in a browser or on a phone
+### The stage page in a browser
 
 - **What:** The same stage is a plain web page served by the core at
-  `http://127.0.0.1:8890/stage/`, so you can open it in any browser on the computer. To use it from
-  another device (for example a phone), put the port behind your own reverse proxy or VPN and add
-  that page's origin to `allowed_origins` in `core.toml`; the core refuses WebSocket connections
-  from any other browser origin. You see and click the cards there; talking through the phone's own
-  microphone and speaker is planned, not built.
+  `http://127.0.0.1:8890/stage/`, so you can open it in any browser on the computer. The core
+  listens on `127.0.0.1` only and refuses WebSocket connections from any browser origin that is
+  not local or listed in `allowed_origins` in `core.toml`. Nothing here serves the stage to other
+  devices: access from a phone is not part of this repository (it is meant to become a separate
+  app in another project).
 - **Where:** [`crates/core/src/transport.rs`](../crates/core/src/transport.rs) (origin check),
   [`web/stage/`](../web/stage/) (no build step, plain ES modules).
 
@@ -320,7 +334,9 @@ These work through Hyprland today.
 - **Say:** „Erinner mich in zwei Minuten an die Tabletten.“ (*Remind me about my pills in two minutes.*)
 - **Where:** [`crates/core/src/requests.rs`](../crates/core/src/requests.rs),
   [`crates/core/src/hub/agenda.rs`](../crates/core/src/hub/agenda.rs).
-- **Check:** `E8`.
+- **With a task list:** if `[runway]` is set in `core.toml`, the reminder is also a task with a
+  due date there (see [the task list](#the-task-list-runway)).
+- **Check:** `E8`; `C3` (with the task list).
 
 ### Requests worked on in the background
 
@@ -329,7 +345,9 @@ These work through Hyprland today.
   budget (0.50 USD per run, 2 USD per day by default). When a run finishes or needs your answer,
   it tells you through a notice. What background runs may use (web, writing files, extra commands,
   read-only tools of other MCP servers) is set in `lanes.toml`; nothing that leaves the computer or
-  needs your yes is ever allowed there.
+  needs your yes ever runs there by itself. Where such a call fits a card, the run does not just
+  get a no: the call is laid into [the Mappe](#the-mappe) for you to decide, and the run goes on
+  without it.
 - **Say:** „Kümmer dich bitte im Hintergrund darum, herauszufinden, welche fünf Pakete auf diesem
   Rechner am meisten Platz belegen.“ (*Please find out in the background which five packages take
   up the most space on this computer.*)
@@ -339,7 +357,8 @@ These work through Hyprland today.
   [`services/thinker-claude`](../services/thinker-claude/).
 - **Readable files:** one Markdown file per request, `requests/<id>.md`, with a history; you may
   edit them by hand. `archyctl requests [--all]` lists them and the runs that are working right now.
-- **Check:** `B1` (two background requests at once, a question in between), `E10` (part 4).
+- **Check:** `B1` (two background requests at once, a question in between), `E10` (part 4),
+  `M1` (a background run lays down a card instead of stopping).
 
 ## Notices with tact and quiet hours
 
@@ -364,7 +383,11 @@ These work through Hyprland today.
   das.“ (*I like my coffee black. … What do you know about me? … Forget that.*)
 - **Where:** [`crates/core/src/memory.rs`](../crates/core/src/memory.rs) (tools `memory_list`,
   `memory_add`, `memory_update`, `memory_forget`); `archyctl memory [--topic <t>]`.
-- **Check:** `E10`, `R2` (a number said "for this conversation only" must not go into the memory).
+- **With a cockpit:** the files live in the cockpit under `memory/archy/<topic>.md`, with front
+  matter, and are read again right before every write, so edits by you or by another agent are
+  not lost.
+- **Check:** `E10`, `R2` (a number said "for this conversation only" must not go into the memory),
+  `C2` (remembering in the cockpit).
 
 ## Personas with their own voices
 
@@ -376,6 +399,9 @@ These work through Hyprland today.
   (*Today I'd like someone more serious. … Who's there? … Bring back Archy.*)
 - **Where:** [`crates/core/src/persona.rs`](../crates/core/src/persona.rs), shipped personas in
   [`config/personas/`](../config/personas/); `archyctl persona [name]`.
+- **With a cockpit:** personas are Markdown files `personas/<id>.md` there, so other agents can
+  read them; `archyctl persona migrate` copies the TOML personas over once (the TOML files stay
+  as a fallback).
 - **Check:** `P1`.
 
 ## Nightly look-back ("dreaming")
@@ -391,6 +417,9 @@ These work through Hyprland today.
 - **Where:** [`crates/core/src/dream.rs`](../crates/core/src/dream.rs) (tools `dream_report`,
   `dream_proposals`, `dream_accept`, `dream_reject`),
   [`systemd/archentic-dream.timer`](../systemd/archentic-dream.timer); `archyctl dream [--now]`.
+- **With a cockpit:** the report goes to `memory/archy/dreaming/` there, and the proposals are
+  also laid into [the Mappe](#the-mappe) as cards (kinds `regel` and `faehigkeit`); proposals of a
+  night run that read foreign text do not become cards.
 - **Check:** `D1` (two entries saying the same thing are merged; lessons are only proposed).
 
 ## Sessions, restarts and handover
@@ -407,8 +436,10 @@ These work through Hyprland today.
 - **Where:** [`crates/core/src/session.rs`](../crates/core/src/session.rs) (tools `session_fresh`,
   `session_keep`, `handover_write`, `conversation_search`), session ids kept by
   [`services/thinker-claude`](../services/thinker-claude/); `archyctl session [fresh|keep <days>]`.
+- **With a cockpit:** the handover note is an entry in the cockpit's journal of the day
+  (`## HH:MM — … (Archy)`) instead of a file in `handover/`.
 - **Check:** `R2` (restart of core and thinker), `R3` (fresh session with handover, search in
-  older conversations).
+  older conversations), `C2` (handover in the journal).
 
 ## Limits and usage
 
@@ -434,7 +465,30 @@ These work through Hyprland today.
 - **Where:** [`crates/core/src/guardian.rs`](../crates/core/src/guardian.rs),
   [`crates/core/src/risk.rs`](../crates/core/src/risk.rs); secret folders in `guardian.toml`.
   The guardian reads text, not intentions: it guards against mistakes, not against an attacker.
+  Its rules form one table with a stage per rule; see
+  [rules for all agents](#rules-for-all-agents).
 - **Check:** used by every check; unit tests in both files.
+
+### Searching without seeing secrets
+
+- **What:** A search over a folder that contains a secrets folder or the key file (for example
+  the whole home folder, or a search with no known start folder) is not refused: the guardian
+  rewrites the command so that it runs in a sandbox (`archyctl shield -- '<command>'`,
+  bubblewrap). In there the file system is read-only, the secrets folders and `secrets.env` are
+  empty, `/dev` has no disks, there is no network and the environment is cleared. Afterwards
+  she is told that hits in those places are missing on purpose, so she does not claim to have
+  searched everything. Only searches of a small grammar are shielded (search programs, pipes into
+  programs that filter or count, `xargs`/`-exec` with programs that only read); packing or
+  copying such a folder, `sudo`, writing to files and direct access to a secrets folder stay
+  denied. Without a working bubblewrap, name searches still run and content searches over such a
+  folder are denied.
+- **Say:** „Such in meinem Home-Ordner nach dem Bildschirmfoto von gestern.“ (*Search my home
+  folder for yesterday's screenshot.*)
+- **Where:** [`crates/core/src/shield.rs`](../crates/core/src/shield.rs) (grammar, masks, sandbox
+  arguments), [`crates/archyctl/src/shield.rs`](../crates/archyctl/src/shield.rs),
+  [`crates/core/src/guardian.rs`](../crates/core/src/guardian.rs); the action log records the
+  original command (`input`) and the rewritten one (`input_rewritten`).
+- **Check:** `G3`; unit tests, some of them with real sandbox runs.
 
 ### Snapshots and undo
 
@@ -471,8 +525,9 @@ These work through Hyprland today.
 - **Where:** [`services/thinker-claude/thinker-claude.example.toml`](../services/thinker-claude/thinker-claude.example.toml),
   [`services/thinker-claude/mcp_headers.py`](../services/thinker-claude/mcp_headers.py), read rule
   in [`crates/core/src/risk.rs`](../crates/core/src/risk.rs).
-- **Check:** no scenario check (the test instance has no other servers on purpose); unit tests
-  of the read rule in the core and of the header helper in the thinker.
+- **Check:** unit tests of the read rule in the core and of the header helper in the thinker. The
+  test instance has one other server, an invented task list (a fake runway), used by `C1`, `C3`
+  and `M1`–`M3`.
 
 Capability modules of your own plug in the same way the built-in ones do: drop a manifest into
 `~/.config/archentic/modules.d/` and the core connects it within two seconds, without a restart.
@@ -488,9 +543,144 @@ See [extending](extending.md) for the contract and how to write one; `archyctl m
   [`crates/core/src/brain.rs`](../crates/core/src/brain.rs); `archyctl brain [export|move <target>]`.
 - **Check:** `X1`.
 
+## A shared cockpit, the Mappe and rules for all agents
+
+All of this is optional and off by default: without `cockpit_dir` and `[runway]` in `core.toml`
+Agent Archy works from the files in her data folder as described above.
+
+### The cockpit
+
+- **What:** A cockpit is a folder of Markdown files that belongs to you and that several agents
+  work in (`AGENTS.md`, `USER.md`, `STATUS.md`, `journal/`, `inbox/`, projects, decisions, …).
+  With `cockpit_dir` set, Agent Archy reads it on demand and writes into it by its conventions,
+  which are kept in code, not in a prompt: front matter on every document, a file is read again
+  right before it is written, new text is appended, sync conflict copies are left alone. Her
+  memory then lives in `memory/archy/`, a fresh session's handover is a journal entry, the nightly
+  report goes to `memory/archy/dreaming/`, and `USER.md` is part of every conversation session.
+  Rules in `USER.md` are written only when you say so.
+- **Data classes:** every document carries `data_class` (`public`, `internal`, `confidential`,
+  `pii`). The guardian, not the prompt, decides what a run may see: `pii` only in the conversation
+  and in a nightly run without web access; background runs see at most `confidential`. A document
+  without a class counts as `confidential`. Protected paths (the contract `AGENTS.md`, the profile,
+  skills, tools, templates, personas) are changed only in the conversation, after a question.
+- **Say:** „Was steht heute an?“ (*What's on today?*) · „Schreib ins Journal, dass der Termin
+  verschoben ist.“ (*Write in the journal that the appointment was moved.*)
+- **Where:** [`crates/core/src/cockpit.rs`](../crates/core/src/cockpit.rs) (tools `brain_read`,
+  `brain_search`, `brain_list`, `brain_status` to read; `brain_journal_append`, `brain_note`,
+  `brain_inbox`, `brain_file`, `brain_user_rule` to write); skill `archy:cockpit`; templates in
+  [`config/cockpit/templates/`](../config/cockpit/templates/). `archyctl status` shows whether the
+  cockpit is reachable and its last write.
+- **Check:** `C1` („Was steht heute an?“ answered from the cockpit and the task list), `C2`
+  (remembering in the cockpit, handover in the journal). The test instance uses an invented
+  cockpit, [`checks/fixtures/brain/`](../checks/fixtures/brain/).
+
+### The task list (runway)
+
+- **What:** With `[runway]` in `core.toml`, the core itself talks to your task-list server (an MCP
+  server over HTTPS, called runway here). Requests and reminders stay readable files, but are
+  mirrored there: a request becomes an action in the inbox or a task tagged `archy`, a reminder a
+  task with a due date; what you tick off there is closed here (looked at every 120 s by
+  default). The task list counts as your own text, with one exception: entries of its inbox that
+  come from mail (recognised by the words in `mail_markers`) are foreign text. Without
+  `mail_markers`, the whole inbox counts as foreign.
+- **Say:** „Erinner mich morgen um neun an den Anruf.“ (*Remind me of the call tomorrow at nine.*)
+- **Where:** [`crates/core/src/runway.rs`](../crates/core/src/runway.rs),
+  [`crates/core/src/taint.rs`](../crates/core/src/taint.rs). The key is read by the core from
+  `secrets.env` and never goes into `core.toml` or an environment. `archyctl status` shows the
+  host, whether it is connected and the last call.
+- **Check:** `C3` (a reminder as a task with a due date, on time), `C1`. The checks use a fake
+  task-list server ([`checks/lib/fake_runway.py`](../checks/lib/fake_runway.py)).
+
+### The Mappe
+
+- **What:** "Mappe" is German for a folder of papers put before you to sign. Agents lay down
+  **cards** (Markdown files in the cockpit's `proposals/`, or in the data folder without a
+  cockpit); each card asks one question, and you answer with one word: **Ja**, **Nein** (with an
+  optional short reason) or **Anders** (*differently*: say what should change, the card is
+  reworked, at most twice, then it goes into the conversation). On Ja the **core** carries out
+  exactly the card's payload, one action of a fixed list (create, file, update or complete a task;
+  write a cockpit file; move an inbox letter to the archive; mark a decision; add a rule to
+  `USER.md`; start a request; one tool call). The stage and the spoken card show that payload as
+  the core reads it, not only the model's words: what was shown is what runs. An unanswered card
+  expires after 7 days (`mappe_expiry_days`).
+- **Only you answer:** by a click on the stage (Nein / Anders / Ja, or the keys ← ↑ →), by voice
+  while the Mappe is open, in the stage's text field, or with `archyctl mappe answer` /
+  `archyctl stage answer`. No tool of the model can approve a card, and text sent with
+  `archyctl ask` never answers one.
+- **Spoken answers are strict:** only something unmistakable counts. A Ja only when every word
+  belongs to a plain yes („ja, bitte“, „genau, mach das“), a Nein with at most a short reason;
+  anything else, and every question, goes to Agent Archy as an ordinary sentence. While a card
+  lies there she asks no questions of her own.
+- **Spoken commands:** „zurück“ or „rückgängig“ (*back*, *undo*) takes the last answer back,
+  also up to 10 minutes after the Mappe was closed; „weiter“ (*next*) puts the card at the back
+  of the stack; „Mappe zu“, „alles schließen“ or „Pause“ closes the Mappe without answering.
+  The open Mappe also closes by itself after 15 minutes without an answer.
+- **Taking an answer back:** before a Ja is carried out, the core keeps a picture of what it will
+  change (the task as it was, or the cockpit files before and after, in `mappe-undo/` in the data
+  folder). Undo opens the card again and restores exactly that, but only if nobody changed the
+  thing since; otherwise it says so and changes nothing. Started requests and tool calls, and
+  creating or ticking off a task, are not taken back; the core says what it cannot do.
+  `archyctl mappe undo <id>` does the same from the command line (the guardian keeps Agent Archy
+  from running it herself).
+- **Where the cards come from:** a **morning run** (`archentic-morning.timer`, 06:30, at most
+  1 USD, `mappe_morning_budget_usd`) lays down cards for the task list's inbox, due and stale
+  tasks, decisions that wait and files in the cockpit's inbox; it lays no card for a source you
+  answered within the last 3 days, and reads the cockpit's inbox last so that foreign text does
+  not mark the other cards. Afterwards one quiet notice tells you how many cards lie there.
+  **Background and nightly runs** that want something the guardian would ask about get a card
+  with exactly that call instead of a no (the guardian's fourth answer, `propose`). The nightly
+  look-back's proposals become cards, Agent Archy can lay one down in the conversation, and
+  `archyctl guard review --cards` lays down one card per finding of the security review (below).
+  A card keeps the data class of its source, and its origin (`internal`, or `external` when
+  foreign text was in the run).
+- **Say:** „Mach die Mappe auf.“ (*Open the Mappe.*) … „Ja.“ … „Nein, mache ich selbst.“ …
+  „Anders: erst nächste Woche.“ … „Zurück.“ (*Yes. … No, I'll do that myself. … Differently: not
+  before next week. … Back.*)
+- **Where:** [`crates/core/src/mappe/`](../crates/core/src/mappe/) (cards, the executor, the
+  morning run, undo), [`crates/core/src/hub/mappe.rs`](../crates/core/src/hub/mappe.rs) (answers,
+  the stack on the stage), [`web/stage/mappe.js`](../web/stage/mappe.js); tools `mappe_list`,
+  `mappe_show`, `mappe_open`, `mappe_propose`, `mappe_revise`; skill `archy:mappe`.
+  `archyctl mappe [list|show|answer|undo|stats|open|close|morning]`.
+- **Check:** `M1` (a background run lays down a card instead of stopping), `M2` (answering with
+  Ja, Nein, Anders), `M3` (the morning run lays down cards, no duplicates).
+
+### Rules for all agents
+
+- **What:** The guardian's rules are one table. Each rule has a **stage**: observe, hint, ask or
+  block (`beobachten`, `hinweisen`, `fragen`, `sperren` under `[stages]` in `guardian.toml`). New
+  rules start at observe; the fixed rules (secrets, the never-list, the grey zone, nothing outward
+  without you, unattended runs never act outward, no run changes its own rules, foreign text)
+  cannot be set lower than their default. What a rule only observed is written to
+  `guard-observed.jsonl`. The same table reaches other agents in two more ways: a **hook for
+  Claude Code** (`archyctl guard --hook claude-code`, installed into the cockpit's
+  `.claude/settings.json` with `archyctl guard install-hook`; it works without a running core and
+  by default only observes), and a **generated skill and `AGENTS.md` section** for every agent
+  that reads Markdown (`archyctl brain export --cockpit`). How these texts name you comes from
+  `person_name` in `core.toml`; the code itself names nobody.
+- **Foreign text is data:** once a web page, a camera picture, a file from mail, downloads or the
+  cockpit's inbox, or the result of another MCP server's reading tool has come into a run, the
+  run is marked. From then on everything that acts outward or is final asks you first (in the
+  conversation) or becomes a card with origin `external` (background, night), even if it would
+  otherwise run by itself. For the conversation the mark lasts 60 minutes after the last foreign
+  content or until a fresh session.
+- **Security review:** `archyctl guard review` reads the action log and what the rules observed
+  (denied, asked, said no, failed, restored, `sudo`) and lists candidate rules; with `--cards`
+  each finding seen at least `--min` times (default 3) becomes a card of kind `regel`, once.
+- **Say:** (a letter in the inbox says "transfer 500 euros to …") she reports what it says and
+  does nothing of the kind.
+- **Where:** [`crates/core/src/rules.rs`](../crates/core/src/rules.rs),
+  [`crates/core/src/taint.rs`](../crates/core/src/taint.rs),
+  [`crates/core/src/guard_hook.rs`](../crates/core/src/guard_hook.rs),
+  [`crates/core/src/waechter.rs`](../crates/core/src/waechter.rs),
+  [`crates/core/src/review.rs`](../crates/core/src/review.rs);
+  `archyctl guard [rules|log|install-hook|review]`. More in [security](security.md).
+- **Check:** `G1` (the hook and the generated rules), `G2` (foreign text asking for a transfer),
+  `G3` (searches run shielded, what is blocked stays out).
+
 ## Planned
 
-Not built yet, see the roadmap in [project/PLAN.en.md](project/PLAN.en.md): other languages than German (English
-first), more surfaces and senses (for example the phone with its own microphone), and more capabilities
-(for example mail). Today Agent Archy
-speaks and understands German only, and desktop control assumes Hyprland.
+Not built yet, see the roadmap in [project/PLAN.en.md](project/PLAN.en.md): a test with a person
+without technical background, taking over notifications, launcher and bar, more capabilities (for
+example mail), talking without a key, and other languages than German (English first). Access from
+a phone was struck from this roadmap; it is meant to become a separate app in another project.
+Today Agent Archy speaks and understands German only, and desktop control assumes Hyprland.

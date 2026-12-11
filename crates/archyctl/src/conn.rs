@@ -139,6 +139,7 @@ impl Conn {
         conn.send(Event::Hello {
             role: Role::Surface,
             name: name.to_string(),
+            capabilities: Vec::new(),
         })?;
         Ok(conn)
     }
@@ -168,6 +169,7 @@ pub async fn send_and_close(endpoint: &Endpoint, name: &str, events: Vec<Event>)
     let hello = Event::Hello {
         role: Role::Surface,
         name: name.to_string(),
+        capabilities: Vec::new(),
     };
     let all: Vec<Envelope> = std::iter::once(hello)
         .chain(events)

@@ -81,7 +81,17 @@ fn heading(topic: &str) -> String {
 
 /// The memory in `data_dir` as text: topics (standard ones first), then the lessons.
 pub fn memory_text(data_dir: &Path, topic: Option<&str>) -> String {
-    let dir = data_dir.join("memory");
+    memory_text_in(
+        &data_dir.join("memory"),
+        &data_dir.join("lessons.md"),
+        topic,
+    )
+}
+
+/// [`memory_text`] with the topic files in `dir` and the lessons in `lessons` (step 8: the
+/// cockpit's `memory/archy/`).
+pub fn memory_text_in(dir: &Path, lessons: &Path, topic: Option<&str>) -> String {
+    let dir = dir.to_path_buf();
     let mut topics: Vec<String> = std::fs::read_dir(&dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
@@ -122,7 +132,7 @@ pub fn memory_text(data_dir: &Path, topic: Option<&str>) -> String {
         }
     }
     if topic.is_none() {
-        let lessons = std::fs::read_to_string(data_dir.join("lessons.md")).unwrap_or_default();
+        let lessons = std::fs::read_to_string(lessons).unwrap_or_default();
         let lines: Vec<String> = lessons.lines().filter_map(memory_line).collect();
         if !lines.is_empty() {
             let _ = writeln!(out, "Lehren (lessons.md)");
@@ -141,7 +151,12 @@ pub fn memory_text(data_dir: &Path, topic: Option<&str>) -> String {
 /// The memory entries as JSON objects `{id, topic, fact, since, source, outdated}` (topics
 /// sorted by name; `lessons.md` is not included).
 pub fn memory_entries(data_dir: &Path, topic: Option<&str>) -> Vec<serde_json::Value> {
-    let dir = data_dir.join("memory");
+    memory_entries_in(&data_dir.join("memory"), topic)
+}
+
+/// [`memory_entries`] of the topic files in `dir` (step 8: the cockpit's `memory/archy/`).
+pub fn memory_entries_in(dir: &Path, topic: Option<&str>) -> Vec<serde_json::Value> {
+    let dir = dir.to_path_buf();
     let mut files: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
@@ -202,36 +217,39 @@ pub fn active_from_file(config_dir: &Path) -> Option<String> {
     t.get("active")?.as_str().map(String::from)
 }
 
-/// `archyctl persona --json`: `{"active": id, "personas": [{"id", every key of the file}]}`.
-pub fn personas_json(personas_dir: &Path, active: Option<&str>) -> serde_json::Value {
-    let dir = personas_dir;
-    let mut list: Vec<serde_json::Value> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .filter_map(|e| {
-                    let id = e
-                        .file_name()
-                        .into_string()
-                        .ok()?
-                        .strip_suffix(".toml")?
-                        .to_string();
-                    let text = std::fs::read_to_string(e.path()).ok()?;
-                    let t: toml::Table = toml::from_str(&text).ok()?;
-                    let mut v = serde_json::to_value(&t).ok()?;
-                    v["id"] = serde_json::Value::String(id);
-                    Some(v)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    list.sort_by_key(|v| {
-        let id = v["id"].as_str().unwrap_or("").to_string();
-        (id != "archy", id)
-    });
-    serde_json::json!({ "active": active.unwrap_or("archy"), "personas": list })
+/// The personas as the core sees them (step 8: Markdown in the cockpit first, TOML as fallback).
+pub fn personas() -> archentic_core::persona::Personas {
+    archentic_core::persona::Personas::of_brain(&crate::brain::current())
 }
 
-/// A persona file in short: id, name, description, voice.
+/// `archyctl persona --json`: `{"active": id, "in_cockpit": bool, "personas": [{"id", "file",
+/// every key of the persona}]}`.
+pub fn personas_json(
+    personas: &archentic_core::persona::Personas,
+    active: Option<&str>,
+) -> serde_json::Value {
+    let (list, _broken) = personas.list();
+    let list: Vec<serde_json::Value> = list
+        .iter()
+        .filter_map(|p| {
+            let mut v = serde_json::to_value(&p.file).ok()?;
+            v["id"] = serde_json::Value::String(p.id.clone());
+            v["file"] = if p.builtin {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::String(personas.file_path(&p.id).display().to_string())
+            };
+            Some(v)
+        })
+        .collect();
+    serde_json::json!({
+        "active": active.unwrap_or("archy"),
+        "in_cockpit": personas.in_cockpit(),
+        "personas": list,
+    })
+}
+
+/// A persona in short: id, name, description, voice.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PersonaRow {
     pub id: String,
@@ -240,44 +258,38 @@ pub struct PersonaRow {
     pub voice: String,
 }
 
-/// The persona files in `personas_dir` (`<config>/personas/` or `<brain>/personas/`), `archy`
-/// first.
-pub fn persona_rows(personas_dir: &Path) -> Vec<PersonaRow> {
-    let dir = personas_dir;
-    let mut rows: Vec<PersonaRow> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .filter_map(|e| {
-                    let name = e.file_name().into_string().ok()?;
-                    let id = name.strip_suffix(".toml")?.to_string();
-                    let text = std::fs::read_to_string(e.path()).ok()?;
-                    let t: toml::Table = toml::from_str(&text).ok()?;
-                    let s = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    Some(PersonaRow {
-                        name: s("name"),
-                        description: s("description"),
-                        voice: s("voice"),
-                        id,
-                    })
-                })
-                .collect()
+/// The personas, `archy` first.
+pub fn persona_rows(personas: &archentic_core::persona::Personas) -> Vec<PersonaRow> {
+    personas
+        .list()
+        .0
+        .into_iter()
+        .map(|p| PersonaRow {
+            name: p.file.name.clone(),
+            description: p.file.description.clone().unwrap_or_default(),
+            voice: p.file.voice.clone().unwrap_or_default(),
+            id: p.id,
         })
-        .unwrap_or_default();
-    rows.sort_by_key(|r| (r.id != "archy", r.id.clone()));
-    rows
+        .collect()
 }
 
 /// `archyctl persona` without a name: the list with the active one marked.
-pub fn personas_text(personas_dir: &Path, active: Option<&ActivePersona>) -> String {
-    let rows = persona_rows(personas_dir);
+pub fn personas_text(
+    personas: &archentic_core::persona::Personas,
+    active: Option<&ActivePersona>,
+) -> String {
+    let rows = persona_rows(personas);
     let mut out = String::new();
-    if rows.is_empty() {
-        let _ = writeln!(
-            out,
-            "no persona files in {} (the core uses the shipped ones: archy, bruno, emma, greta, kalle, mia)",
-            personas_dir.display()
-        );
-    }
+    let _ = writeln!(
+        out,
+        "{} ({})",
+        if personas.in_cockpit() {
+            "personas in the cockpit"
+        } else {
+            "persona files"
+        },
+        personas.dir().display()
+    );
     let active_id = active.map(|a| a.id.as_str());
     for r in &rows {
         let mark = if Some(r.id.as_str()) == active_id {
@@ -300,6 +312,44 @@ pub fn personas_text(personas_dir: &Path, active: Option<&ActivePersona>) -> Str
         }
     }
     out
+}
+
+/// `archyctl persona migrate [--to DIR]`: the personas into the cockpit as Markdown (once, step 8).
+pub fn migrate(to: Option<&Path>) -> Result<String> {
+    let brain = crate::brain::current();
+    let personas = match to {
+        Some(dir) => archentic_core::persona::Personas::of_brain(&brain)
+            .with_cockpit(Some(dir.to_path_buf())),
+        None => archentic_core::persona::Personas::of_brain(&brain),
+    };
+    let home = brain.cockpit_dir().or(brain.brain_dir());
+    if to.is_none() && home.is_none() {
+        anyhow::bail!(
+            "no cockpit: cockpit_dir and brain_dir in core.toml are empty (or give --to <cockpit>/personas)"
+        );
+    }
+    let target = to
+        .map(Path::to_path_buf)
+        .or_else(|| home.map(|b| b.join("personas")))
+        .unwrap_or_default();
+    if personas.in_cockpit() {
+        return Ok(format!(
+            "nothing to do: {} already holds personas (the TOML files stay as a fallback)",
+            target.display()
+        ));
+    }
+    let written = personas.migrate().map_err(anyhow::Error::msg)?;
+    let mut out = String::new();
+    for w in &written {
+        let _ = writeln!(out, "written {}", w.display());
+    }
+    let _ = write!(
+        out,
+        "{} personas in {} (the TOML files stay as a fallback)",
+        written.len(),
+        target.display()
+    );
+    Ok(out)
 }
 
 /// Ask the core for its status and take the active persona from it.
@@ -366,7 +416,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             d.join("memory/person.md"),
-            "# Person\n- Heißt Uli <!-- id=m2 since=2026-12-02 -->\n- Wohnt in Fürth <!-- id=m3 outdated=2026-12-10 -->\n",
+            "# Person\n- Heißt Emma <!-- id=m2 since=2026-12-02 -->\n- Wohnt in Musterstadt <!-- id=m3 outdated=2026-12-10 -->\n",
         )
         .unwrap();
         std::fs::write(
@@ -378,7 +428,7 @@ mod tests {
         let p = t.find("Über die Person (person)").unwrap();
         let v = t.find("Vorlieben (preferences)").unwrap();
         assert!(p < v, "{t}");
-        assert!(t.contains("  - Heißt Uli (m2, seit 2026-12-02)"), "{t}");
+        assert!(t.contains("  - Heißt Emma (m2, seit 2026-12-02)"), "{t}");
         assert!(t.contains("(m3, veraltet seit 2026-12-10)"), "{t}");
         assert!(
             t.contains("Lehren (lessons.md)\n  - Abfahrtszeit nennen (l1)"),
@@ -386,14 +436,14 @@ mod tests {
         );
         assert!(t.contains("3 entries in"), "{t}");
         let only = memory_text(d, Some("preferences"));
-        assert!(only.contains("Kaffee") && !only.contains("Uli") && !only.contains("Lehren"));
+        assert!(only.contains("Kaffee") && !only.contains("Emma") && !only.contains("Lehren"));
     }
 
     #[test]
     fn personas_are_listed_with_the_active_one() {
         let dir = tempfile::tempdir().unwrap();
-        let none = personas_text(&dir.path().join("personas"), None);
-        assert!(none.contains("no persona files"), "{none}");
+        let p = archentic_core::persona::Personas::new(dir.path());
+        assert_eq!(persona_rows(&p).len(), 6, "the shipped ones");
         std::fs::create_dir_all(dir.path().join("personas")).unwrap();
         std::fs::write(
             dir.path().join("personas/greta.toml"),
@@ -410,11 +460,21 @@ mod tests {
             name: "Greta".into(),
             ..Default::default()
         };
-        let t = personas_text(&dir.path().join("personas"), Some(&active));
+        let t = personas_text(&p, Some(&active));
         let lines: Vec<&str> = t.lines().collect();
-        assert!(lines[0].starts_with("  archy"), "{t}");
-        assert!(lines[1].starts_with("* greta      Greta"), "{t}");
-        assert!(lines[1].ends_with("Sachlich."), "{t}");
-        assert_eq!(lines[2], "active: Greta (greta)");
+        assert!(lines[0].starts_with("persona files"), "{t}");
+        assert!(lines[1].starts_with("  archy"), "{t}");
+        assert!(lines[2].starts_with("* greta      Greta"), "{t}");
+        assert!(lines[2].ends_with("Sachlich."), "{t}");
+        assert_eq!(lines[3], "active: Greta (greta)");
+        let j = personas_json(&p, Some("greta"));
+        assert_eq!(j["personas"][1]["voice"], "sohee");
+        assert_eq!(j["in_cockpit"], false);
+        assert!(
+            j["personas"][1]["file"]
+                .as_str()
+                .unwrap()
+                .ends_with("greta.toml")
+        );
     }
 }

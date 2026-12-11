@@ -53,7 +53,7 @@ pub fn watch_line(env: &Envelope) -> String {
 /// Short content of an event, one line.
 pub fn describe(event: &Event) -> String {
     match event {
-        Event::Hello { role, name } => {
+        Event::Hello { role, name, .. } => {
             format!(
                 "{name} ({})",
                 if *role == Role::Thinker {
@@ -138,16 +138,26 @@ pub fn describe(event: &Event) -> String {
         Event::Think { turn_id, text, .. } => format!("{} {}", short_id(turn_id), short(text, 100)),
         Event::Interrupt { turn_id } => short_id(turn_id).into(),
         Event::PermissionDecision {
-            request_id, allow, ..
+            request_id,
+            allow,
+            updated_input,
+            ..
         } => {
             format!(
-                "{} {}",
+                "{} {}{}",
                 short_id(request_id),
-                if *allow { "allow" } else { "deny" }
+                if *allow { "allow" } else { "deny" },
+                if updated_input.is_some() {
+                    " (abgeschirmt)"
+                } else {
+                    ""
+                }
             )
         }
         Event::ThinkDelta { turn_id, text } => format!("{} {:?}", short_id(turn_id), text),
-        Event::ThinkTool { turn_id, tool, .. } => format!("{} {tool}", short_id(turn_id)),
+        Event::ThinkTool { turn_id, tool, .. } | Event::ThinkToolResult { turn_id, tool, .. } => {
+            format!("{} {tool}", short_id(turn_id))
+        }
         Event::PermissionRequest {
             request_id, tool, ..
         } => format!("{} {tool}", short_id(request_id)),
@@ -302,6 +312,37 @@ pub fn describe(event: &Event) -> String {
                 .map(|t| format!(" {}", short_id(t)))
                 .unwrap_or_default()
         ),
+        Event::MappeAnswer {
+            proposal_id,
+            answer,
+            reason,
+            text,
+            from_stage,
+        } => format!(
+            "{proposal_id} {answer:?}{}{}",
+            reason
+                .as_deref()
+                .or(text.as_deref())
+                .map(|r| format!(": {}", short(r, 120)))
+                .unwrap_or_default(),
+            if *from_stage { " (Bühne)" } else { "" }
+        )
+        .to_lowercase(),
+        Event::MappeCommand { action } => format!("{action:?}").to_lowercase(),
+        Event::MappeUndo { proposal_id, .. } => format!("{proposal_id} zurück"),
+        Event::MappeReply {
+            ok,
+            message,
+            status,
+        } => format!(
+            "{}{}{}",
+            if *ok { "" } else { "failed: " },
+            short(message, 200),
+            status
+                .as_deref()
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default()
+        ),
         Event::SessionCommand { action, days } => match days {
             Some(d) => format!("{action:?} {d}").to_lowercase(),
             None => format!("{action:?}").to_lowercase(),
@@ -404,6 +445,8 @@ pub fn status_text(event: &Event, endpoint: &str) -> Option<String> {
         open_confirms,
         persona,
         lane_runs,
+        cockpit,
+        runway,
     } = event
     else {
         return None;
@@ -440,6 +483,38 @@ pub fn status_text(event: &Event, endpoint: &str) -> Option<String> {
     );
     if let Some(p) = persona {
         text.push_str(&format!("\npersona       {} ({})", p.name, p.id));
+    }
+    // step 8e: the cockpit and runway
+    if let Some(c) = cockpit {
+        let last = match (&c.last_write, &c.last_write_file) {
+            (Some(t), Some(f)) => format!(", last write {t} ({f})"),
+            (Some(t), None) => format!(", last write {t}"),
+            _ => String::new(),
+        };
+        text.push_str(&format!(
+            "\ncockpit       {} {}{last}",
+            c.dir,
+            if c.reachable {
+                "reachable"
+            } else {
+                "NOT reachable"
+            }
+        ));
+    }
+    if let Some(r) = runway {
+        let state = if r.connected {
+            match &r.last_ok {
+                Some(t) => format!("connected (last call {t})"),
+                None => "connected".to_string(),
+            }
+        } else {
+            match (&r.error, &r.last_ok) {
+                (Some(e), _) => format!("NOT connected ({})", short(e, 100)),
+                (None, None) => "not called yet".to_string(),
+                (None, Some(t)) => format!("NOT connected (last ok {t})"),
+            }
+        };
+        text.push_str(&format!("\nrunway        {} {state}", r.host));
     }
     for c in open_confirms {
         text.push_str(&format!(
@@ -615,6 +690,7 @@ mod tests {
     fn step5_events_are_readable() {
         let id = "0123456789abcdef".to_string();
         let entry = ActionEntry {
+            input_rewritten: None,
             ts_ms: 0,
             turn_id: Some(id.clone()),
             kind: "permission".into(),
@@ -626,8 +702,9 @@ mod tests {
             snapshots: vec!["root#41".into(), "home#7".into()],
         };
         let denied = ActionEntry {
+            input_rewritten: None,
             tool: "Read".into(),
-            input: serde_json::json!({"file_path": "/home/uli/secrets/x"}),
+            input: serde_json::json!({"file_path": "/home/emma/secrets/x"}),
             decision: "deny".into(),
             reason: "never list: secrets".into(),
             risk: Some("never".into()),
@@ -635,6 +712,7 @@ mod tests {
             ..entry.clone()
         };
         let old = ActionEntry {
+            input_rewritten: None,
             kind: "mcp".into(),
             tool: "mcp__archentic__now".into(),
             input: serde_json::json!({}),
@@ -650,7 +728,7 @@ mod tests {
             ),
             (
                 Event::ActionLogged { entry: denied },
-                "deny permission Read [never] — /home/uli/secrets/x · never list: secrets",
+                "deny permission Read [never] — /home/emma/secrets/x · never list: secrets",
             ),
             (
                 Event::ActionLogged { entry: old },
@@ -754,6 +832,18 @@ mod tests {
                 since: "2026-12-03T12:00:00+01:00".into(),
                 cost_usd: None,
             }],
+            cockpit: Some(protocol::CockpitStatus {
+                dir: "/home/max/cockpit".into(),
+                reachable: true,
+                last_write: Some("2026-12-07T09:12:00+01:00".into()),
+                last_write_file: Some("journal/2026/2026-12-07.md".into()),
+            }),
+            runway: Some(protocol::RunwayStatus {
+                host: "runway.example.com".into(),
+                connected: false,
+                last_ok: None,
+                error: Some("runway: timeout while connecting".into()),
+            }),
         };
         let t = status_text(&ev, "unix:/x").unwrap();
         assert!(
@@ -765,6 +855,19 @@ mod tests {
             "{t}"
         );
         assert!(t.contains("\npersona       Greta (greta)\n"), "{t}");
+        assert!(
+            t.contains(
+                "\ncockpit       /home/max/cockpit reachable, last write \
+                 2026-12-07T09:12:00+01:00 (journal/2026/2026-12-07.md)\n"
+            ),
+            "{t}"
+        );
+        assert!(
+            t.contains(
+                "\nrunway        runway.example.com NOT connected (runway: timeout while connecting)\n"
+            ),
+            "{t}"
+        );
     }
 
     #[test]
@@ -780,6 +883,7 @@ mod tests {
         assert_eq!(
             event_type(&Event::ActionLogged {
                 entry: protocol::ActionEntry {
+                    input_rewritten: None,
                     risk: None,
                     snapshots: Vec::new(),
                     ts_ms: 0,

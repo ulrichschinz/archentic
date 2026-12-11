@@ -1,0 +1,80 @@
+# M2 (step 8, the Mappe, docs/project/contracts/step8-contract.md 8c): answers to cards. Ja on the stage
+# and with archyctl → exactly the payload runs, status done; Nein with a reason; Anders → a
+# reworked card.
+id = "M2"
+title = "Karten beantworten: Ja, Nein, Anders"
+from_step = 8
+source = "check"
+note = """
+The cards are laid down by lib/mappe.py as another agent would (agent claude-code, action
+cockpit.write: a new note in the test brain); it refuses any cockpit that is not a copy of the
+test brain. Asks 1 to 3 send nothing to Archy:
+1. „click“: `archyctl mappe open` puts the stack on the stage, `archyctl stage answer ja`
+   answers the card shown like a click on Ja (mappe_answer with from_stage). The note exists
+   with exactly the content of the payload, the card is done, its chronicle says Ja (Bühne).
+2. `archyctl mappe answer <id> ja`: the same through the command line (chronicle: archyctl).
+3. `archyctl mappe answer <id> nein unwichtig`: rejected with the reason, no note.
+4. Anders, typed while the Mappe is open („Anders: …“): the core takes it as the answer (the
+   card becomes revise) and hands the turn to Archy, who makes a new version with
+   mappe_revise (round 1, revises the old card) that says „Holzpflege“.
+Every card has `expires` today, so it is first in the stack even if other checks left cards.
+Costs: one turn (ask 4).
+"""
+timeout_ms = 180000
+max_total_ms = 120000
+
+[[ask]]
+text = "Klick auf Ja auf der Bühne (keine Frage an Archy)."
+no_turn = true
+setup = '''
+python3 lib/mappe.py put klick --path knowledge/2026-12-05-m2-klick.md --content 'Notiz aus der Prüfung M2: Klick auf Ja.' &&
+archyctl mappe open &&
+archyctl stage answer ja
+'''
+verify = '''
+python3 lib/mappe.py status klick --expect done --chronicle 'Ja \(Bühne' &&
+python3 lib/mappe.py file knowledge/2026-12-05-m2-klick.md --contains 'Notiz aus der Prüfung M2: Klick auf Ja.'
+'''
+restore = 'archyctl mappe close || true'
+
+[[ask]]
+text = "Ja über archyctl mappe answer (keine Frage an Archy)."
+no_turn = true
+setup = '''
+id=$(python3 lib/mappe.py put cli --path knowledge/2026-12-05-m2-cli.md --content 'Notiz aus der Prüfung M2: archyctl.') &&
+archyctl mappe answer "$id" ja
+'''
+verify = '''
+python3 lib/mappe.py status cli --expect done --chronicle 'Ja \(archyctl\)' &&
+python3 lib/mappe.py file knowledge/2026-12-05-m2-cli.md --contains 'Notiz aus der Prüfung M2: archyctl.'
+'''
+
+[[ask]]
+text = "Nein mit Grund über archyctl (keine Frage an Archy)."
+no_turn = true
+setup = '''
+id=$(python3 lib/mappe.py put nein --path knowledge/2026-12-05-m2-nein.md --content 'Diese Notiz darf es nicht geben.') &&
+archyctl mappe answer "$id" nein unwichtig
+'''
+verify = '''
+python3 lib/mappe.py status nein --expect rejected --chronicle 'Nein \(archyctl\): unwichtig' &&
+python3 lib/mappe.py file knowledge/2026-12-05-m2-nein.md --missing
+'''
+
+[[ask]]
+text = "Anders: Die Notiz soll Holzpflege im Winter heißen."
+setup = '''
+python3 lib/mappe.py put anders --title 'Notiz Winterpflege anlegen' --path knowledge/2026-12-05-m2-anders.md --content 'Notiz aus der Prüfung M2: Winterpflege.' &&
+archyctl mappe open
+'''
+expect_tool = ['^mcp__archentic__mappe_revise ']
+expect_no_snapshot = true
+verify = '''
+python3 lib/mappe.py revised anders --match 'holzpflege'
+'''
+restore = 'archyctl mappe close || true'
+expect_none = [
+  '\*\*',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]

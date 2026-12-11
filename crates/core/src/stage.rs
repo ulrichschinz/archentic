@@ -394,6 +394,7 @@ impl Stage {
                     chosen: input.chosen,
                     version: 0,
                     turn_id: ctx.turn_id.clone(),
+                    proposal: None,
                 },
                 real_paths: Vec::new(),
                 spoken: ctx.spoken,
@@ -425,6 +426,9 @@ impl Stage {
             .clone()
             .unwrap_or_else(guardian::Env::current);
         let mut e = self.entries[pos].clone();
+        if e.card.kind == CardKind::Proposal {
+            return Err("a card of the Mappe changes only through the Mappe".into());
+        }
         if let Some(t) = args.title {
             e.card.title = clean(Some(t));
         }
@@ -445,6 +449,49 @@ impl Stage {
         self.entries[pos] = e;
         self.changed();
         Ok(())
+    }
+
+    /// Step 8: show one card of the Mappe (the stack's current one), replacing the stage. The
+    /// card keeps its id `mappe` while the stack is open, so the surfaces keep their view.
+    pub fn show_proposal(&mut self, mut card: Card, turn_id: Option<String>, spoken: bool) {
+        card.card_id = "mappe".into();
+        card.turn_id = turn_id;
+        let version = self
+            .entries
+            .iter()
+            .find(|e| e.card.card_id == "mappe")
+            .map(|e| e.card.version + 1)
+            .unwrap_or(0);
+        card.version = version;
+        self.entries.clear();
+        self.entries.push(Entry {
+            card,
+            real_paths: Vec::new(),
+            spoken,
+            silent: false,
+            seen: None,
+        });
+        self.changed();
+    }
+
+    /// The card of the Mappe on the stage: its proposal id and its payload key as shown.
+    pub fn proposal_shown(&self) -> Option<&Card> {
+        self.entries
+            .iter()
+            .map(|e| &e.card)
+            .find(|c| c.kind == CardKind::Proposal)
+    }
+
+    /// Take the Mappe's card off the stage (other cards stay). False if none was shown.
+    pub fn remove_proposal(&mut self) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.card.kind != CardKind::Proposal);
+        if self.entries.len() != before {
+            self.changed();
+            true
+        } else {
+            false
+        }
     }
 
     /// Empty the stage. False if it was empty.
@@ -666,6 +713,12 @@ fn check(e: &mut Entry, env: &guardian::Env) -> Result<(), String> {
                 return Err(format!("choice {} has no `label`", i + 1));
             }
         }
+        CardKind::Proposal => {
+            // step 8: only the core puts a card of the Mappe on the stage (mappe_open)
+            if c.proposal.is_none() {
+                return Err("proposal cards come only from the Mappe: use mappe_open".into());
+            }
+        }
     }
     if let Some(ch) = c.chosen
         && ch as usize >= n
@@ -804,6 +857,13 @@ fn describe(c: &Card) -> String {
                 None => s.push_str(" (noch nichts gewählt)"),
             }
             s
+        }
+        CardKind::Proposal => {
+            let p = c.proposal.clone().unwrap_or_default();
+            format!(
+                "Mappe [{id}]: Karte {} von {}{title} ({})",
+                p.index, p.total, p.proposal_id
+            )
         }
     }
 }
@@ -1100,6 +1160,8 @@ mod tests {
                     .to_string_lossy()
                     .into_owned(),
             ],
+            secret_files: Vec::new(),
+            shield: None,
         }
     }
 

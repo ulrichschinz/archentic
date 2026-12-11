@@ -8,6 +8,16 @@
 //!   folder holds no persona at all, and `archy` is always there.
 //! - `persona.toml`: `active = "archy"`.
 //!
+//! Step 8 (`docs/project/contracts/step8-contract.md`): the personas live in the cockpit,
+//! `<brain_dir>/personas/<id>.md`, for every agent: flat YAML frontmatter (`type: persona`,
+//! `title` = the name, `data_class: internal`, `date`, `spoken_name`, `description`, `kind`,
+//! `voice`, `speed`, `address`, `person_name`, `verbosity`, `figure`, `color`, `default`) and the
+//! tone (the persona's part of the prompt) as the text below a `# <name>` heading. As soon as
+//! that folder holds one persona, only those count; else the TOML files (or the shipped ones) as
+//! before. `persona_create` and `persona_update` write Markdown into the cockpit whenever a
+//! `brain_dir` is set (the first write copies the TOML personas over, [`Personas::migrate`]).
+//! Without `persona.toml` the persona with `default: true` is the active one.
+//!
 //! A persona changes only name, voice, speaking speed, tone, address, verbosity and figure; the
 //! fixed rules stay in the fixed part of the thinker's system prompt. Switching sets voice and
 //! speed in `audio.toml` (like the `settings` tool) and moves the revision, so the thinker takes
@@ -71,6 +81,9 @@ pub struct PersonaFile {
     pub figure: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// The standard persona for every agent (step 8, `default: true` in the cockpit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<bool>,
 }
 
 /// A persona with its id (file name without `.toml`).
@@ -292,6 +305,8 @@ pub struct Personas {
     rev: Revision,
     lock: Mutex<()>,
     on_change: Option<ChangeHook>,
+    /// The cockpit's persona folder (step 8, `<brain_dir>/personas`), Markdown files.
+    cockpit: Option<PathBuf>,
 }
 
 impl Personas {
@@ -303,7 +318,50 @@ impl Personas {
             rev: Revision::default(),
             lock: Mutex::new(()),
             on_change: None,
+            cockpit: None,
         }
+    }
+
+    /// The personas of a core with this brain: Markdown in `<brain_dir>/personas/` (step 8),
+    /// TOML as fallback in `<brain_dir>/personas/` (step 7b) or `<config dir>/personas/`.
+    pub fn of_brain(brain: &crate::brain::Brain) -> Self {
+        // the cockpit (step 8, `cockpit_dir`), else a shared brain folder (`brain_dir`)
+        let cockpit = brain
+            .cockpit_dir()
+            .or(brain.brain_dir())
+            .map(|b| b.join(PERSONAS_DIR));
+        let toml_dir = match &cockpit {
+            Some(c) if !ids_in(c, "toml").is_empty() => c.clone(),
+            Some(_) => brain.config_dir().join(PERSONAS_DIR),
+            None => brain.personas_dir(),
+        };
+        Self::new(brain.config_dir())
+            .with_dir(toml_dir)
+            .with_cockpit(cockpit)
+    }
+
+    /// The cockpit's persona folder (Markdown, step 8); `None` = TOML only.
+    pub fn with_cockpit(mut self, dir: Option<PathBuf>) -> Self {
+        self.cockpit = dir;
+        self
+    }
+
+    /// The cockpit folder, when it holds at least one persona (then only those count).
+    fn md_dir(&self) -> Option<PathBuf> {
+        self.cockpit
+            .as_ref()
+            .filter(|c| !ids_in(c, "md").is_empty())
+            .cloned()
+    }
+
+    /// Do the personas come from the cockpit (Markdown)?
+    pub fn in_cockpit(&self) -> bool {
+        self.md_dir().is_some()
+    }
+
+    /// The file of a persona (Markdown in the cockpit or TOML).
+    pub fn file_path(&self, id: &str) -> PathBuf {
+        self.path_of(id)
     }
 
     /// The persona files in `dir` instead of `<config dir>/personas` (the active persona and
@@ -326,7 +384,7 @@ impl Personas {
     }
 
     pub fn dir(&self) -> PathBuf {
-        self.dir.clone()
+        self.md_dir().unwrap_or_else(|| self.dir.clone())
     }
 
     pub fn active_path(&self) -> PathBuf {
@@ -338,27 +396,18 @@ impl Personas {
     }
 
     fn path_of(&self, id: &str) -> PathBuf {
-        self.dir().join(format!("{id}.toml"))
+        match self.md_dir() {
+            Some(d) => d.join(format!("{id}.md")),
+            None => self.dir.join(format!("{id}.toml")),
+        }
     }
 
     /// Ids of the persona files in the folder.
     fn file_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = std::fs::read_dir(self.dir())
-            .map(|rd| {
-                rd.filter_map(|e| e.ok())
-                    .filter_map(|e| {
-                        if crate::brain::skip_conflict(&e.path()) {
-                            return None;
-                        }
-                        let name = e.file_name().into_string().ok()?;
-                        let id = name.strip_suffix(".toml")?;
-                        valid_id(id).then(|| id.to_string())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        ids.sort();
-        ids
+        match self.md_dir() {
+            Some(d) => ids_in(&d, "md"),
+            None => ids_in(&self.dir, "toml"),
+        }
     }
 
     fn load_file(&self, id: &str) -> Option<Result<Persona, String>> {
@@ -368,8 +417,13 @@ impl Personas {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
             Err(e) => return Some(Err(format!("cannot read {}: {e}", path.display()))),
         };
-        Some(
+        let parsed = if path.extension().is_some_and(|e| e == "md") {
+            parse_markdown(&text)
+        } else {
             parse_file(&text)
+        };
+        Some(
+            parsed
                 .map(|file| Persona {
                     id: id.to_string(),
                     file,
@@ -438,13 +492,21 @@ impl Personas {
             })
     }
 
-    /// Id written in `persona.toml` (default `archy`).
+    /// Id written in `persona.toml`; without it the persona marked `default: true` (step 8),
+    /// else `archy`.
     pub fn active_id(&self) -> String {
         read_or_empty(&self.active_path())
             .ok()
             .and_then(|t| toml::from_str::<toml::Table>(&t).ok())
             .and_then(|t| t.get("active").and_then(|v| v.as_str()).map(String::from))
             .filter(|id| valid_id(id))
+            .or_else(|| {
+                self.list()
+                    .0
+                    .into_iter()
+                    .find(|p| p.file.default == Some(true))
+                    .map(|p| p.id)
+            })
             .unwrap_or_else(|| DEFAULT_PERSONA.into())
     }
 
@@ -603,16 +665,27 @@ impl Personas {
             figure: Some(String::new()),
             color: Some(color),
             kind: None,
+            default: None,
             name,
         };
-        // keep the shipped ones next to the first own one (otherwise they would disappear)
-        self.materialize_shipped()?;
-        let text = format!(
-            "# {} — made by Agent Archy on request (step 7). Change freely.\n{}",
-            file.name,
-            toml::to_string(&file).map_err(|e| format!("cannot write the persona: {e}"))?
-        );
-        write_atomic(&self.path_of(&id), &text)?;
+        if self.cockpit.is_some() {
+            // step 8: into the cockpit, with the others copied over first
+            self.migrate_locked()?;
+            let text = render_markdown(&file, &today());
+            crate::cockpit::update_file(&self.path_of(&id), |current| match current {
+                Some(_) => Err(format!("personas/{id}.md exists already")),
+                None => Ok(text.clone()),
+            })?;
+        } else {
+            // keep the shipped ones next to the first own one (otherwise they would disappear)
+            self.materialize_shipped()?;
+            let text = format!(
+                "# {} — made by Agent Archy on request (step 7). Change freely.\n{}",
+                file.name,
+                toml::to_string(&file).map_err(|e| format!("cannot write the persona: {e}"))?
+            );
+            write_atomic(&self.path_of(&id), &text)?;
+        }
         self.changed();
         let p = Persona {
             id: id.clone(),
@@ -679,19 +752,37 @@ impl Personas {
         if sets.is_empty() {
             return Err("nothing to change: give at least one field".into());
         }
-        if p.builtin {
-            self.materialize_shipped()?;
+        if self.cockpit.is_some() {
+            // step 8: Markdown in the cockpit (the date of the file stays)
+            // only the given fields change; other keys (of other agents, `tags`, a stricter
+            // `data_class`) and the rest of the file stay; read again right before writing
+            self.migrate_locked()?;
+            let path = self.path_of(&p.id);
+            let keys: Vec<&str> = sets.iter().map(|(k, _)| *k).collect();
+            crate::cockpit::update_file(&path, |current| {
+                let old = current.unwrap_or_default();
+                let mut file = parse_markdown(old).unwrap_or_else(|_| p.file.clone());
+                for (key, value) in &sets {
+                    set_field(&mut file, key, value);
+                }
+                let date = frontmatter_value(old, "date").unwrap_or_else(today);
+                Ok(merge_markdown(old, &file, &keys, &date))
+            })?;
+        } else {
+            if p.builtin {
+                self.materialize_shipped()?;
+            }
+            let path = self.path_of(&p.id);
+            let mut text = match read_or_empty(&path)? {
+                t if t.trim().is_empty() => shipped_text(&p.id).unwrap_or_default(),
+                t => t,
+            };
+            for (key, value) in &sets {
+                text = settings::set_top_level(&text, key, value)?;
+            }
+            parse_file(&text)?;
+            write_atomic(&path, &text)?;
         }
-        let path = self.path_of(&p.id);
-        let mut text = match read_or_empty(&path)? {
-            t if t.trim().is_empty() => shipped_text(&p.id).unwrap_or_default(),
-            t => t,
-        };
-        for (key, value) in &sets {
-            text = settings::set_top_level(&text, key, value)?;
-        }
-        parse_file(&text)?;
-        write_atomic(&path, &text)?;
         self.changed();
         let updated = self
             .load_file(&p.id)
@@ -721,6 +812,46 @@ impl Personas {
         })
     }
 
+    /// Step 8: copy the personas into the cockpit as Markdown (`<brain_dir>/personas/<id>.md`):
+    /// the TOML files, or the shipped ones while there are none. Only while the cockpit holds no
+    /// persona yet and only ids without a file there; nothing is deleted. Returns the files
+    /// written.
+    pub fn migrate(&self) -> Result<Vec<PathBuf>, String> {
+        let _g = self.guard();
+        self.migrate_locked()
+    }
+
+    fn migrate_locked(&self) -> Result<Vec<PathBuf>, String> {
+        let Some(cockpit) = self.cockpit.clone() else {
+            return Err("no cockpit (brain_dir) is set: the personas stay TOML files".into());
+        };
+        if self.md_dir().is_some() {
+            return Ok(Vec::new());
+        }
+        let (all, broken) = self.list();
+        if !broken.is_empty() {
+            return Err(format!(
+                "these persona files are broken, fix them first: {}",
+                broken.join("; ")
+            ));
+        }
+        let date = today();
+        let mut written = Vec::new();
+        for p in all {
+            let target = cockpit.join(format!("{}.md", p.id));
+            if target.exists() {
+                continue;
+            }
+            let mut file = p.file.clone();
+            if p.id == DEFAULT_PERSONA && file.default.is_none() {
+                file.default = Some(true);
+            }
+            write_atomic(&target, &render_markdown(&file, &date))?;
+            written.push(target);
+        }
+        Ok(written)
+    }
+
     /// Write the shipped personas that have no file yet into the folder (before the first own
     /// change, so they do not disappear from the list).
     fn materialize_shipped(&self) -> Result<(), String> {
@@ -738,6 +869,272 @@ impl Personas {
         }
         Ok(())
     }
+}
+
+/// Valid persona ids of the files `*.<ext>` in `dir` (conflict copies skipped), sorted.
+fn ids_in(dir: &std::path::Path, ext: &str) -> Vec<String> {
+    let suffix = format!(".{ext}");
+    let mut ids: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    if crate::brain::skip_conflict(&e.path()) {
+                        return None;
+                    }
+                    let name = e.file_name().into_string().ok()?;
+                    let id = name.strip_suffix(suffix.as_str())?;
+                    (valid_id(id) && id != "readme").then(|| id.to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// One field of a persona set from a tool argument (the keys of `persona_update`).
+fn set_field(f: &mut PersonaFile, key: &str, value: &toml::Value) {
+    let s = || value.as_str().map(String::from);
+    match key {
+        "name" => f.name = s().unwrap_or_default(),
+        "spoken_name" => f.spoken_name = s(),
+        "description" => f.description = s(),
+        "tone" => f.tone = s(),
+        "voice" => f.voice = s(),
+        "speed" => f.speed = value.as_float(),
+        "address" => f.address = s(),
+        "person_name" => f.person_name = s(),
+        "verbosity" => f.verbosity = s(),
+        "color" => f.color = s(),
+        _ => {}
+    }
+}
+
+/// A frontmatter value in a YAML-quoted way the cockpit's parser reads back: plain for simple
+/// words and numbers, else in double quotes (single ones if the text has double quotes).
+fn yaml_value(v: &str) -> String {
+    let v = v.split_whitespace().collect::<Vec<_>>().join(" ");
+    let plain = !v.is_empty()
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if plain {
+        v
+    } else if !v.contains('"') {
+        format!("\"{v}\"")
+    } else if !v.contains('\'') {
+        format!("'{v}'")
+    } else {
+        format!("\"{}\"", v.replace('"', "”"))
+    }
+}
+
+/// `personas/<id>.md` of the cockpit (step 8).
+pub fn render_markdown(f: &PersonaFile, date: &str) -> String {
+    let mut out = String::from("---\ntype: persona\n");
+    let mut kv = |k: &str, v: &str| {
+        let _ = writeln!(out, "{k}: {}", yaml_value(v));
+    };
+    kv("title", &f.name);
+    kv("date", date);
+    kv("data_class", "internal");
+    let opt = |o: &Option<String>| o.clone().unwrap_or_default();
+    kv("spoken_name", &opt(&f.spoken_name));
+    kv("description", &opt(&f.description));
+    if let Some(k) = f.kind.as_deref().filter(|k| !k.is_empty()) {
+        kv("kind", k);
+    }
+    kv(
+        "voice",
+        f.voice.as_deref().unwrap_or(settings::DEFAULT_VOICE),
+    );
+    kv(
+        "speed",
+        &format!("{:?}", f.speed.unwrap_or(settings::DEFAULT_SPEED)),
+    );
+    kv("address", f.address.as_deref().unwrap_or("du"));
+    kv("person_name", &opt(&f.person_name));
+    kv("verbosity", f.verbosity.as_deref().unwrap_or("short"));
+    kv("figure", &opt(&f.figure));
+    kv("color", &opt(&f.color));
+    kv(
+        "default",
+        if f.default == Some(true) {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    out.push_str("---\n\n");
+    let _ = writeln!(out, "# {}\n", f.name);
+    if let Some(t) = f.tone.as_deref().filter(|t| !t.trim().is_empty()) {
+        out.push_str(t.trim());
+        out.push('\n');
+    }
+    out
+}
+
+/// `personas/<id>.md` after `persona_update` changed `keys`: the old text with only those
+/// front matter lines replaced (`name` is `title`) and, for `tone`, the text below the front
+/// matter; everything else stays. Without front matter: the whole file anew.
+fn merge_markdown(old: &str, f: &PersonaFile, keys: &[&str], date: &str) -> String {
+    let fresh = render_markdown(f, date);
+    if old
+        .strip_prefix("---\n")
+        .and_then(|r| r.find("\n---"))
+        .is_none()
+    {
+        return fresh;
+    }
+    let fresh_head = fresh
+        .strip_prefix("---\n")
+        .and_then(|r| r.split("\n---").next())
+        .unwrap_or("");
+    let fresh_value = |k: &str| {
+        fresh_head.lines().find_map(|l| {
+            l.strip_prefix(&format!("{k}:"))
+                .map(|v| v.trim().to_string())
+        })
+    };
+    let mut text = old.to_string();
+    for key in keys.iter().filter(|k| **k != "tone") {
+        let fm = if *key == "name" { "title" } else { key };
+        if let Some(v) = fresh_value(fm)
+            && let Some(t) = crate::cockpit::set_meta(&text, fm, &v)
+        {
+            text = t;
+        }
+    }
+    // the body starts after the line that closes the front matter
+    let end = text[4..]
+        .find("\n---")
+        .map(|e| 4 + e + 4)
+        .unwrap_or(text.len());
+    let split = text[end..]
+        .find('\n')
+        .map(|i| end + i + 1)
+        .unwrap_or(text.len());
+    let (head, body) = text.split_at(split);
+    let body = if keys.contains(&"tone") {
+        let tone = f.tone.as_deref().unwrap_or("").trim();
+        format!("\n# {}\n\n{tone}\n", f.name)
+    } else if keys.contains(&"name") {
+        let mut done = false;
+        let mut b = body
+            .lines()
+            .map(|l| {
+                if !done && l.starts_with("# ") {
+                    done = true;
+                    format!("# {}", f.name)
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if body.ends_with('\n') {
+            b.push('\n');
+        }
+        b
+    } else {
+        body.to_string()
+    };
+    format!("{head}{body}")
+}
+
+/// The frontmatter lines `key: value` of a cockpit file (flat, as `tools/mgmt` reads them).
+fn frontmatter(text: &str) -> Option<(Vec<(String, String)>, &str)> {
+    let rest = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))?;
+    let end = rest.find("\n---")?;
+    let head = &rest[..end];
+    let body = rest[end + 4..].trim_start_matches(['-', '\r']);
+    let mut out = Vec::new();
+    for line in head.lines() {
+        let line = line.trim_end();
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let v = v.trim();
+        let v = if v.len() >= 2
+            && ((v.starts_with('"') && v.ends_with('"'))
+                || (v.starts_with('\'') && v.ends_with('\'')))
+        {
+            &v[1..v.len() - 1]
+        } else {
+            v
+        };
+        out.push((k.trim().to_string(), v.to_string()));
+    }
+    Some((out, body))
+}
+
+fn frontmatter_value(text: &str, key: &str) -> Option<String> {
+    frontmatter(text)?
+        .0
+        .into_iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v)
+        .filter(|v| !v.is_empty())
+}
+
+/// Read `personas/<id>.md` of the cockpit: the frontmatter, and the text after the heading as
+/// the tone.
+pub fn parse_markdown(text: &str) -> Result<PersonaFile, String> {
+    let (fields, body) = frontmatter(text).ok_or("no frontmatter (--- … ---) at the top")?;
+    let get = |k: &str| {
+        fields
+            .iter()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
+    };
+    if get("type").as_deref() != Some("persona") {
+        return Err("type is not persona".into());
+    }
+    let name = get("title")
+        .or_else(|| get("name"))
+        .ok_or("title (the name) is missing")?;
+    let speed = match get("speed") {
+        Some(s) => Some(
+            s.replace(',', ".")
+                .parse::<f64>()
+                .map_err(|_| format!("speed {s:?} is not a number"))?,
+        ),
+        None => None,
+    };
+    let default =
+        get("default").map(|d| matches!(d.to_lowercase().as_str(), "true" | "yes" | "ja" | "1"));
+    let mut lines: Vec<&str> = body.lines().collect();
+    while lines.first().is_some_and(|l| l.trim().is_empty()) {
+        lines.remove(0);
+    }
+    if lines.first().is_some_and(|l| l.starts_with("# ")) {
+        lines.remove(0);
+    }
+    let tone = lines.join("\n").trim().to_string();
+    Ok(PersonaFile {
+        name,
+        spoken_name: get("spoken_name"),
+        description: get("description"),
+        kind: get("kind"),
+        voice: get("voice"),
+        speed,
+        address: get("address"),
+        person_name: get("person_name"),
+        tone: Some(tone).filter(|t| !t.is_empty()),
+        verbosity: get("verbosity"),
+        figure: Some(get("figure").unwrap_or_default()),
+        color: get("color"),
+        default,
+    })
 }
 
 fn parse_file(text: &str) -> Result<PersonaFile, String> {
@@ -1104,15 +1501,150 @@ mod tests {
         assert!(dir.path().join("personas/mia.toml").exists());
     }
 
+    /// Step 8: personas in the cockpit as Markdown, TOML as fallback.
+    fn cockpit() -> (tempfile::TempDir, Personas) {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = crate::brain::Brain::new(
+            dir.path().join("data"),
+            dir.path().join("config"),
+            Some(dir.path().join("cockpit")),
+        );
+        std::fs::create_dir_all(dir.path().join("config/personas")).unwrap();
+        std::fs::create_dir_all(dir.path().join("cockpit")).unwrap();
+        (dir, Personas::of_brain(&brain))
+    }
+
+    #[test]
+    fn markdown_roundtrip() {
+        for p in shipped_all() {
+            let mut f = p.file.clone();
+            f.default = Some(p.id == "archy");
+            let text = render_markdown(&f, "2026-12-05");
+            let back = parse_markdown(&text).unwrap();
+            assert_eq!(back, f, "{}:\n{text}", p.id);
+            assert!(text.starts_with("---\ntype: persona\ntitle: "), "{text}");
+            assert!(text.contains("\ndata_class: internal\n"));
+        }
+        let archy = render_markdown(&shipped("archy").unwrap().file, "2026-12-05");
+        assert!(archy.contains("\ncolor: \"#7c5cff\"\n"), "{archy}");
+        assert!(archy.contains("\nspeed: 1.0\n"), "{archy}");
+        assert!(
+            archy.contains("\n# Agent Archy\n\nIm Deutschen bist du weiblich"),
+            "{archy}"
+        );
+        assert!(parse_markdown("---\ntype: note\ntitle: x\n---\n").is_err());
+        assert!(parse_markdown("no frontmatter").is_err());
+        assert_eq!(yaml_value("a \"b\" c"), "'a \"b\" c'");
+        assert_eq!(yaml_value("serena"), "serena");
+    }
+
+    #[test]
+    fn cockpit_personas_win_and_tools_write_markdown() {
+        let (dir, p) = cockpit();
+        // nothing in the cockpit yet: TOML in the config folder (here: an own Greta), shipped
+        std::fs::write(
+            dir.path().join("config/personas/greta.toml"),
+            "name = \"Greta Eigen\"\nvoice = \"sohee\"\n",
+        )
+        .unwrap();
+        assert!(!p.in_cockpit());
+        assert_eq!(p.get("greta").unwrap().file.name, "Greta Eigen");
+        // migrate: the TOML ones (and Archy) as Markdown, Archy the standard one
+        let written = p.migrate().unwrap();
+        assert_eq!(written.len(), 2, "{written:?}");
+        assert!(p.in_cockpit());
+        let text = std::fs::read_to_string(dir.path().join("cockpit/personas/archy.md")).unwrap();
+        assert!(text.contains("\ndefault: true\n"), "{text}");
+        assert_eq!(p.get("greta").unwrap().file.name, "Greta Eigen");
+        assert!(p.migrate().unwrap().is_empty(), "only once");
+        // without persona.toml the standard one is active
+        assert_eq!(p.active_id(), "archy");
+        // a hand-made persona in the cockpit counts at once
+        std::fs::write(
+            dir.path().join("cockpit/personas/lotte.md"),
+            "---\ntype: persona\ntitle: Lotte\ndata_class: internal\nvoice: vivian\nspeed: 1.1\ndefault: false\n---\n\n# Lotte\n\nDu bist herzlich.\n",
+        )
+        .unwrap();
+        assert_eq!(
+            p.find("lotte").unwrap().file.tone.as_deref(),
+            Some("Du bist herzlich.")
+        );
+        // create and update write Markdown into the cockpit
+        p.create(&CreateArgs {
+            name: "Ada".into(),
+            tone: "Du bist trocken.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let ada = std::fs::read_to_string(dir.path().join("cockpit/personas/ada.md")).unwrap();
+        assert!(
+            ada.contains("type: persona") && ada.contains("Du bist trocken."),
+            "{ada}"
+        );
+        assert!(!dir.path().join("config/personas/ada.toml").exists());
+        p.update(&UpdateArgs {
+            persona: Some("lotte".into()),
+            tone: Some("Du bist sehr herzlich.".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let lotte = std::fs::read_to_string(dir.path().join("cockpit/personas/lotte.md")).unwrap();
+        assert!(
+            lotte.contains("Du bist sehr herzlich.") && lotte.contains("speed: 1.1"),
+            "{lotte}"
+        );
+        // only the given field changes: keys of others and a stricter class stay
+        std::fs::write(
+            dir.path().join("cockpit/personas/lotte.md"),
+            lotte
+                .replace("data_class: internal", "data_class: confidential")
+                .replace("default: false", "default: false\ntags: [verein]"),
+        )
+        .unwrap();
+        p.update(&UpdateArgs {
+            persona: Some("lotte".into()),
+            speed: Some(1.2),
+            ..Default::default()
+        })
+        .unwrap();
+        let lotte = std::fs::read_to_string(dir.path().join("cockpit/personas/lotte.md")).unwrap();
+        assert!(lotte.contains("\nspeed: 1.2\n"), "{lotte}");
+        assert!(lotte.contains("\ndata_class: confidential\n"), "{lotte}");
+        assert!(lotte.contains("\ntags: [verein]\n"), "{lotte}");
+        assert!(
+            lotte.contains("\n# Lotte\n\nDu bist sehr herzlich.\n"),
+            "{lotte}"
+        );
+        p.update(&UpdateArgs {
+            persona: Some("lotte".into()),
+            name: Some("Lotta".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let lotte = std::fs::read_to_string(dir.path().join("cockpit/personas/lotte.md")).unwrap();
+        assert!(lotte.contains("\ntitle: Lotta\n"), "{lotte}");
+        assert!(
+            lotte.contains("\n# Lotta\n\nDu bist sehr herzlich.\n"),
+            "{lotte}"
+        );
+        assert!(lotte.contains("\ntags: [verein]\n"), "{lotte}");
+        // switching uses the cockpit file's voice
+        p.switch("lotte").unwrap();
+        let audio = settings::read(&dir.path().join("config/audio.toml")).unwrap();
+        assert_eq!((audio.voice.as_str(), audio.speed), ("vivian", 1.2));
+        assert_eq!(p.list().0.len(), 4);
+        assert!(p.file_path("ada").ends_with("cockpit/personas/ada.md"));
+    }
+
     #[test]
     fn prompt_words() {
         let mut p = shipped("greta").unwrap();
         assert!(p.prompt().contains("zwei bis vier Sätze"));
         p.file.verbosity = Some("detailed".into());
-        p.file.person_name = Some("Herr Schinz".into());
+        p.file.person_name = Some("Herr Beispiel".into());
         let t = p.prompt();
         assert!(t.contains("ausführlicher"));
-        assert!(t.contains("Du nennst ihn oder sie „Herr Schinz“."));
+        assert!(t.contains("Du nennst ihn oder sie „Herr Beispiel“."));
         assert!(!t.contains("(gesprochen"), "same spoken name: {t}");
     }
 }

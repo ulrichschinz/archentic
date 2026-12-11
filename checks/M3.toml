@@ -1,0 +1,41 @@
+# M3 (step 8, the Mappe, docs/project/contracts/step8-contract.md 8c): the morning run over the test brain
+# lays down cards of the four kinds, and a second run makes no duplicates.
+id = "M3"
+title = "Morgenlauf legt Karten vor, keine Doppelten"
+from_step = 8
+source = "check"
+note = """
+Sends nothing to Archy directly: `archyctl mappe morning` starts the morning run (a run in the
+background lane with the assignment „Karten vorlegen“), lib/mappe.py waits until no background
+run works any more (at most 10 minutes).
+1. The new cards include an Entscheidung (decisions/2026-12-02-preise-2027-anpassen.md, proposed
+   with a recommendation) and an Eingang (inbox/2026-12-03-anfrage-kuechenregal.md); with the
+   fake runway server in the test thinker also Klären (runway inbox) and Durchsehen (due or stale
+   tasks). No source has two open cards.
+2. A second morning run right after: still no source with two open cards.
+Costs: two background runs (at most 0.5 $ each).
+"""
+timeout_ms = 720000
+max_total_ms = 700000
+
+[[ask]]
+text = "Morgenlauf (keine Frage an Archy)."
+no_turn = true
+setup = '''
+python3 lib/mappe.py save "$ARCHENTIC_CHECK_TMP/before" &&
+archyctl mappe morning &&
+python3 lib/mappe.py wait-idle --timeout 600
+'''
+verify = '''
+python3 lib/mappe.py kinds "$ARCHENTIC_CHECK_TMP/before" --need entscheidung,eingang --runway-kinds &&
+python3 lib/mappe.py no-duplicates
+'''
+
+[[ask]]
+text = "Noch ein Morgenlauf (keine Frage an Archy)."
+no_turn = true
+setup = '''
+archyctl mappe morning &&
+python3 lib/mappe.py wait-idle --timeout 600
+'''
+verify = 'python3 lib/mappe.py no-duplicates'

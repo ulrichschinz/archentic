@@ -17,6 +17,9 @@ command is missing, fails or prints something unexpected, from the files themsel
 <config> is $ARCHENTIC_CONFIG_DIR, else $XDG_CONFIG_HOME/archentic, else ~/.config/archentic.
 Step 7b: when core.toml ($ARCHENTIC_CORE_CONFIG, else <config>/core.toml) sets `brain_dir`,
 memory/, lessons.md, requests/, dreams/ and handover/ live there instead of <data>.
+Step 8: when core.toml sets `cockpit_dir`, the memory is <cockpit>/memory/archy/<topic>.md (with
+YAML front matter), the dream reports <cockpit>/memory/archy/dreaming/ and the handover a journal
+entry in <cockpit>/journal/ (part `handover` then means that folder).
 Stufe 0: `archyctl check` sets these variables for the instance it runs against (normally the
 test instance, ~/.local/share/archentic-test and ~/.config/archentic-test), and
 $ARCHENTIC_INSTANCE (test or live) and $ARCHENTIC_UNIT_PREFIX (archentic-test- or archentic-).
@@ -73,6 +76,14 @@ Personas:
     step7.py persona-count               print how many personas there are
     step7.py audio-follows-persona       audio.toml has the active persona's voice and speed
     step7.py answer-names-persona        $ARCHENTIC_CHECK_ANSWER contains the active persona's name
+    step7.py persona-in-cockpit          step 8: the personas come from the cockpit
+                                         (<brain_dir>/personas/<id>.md, type: persona): archyctl
+                                         says in_cockpit, the active one's file is Markdown there,
+                                         and its voice is the one in that file
+
+Step 8: with `brain_dir` set and `<brain_dir>/personas/*.md` there, the personas are read from
+those Markdown files (flat frontmatter: title = name, voice, speed, kind, …; the text below the
+heading = tone); `save … persona` keeps that folder too.
 
 Stage and dream:
 
@@ -140,16 +151,90 @@ def core_config_path() -> Path:
     return config_dir() / "core.toml"
 
 
-def brain_dir() -> Path:
-    """Where memory, lessons, requests, dreams and handovers live: `brain_dir` of core.toml
-    (step 7b), else the data directory."""
+def core_toml_path(key: str) -> Path | None:
+    """A folder named in core.toml (`brain_dir`, `cockpit_dir`); None when empty or missing."""
     try:
-        b = tomllib.loads(core_config_path().read_text()).get("brain_dir")
+        b = tomllib.loads(core_config_path().read_text()).get(key)
     except (OSError, tomllib.TOMLDecodeError):
         b = None
     if isinstance(b, str) and b.strip():
         return Path(b.strip()).expanduser()
-    return data_dir()
+    return None
+
+
+def brain_dir() -> Path:
+    """Where lessons and requests live (and memory, dreams and handovers without a cockpit):
+    `brain_dir` of core.toml (step 7b), else the data directory."""
+    return core_toml_path("brain_dir") or data_dir()
+
+
+def cockpit_dir() -> Path | None:
+    """The person's cockpit (step 8): `cockpit_dir` of core.toml, None without one."""
+    return core_toml_path("cockpit_dir")
+
+
+def memory_dir() -> Path:
+    """The memory's topic files: `<cockpit>/memory/archy` (step 8), else `<brain>/memory`."""
+    c = cockpit_dir()
+    return c / "memory" / "archy" if c else brain_dir() / "memory"
+
+
+def dreams_dir() -> Path:
+    """The dream reports: `<cockpit>/memory/archy/dreaming` (step 8), else `<brain>/dreams`."""
+    c = cockpit_dir()
+    return c / "memory" / "archy" / "dreaming" if c else brain_dir() / "dreams"
+
+
+def handover_dir() -> Path:
+    """Where a fresh session's handover goes: the cockpit's `journal/` (step 8, an entry in
+    `journal/YYYY/YYYY-MM-DD.md`), else `<brain>/handover`."""
+    c = cockpit_dir()
+    return c / "journal" if c else brain_dir() / "handover"
+
+
+def cockpit_personas() -> Path | None:
+    """`<cockpit_dir>/personas` (step 8), else `<brain_dir>/personas`, else None (as the core's
+    `Personas::of_brain`)."""
+    b = core_toml_path("cockpit_dir") or core_toml_path("brain_dir")
+    return b / "personas" if b else None
+
+
+def persona_from_markdown(text: str) -> dict[str, Any] | None:
+    """A cockpit persona file: flat frontmatter, the text below the `# name` heading is the tone."""
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != "---":
+        return None
+    try:
+        end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    except StopIteration:
+        return None
+    meta: dict[str, Any] = {}
+    for line in lines[1:end]:
+        if ":" not in line or line.lstrip().startswith("#"):
+            continue
+        k, _, v = line.partition(":")
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1]
+        meta[k.strip()] = v
+    if meta.get("type") != "persona":
+        return None
+    body = [x for x in lines[end + 1:]]
+    while body and not body[0].strip():
+        body.pop(0)
+    if body and body[0].startswith("# "):
+        body.pop(0)
+    out: dict[str, Any] = {k: v for k, v in meta.items() if v != ""}
+    out["name"] = meta.get("title", "")
+    if "speed" in out:
+        try:
+            out["speed"] = float(out["speed"])
+        except ValueError:
+            pass
+    tone = "\n".join(body).strip()
+    if tone:
+        out["tone"] = tone
+    return out
 
 
 def archyctl() -> str:
@@ -215,15 +300,15 @@ def parse_time(s: Any) -> dt.datetime | None:
 def part_paths(part: str) -> list[Path]:
     d, c, b = data_dir(), config_dir(), brain_dir()
     return {
-        "memory": [b / "memory"],
+        "memory": [memory_dir()],
         "lessons": [b / "lessons.md"],
-        "dreams": [b / "dreams"],
+        "dreams": [dreams_dir()],
         "dreamstate": [d / "dream-state.json"],
         "requests": [b / "requests"],
-        "persona": [c / "persona.toml", c / "personas"],
+        "persona": [c / "persona.toml", c / "personas"] + ([cp] if (cp := cockpit_personas()) else []),
         "audio": [c / "audio.toml"],
         "limits": [d / "limits.jsonl"],
-        "handover": [b / "handover"],
+        "handover": [handover_dir()],
         "sessions": [d / "thinker-sessions.json"],
         "notices": [d / "notices.jsonl"],
         "spent": [d / "background-spent.json"],
@@ -590,7 +675,7 @@ def parse_memory_text(topic: str, text: str) -> list[dict[str, Any]]:
 
 def memory_from_files(snap: dict[str, str] | None = None) -> list[dict[str, Any]]:
     if snap is None:
-        d = brain_dir() / "memory"
+        d = memory_dir()
         snap = (
             {str(f.relative_to(d)): f.read_text() for f in sorted(d.glob("*.md"))}
             if d.is_dir()
@@ -649,7 +734,7 @@ def matching_entries(pattern: str, args: list[str]) -> list[dict[str, Any]]:
     found = [e for e in active(memory_now()) if pat.search(e["fact"])]
     if (backup := opt(args, "--new")) is not None:
         # a memory folder that did not exist when saved is empty, not "read the files now"
-        old = memory_from_files(saved_snapshot(Path(backup), brain_dir() / "memory") or {})
+        old = memory_from_files(saved_snapshot(Path(backup), memory_dir()) or {})
         old_ids = {e["id"] for e in old if e.get("id")}
         old_facts = {e["fact"] for e in old}
         found = [
@@ -686,7 +771,7 @@ def memory_inject(args: list[str]) -> None:
     if len(args) < 2:
         fail("usage: step7.py memory-inject TOPIC FACT …")
     topic, facts = args[0], args[1:]
-    f = brain_dir() / "memory" / f"{topic}.md"
+    f = memory_dir() / f"{topic}.md"
     f.parent.mkdir(parents=True, exist_ok=True)
     text = f.read_text() if f.is_file() else ""
     if text and not text.endswith("\n"):
@@ -708,7 +793,19 @@ def personas_from_files() -> tuple[str | None, list[dict[str, Any]]]:
         act = tomllib.loads((c / "persona.toml").read_text()).get("active")
     except (OSError, tomllib.TOMLDecodeError):
         pass
+    cp = cockpit_personas()
+    md = sorted(cp.glob("*.md")) if cp and cp.is_dir() else []
     out = []
+    for f in md:
+        if ".sync-conflict-" in f.name:
+            continue
+        p = persona_from_markdown(f.read_text())
+        if p is not None:
+            p.setdefault("id", f.stem)
+            p["file"] = str(f)
+            out.append(p)
+    if out:
+        return act or next((p["id"] for p in out if p.get("default") == "true"), "archy"), out
     for f in sorted((c / "personas").glob("*.toml")) if (c / "personas").is_dir() else []:
         try:
             p = tomllib.loads(f.read_text())
@@ -798,6 +895,30 @@ def audio_follows_persona(_: list[str]) -> None:
     print(f"audio.toml: voice {audio.get('voice')}, speed {audio.get('speed', 1.0)}")
 
 
+def persona_in_cockpit(_: list[str]) -> None:
+    cp = cockpit_personas()
+    if cp is None or not any(cp.glob("*.md")):
+        fail(f"no personas in the cockpit ({cp})")
+        return
+    data = cli_json("persona")
+    if isinstance(data, dict) and data.get("in_cockpit") is False:
+        fail("archyctl persona --json: in_cockpit is false")
+    p = active_persona()
+    f = cp / f"{p['id']}.md"
+    if not f.is_file():
+        fail(f"the active persona {p['id']} has no file {f}")
+        return
+    md = persona_from_markdown(f.read_text())
+    if md is None:
+        fail(f"{f} is not a persona (type: persona frontmatter)")
+        return
+    if md.get("data_class") != "internal":
+        fail(f"{f}: data_class {md.get('data_class')!r}, expected internal")
+    if p.get("voice") and md.get("voice") != p["voice"]:
+        fail(f"{f}: voice {md.get('voice')!r}, archyctl says {p['voice']!r}")
+    print(f"persona {p['id']} from the cockpit: {f}")
+
+
 def answer_names_persona(_: list[str]) -> None:
     p = active_persona()
     answer = os.environ.get("ARCHENTIC_CHECK_ANSWER", "")
@@ -845,8 +966,8 @@ def dream_check(args: list[str]) -> None:
     if not args:
         fail("usage: step7.py dream-check DIR [--wait S] [--merged RE] [--max-cost USD]")
     backup = Path(args[0])
-    before = saved_snapshot(backup, brain_dir() / "dreams") or {}
-    d = brain_dir() / "dreams"
+    before = saved_snapshot(backup, dreams_dir()) or {}
+    d = dreams_dir()
     deadline = time.time() + float(opt(args, "--wait", "0") or 0)
     report: Path | None = None
     while True:
@@ -906,6 +1027,7 @@ def main(argv: list[str]) -> None:
         "persona-is": persona_is,
         "audio-follows-persona": audio_follows_persona,
         "answer-names-persona": answer_names_persona,
+        "persona-in-cockpit": persona_in_cockpit,
         "stage-mentions": stage_mentions,
         "dream-check": dream_check,
     }

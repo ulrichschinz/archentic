@@ -3,7 +3,8 @@
 #
 #   scripts/uninstall.sh   stop and disable archentic.target, core, thinker, audio, the capability
 #                          modules (desktop, vision, files, documents), shell and the nightly
-#                          dream (archentic-dream.timer and .service) and the test instance
+#                          dream (archentic-dream.timer and .service), the morning run of the
+#                          Mappe (archentic-morning.timer and .service) and the test instance
 #                          (archentic-test.target, archentic-test-*.service); remove their units,
 #                          the binaries in ~/.local/bin and the module manifests installed from the
 #                          repo
@@ -28,7 +29,8 @@ MODULES_DIR="$HOME/.config/archentic/modules.d"
 CAPABILITIES=(desktop vision files documents)
 BINARIES=(archentic-core archyctl archentic-audio archentic-shell)
 UNITS=(archentic.target archentic-core.service archentic-thinker-claude.service archentic-audio.service
-       archentic-shell.service archentic-dream.timer archentic-dream.service)
+       archentic-shell.service archentic-dream.timer archentic-dream.service
+       archentic-morning.timer archentic-morning.service)
 for cap in "${CAPABILITIES[@]}"; do
     BINARIES+=("archentic-$cap")
     UNITS+=("archentic-$cap.service")

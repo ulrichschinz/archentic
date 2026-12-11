@@ -118,14 +118,24 @@ This guide is about **capabilities**, the most common way to extend archentic.
    A tool that is not listed in the manifest counts as **`change`**. On top of the risk class, the
    guardian's fixed **never-list** applies to every string in every tool input, whatever the
    module declares (code: [`crates/core/src/guardian.rs`](../crates/core/src/guardian.rs) and
-   [`crates/core/src/risk.rs`](../crates/core/src/risk.rs)).
+   [`crates/core/src/risk.rs`](../crates/core/src/risk.rs)). Two more things follow from the
+   guardian's rules ([`crates/core/src/rules.rs`](../crates/core/src/rules.rs), see
+   [security](security.md)): in a run that has taken in **foreign text** (a web page, the camera,
+   a file from a download or inbox folder), a tool with risk `outside` or `final` is always asked
+   about, whatever else would let it run; and a module tool is called with exactly the input the
+   model gave. The guardian rewrites inputs only for Bash searches it runs shielded, never for
+   module tools.
 4. **Lanes.** Archy also works when nobody is watching: in background runs and in the nightly
    look back ("dream"). What a session may use there is decided by the lane rules
    ([`config/lanes.example.toml`](../config/lanes.example.toml), `hub::lane_policy` in the core).
    Module tools are filtered by their risk class: in the background, read-only module tools pass,
    changing ones only when they are listed under `core_tools` (e.g. `"desktop_theme_set"`); in
    the dream lane only listed ones. The list a session gets (`tools/list`) already leaves out
-   what its lane can never use, but the guardian stays the real gate.
+   what its lane can never use, but the guardian stays the real gate. An `outside` tool never
+   runs in these lanes. Where the conversation would ask the person, a background or nightly run
+   gets a refusal and the core lays a card into the **Mappe** (the stack of cards the person
+   answers with yes, no or differently) instead; the call can then run later with the card as
+   the yes.
 5. **Logging and forwarding.** The decision is written to the action log, the call goes to the
    module (timeout 120 s), and the result returns to the thinker. If the module is down, Archy
    gets a clear error text and the core reconnects in the background.
@@ -319,7 +329,8 @@ Say you want a `weather` module. The checklist (contract, last section):
    `127.0.0.1` and answers `GET /health` with 200.
 2. **Pick a port.** The contract says: the next free one from `8891` upwards (the table of used
    ports is in section 3 of [`MODULES.md`](MODULES.md); add yours there). Today `8891` and
-   `8896`–`8899` are free. Stay inside `8890–8899`: the guardian denies shell commands that name
+   `8896`–`8899` are free; `8996` is taken in the test instance (the fake task server of the
+   checks), so `8896` has no free twin. Stay inside `8890–8899`: the guardian denies shell commands that name
    one of these ports on a local address (`127.0.0.1:`, `localhost:`, `[::1]:`, …), so nobody can bypass it with `curl`. The test
    twin gets port + 100 (the guardian protects `8990–8999` the same way).
 3. **Write the manifest** `config/modules.d/weather.toml` with a `risk` for every tool. Be
@@ -343,6 +354,9 @@ Keep in mind (contract, sections 4 and 5):
 - Settings in `~/.config/archentic/<name>.toml` (or `$ARCHENTIC_CONFIG_DIR`), optional. The
   person's data in `~/.local/share/archentic/` (or `$ARCHENTIC_DATA_DIR`) as readable files
   (JSONL, TOML, Markdown); anything that can be rebuilt goes to `~/.cache/archentic/<name>/`.
+- A module never writes into the person's **cockpit** (the shared Markdown folder, `cockpit_dir`
+  in `core.toml`) itself. Archy reads and writes it only through the core's `brain_*` tools, and
+  only the core creates the Mappe's cards.
 - **Secrets** (API keys) never in the repo and never in the manifest; use an
   `EnvironmentFile=` outside the repo.
 - Crash any time you must; systemd restarts you. On SIGTERM, finish and exit within 10 s.
@@ -351,7 +365,7 @@ Keep in mind (contract, sections 4 and 5):
 > directly, under `[mcp_servers]` in
 > [`thinker-claude.example.toml`](../services/thinker-claude/thinker-claude.example.toml). Its
 > tools then have no manifest: the guardian lets those whose name says they only read run and
-> asks for everything else. A module is the better choice when you want proper risk classes,
+> asks for everything else, and what such a tool returns counts as foreign text. A module is the better choice when you want proper risk classes,
 > health checks and the test instance.
 
 ## Adding a check
@@ -414,15 +428,36 @@ What to check for a new capability:
   `change` tool must.
 - **`confirm = "yes"`** for an `outside` tool: `archyctl` answers the confirmation itself. Without
   it, an unexpected confirmation fails the ask.
-- **Shared helpers** live in [`checks/lib/`](../checks/lib) (`stage.py` for stage cards,
-  `fixtures.py` for test photos and documents, `desktop_state.py` for desktop state). They have
-  their own unit tests.
+- **Shared helpers** live in [`checks/lib/`](../checks/lib): `stage.py` for stage cards,
+  `fixtures.py` for test photos and documents, `desktop_state.py` for desktop state, `step7.py`
+  and `step7b.py` for requests, memory, notices, limits and sessions, `first_sentence.py` for the
+  lead-in sentence, `cockpit.py` for the cockpit (journal, memory, inbox), `mappe.py` for cards
+  and their answers, `step8_guard.py` for the rules, the Claude Code hook and shielded searches,
+  `brain_fixture.py` for the test brain. They have their own unit tests (`test_*.py`).
+- **Invented data only.** The test instance works on a made-up cockpit copied from
+  [`checks/fixtures/brain/`](../checks/fixtures/brain) and on a fake task server
+  ([`checks/lib/fake_runway.py`](../checks/lib/fake_runway.py), port 8996, seeded from
+  [`checks/fixtures/runway.json`](../checks/fixtures/runway.json)). A check never needs the real
+  ones; if yours needs new material, invent it and add it there.
 - **Spoken version**: `--audio` plays `checks/audio/<ID>-<n>.wav` instead of typing the ask. The
   recordings are committed; the helper script that makes them with the TTS service is not part
   of the public repository yet, so a new check without a recording simply runs typed.
 
 Unknown keys are an error, so a typo cannot silently disable an expectation. Results are
 appended to `checks.jsonl` in the instance's data folder.
+
+The ids say what a check belongs to:
+
+| Ids | What they cover |
+|---|---|
+| `E1`–`E8`, `E10` | the everyday requests from [`EMMA-TEST.md`](project/EMMA-TEST.md): listening and answering fast, wishes instead of settings, a repair, a letter held into the camera, the reply letter, choosing by word and by click, photos, a reminder, memory and handing things over |
+| `U1`–`U3` | questions about the system, desktop control, acting and looking under the hood |
+| `B1`, `D1`, `L1`, `P1`, `T1`, `X1` | several background runs at once, the nightly run, limits, personas, the first-sentence rule, the Markdown export |
+| `R1`–`R3` | a deleted file brought back, the conversation surviving a restart, a fresh session with a handover |
+| `C1`–`C3` | the cockpit and the task server: "what's on today?", remembering in the cockpit and the handover in the journal, a reminder as a task with a due date |
+| `M1`–`M3` | the Mappe: a background run lays down a card instead of giving up, answering cards with yes, no and differently, the morning run without duplicates |
+| `G1`–`G3` | the guardian's rules: the hook for Claude Code and the generated rule texts, foreign text that asks for a payment, searches that run shielded while what is locked stays out |
+| `tempo.toml` | not a check but the fixed questions of `archyctl tempo --bench` |
 
 ## Adding a skill to Archy's plugin
 
@@ -435,10 +470,16 @@ which every session loads through the SDK's `plugins` option. Archy loads a skil
 archy-plugin/
 ├── .claude-plugin/plugin.json      name "archy"
 └── skills/
+    ├── cockpit/SKILL.md
     ├── documents/SKILL.md
+    ├── dream-proposals/SKILL.md
+    ├── lanes/SKILL.md
+    ├── mappe/SKILL.md
+    ├── personas/SKILL.md
     ├── photos/SKILL.md             ← archy:photos
+    ├── session/SKILL.md
     ├── stage/SKILL.md
-    └── …
+    └── undo/SKILL.md
 ```
 
 A skill is one folder (English name) with a `SKILL.md` (German text, because it is Archy's own
@@ -505,6 +546,12 @@ to the export list in [`protocol-gen.rs`](../crates/protocol/src/bin/protocol-ge
 a turn is described in the crate's doc comment; the protocol version is `PROTOCOL_VERSION`
 (bump it on incompatible changes).
 
+Two rules a new client has to know. A thinker may announce capabilities in its `hello`
+(`capabilities: ["updated_input"]` means: I run the rewritten input of a `permission_decision`);
+a thinker that announces nothing never gets one. And the Mappe's events (`mappe_answer`,
+`mappe_undo`, `mappe_command`) are for surfaces: the core ignores them from a thinker, because
+only the person answers a card.
+
 ## Building and testing
 
 Requirements: a Rust toolchain (edition 2024, via `rustup`), [`uv`](https://docs.astral.sh/uv/)
@@ -522,6 +569,7 @@ with Python 3.12 for the thinker, and Node.js for the stage tests.
 | Stage tests | `node --test web/tests/` |
 | A module by hand | `archentic-files find --kind photo --from 2025-12-24 --to 2025-12-26 --every-year` |
 | Is everything up? | `archyctl status`, `archyctl modules` |
+| Which rule has which stage? | `archyctl guard rules` |
 | End to end, as a person would | `archyctl check <ID>` (against the test instance) |
 
 The module tests follow one pattern worth reusing: start the real server on `127.0.0.1:0`
@@ -551,12 +599,18 @@ for example) are marked `#[ignore]` and run on request (for example `cargo test 
 - **Everything readable.** The person's data are files they can read and take with them (JSONL,
   TOML, Markdown), not opaque databases.
 - **Fixed rules live in code.** What must never happen goes into the guardian in the core, not
-  into a prompt.
+  into a prompt. A new rule is a row in the one table in
+  [`crates/core/src/rules.rs`](../crates/core/src/rules.rs) and starts at the stage `beobachten`
+  (observe only).
+- **Name no person.** Code, comments and generated texts say "the person"; what the person is
+  called comes from `person_name` in `core.toml`. Test data is invented.
 - **License:** AGPL-3.0-or-later, declared once for the workspace in `Cargo.toml`.
 
 ### Planned
 
 More capabilities (mail, for example, behind its own security checkpoint), seeing as a sense and
-languages other than German are on the roadmap; see [`docs/project/PLAN.en.md`](project/PLAN.en.md). The code also
+languages other than German are on the roadmap. A phone surface was planned and has been struck:
+it is to become a separate app in a project of its own, so there is no remote surface to build
+against here; see [`docs/project/PLAN.en.md`](project/PLAN.en.md). The code also
 leaves room for `final` to work differently from `change` later. Nothing on this page depends on
 any of it.

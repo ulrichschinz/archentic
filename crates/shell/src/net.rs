@@ -126,6 +126,7 @@ fn hello() -> String {
     Envelope::new(Event::Hello {
         role: Role::Surface,
         name: CLIENT_NAME.into(),
+        capabilities: Vec::new(),
     })
     .to_json()
 }
@@ -352,7 +353,8 @@ mod tests {
             h.event,
             Event::Hello {
                 role: Role::Surface,
-                name: "shell".into()
+                name: "shell".into(),
+                capabilities: Vec::new(),
             }
         );
         drop(rx);

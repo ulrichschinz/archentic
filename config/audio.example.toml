@@ -21,7 +21,7 @@ instructions = "Ruhig, klar und deutlich, mit leicht kühler, sachlicher Freundl
 # PipeWire nodes (node.name, see `wpctl status` / `wpctl inspect <id>`). Leave out for the
 # default microphone / default output.
 # input = "alsa_input.usb-Auna_Mic_CM900_Auna_Mic_CM900-00.mono-fallback"
-# output = "alsa_output.usb-0b0e_Jabra_Link_380_50C2757CFE0F-00.analog-stereo"
+# output = "alsa_output.usb-0b0e_Jabra_Link_380_0123456789AB-00.analog-stereo"
 
 # Longest recording in seconds.
 max_record_s = 60

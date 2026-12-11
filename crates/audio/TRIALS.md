@@ -60,7 +60,7 @@ stream is `streaming` after ~10 ms, the first buffer comes when the ALSA device 
   measured from the app: the monitor delivers what our playback stream wrote in the same graph
   cycle. That proves the measurement chain, but says nothing about the acoustic path.
 - Via the **microphone** (default webcam mic and the Auna CM900 desk mic, 3 runs each, click 5 ms,
-  1 kHz, −20 dBFS, sink volume 0.40): **click not found**. Uli wears a headset (Jabra), so the
+  1 kHz, −20 dBFS, sink volume 0.40): **click not found**. The person wears a headset (Jabra), so the
   speakers are not acoustically coupled to the mics. The click was deliberately not made louder.
   Estimate from the reported delays: 32 ms (to device) + 32 ms (from device) + up to one quantum of
   scheduling ≈ **65–85 ms** at the default quantum, ≈ 35–40 ms at 256/48000. One early run gave a
@@ -134,5 +134,5 @@ together with the first audio).
 5. Default quantum is fine for speech; set `node.latency` 512/48000 at most if echo detection or
    barge-in needs it. Use `media.role = Communication`.
 6. Send STT a 16 kHz mono WAV built in memory (`hound` into a `Vec`), multipart `file`, `model`.
-7. Echo: Uli uses a headset, so no echo cancellation is needed at the desk. For loudspeakers later,
+7. Echo: the person uses a headset, so no echo cancellation is needed at the desk. For loudspeakers later,
    PipeWire's `echo-cancel` module would be the place, not our code.

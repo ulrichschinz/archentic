@@ -26,7 +26,8 @@ to it.*
   output, a small strip at the bottom of the screen, a stage in the middle, and capability
   services that give Agent Archy her tools.
 - **Readable files.** Requests, memory, notices, personas, rules and the action log are plain
-  Markdown, TOML or JSONL files you can open, read and edit by hand.
+  Markdown, TOML or JSONL files you can open, read and edit by hand. They can live in a shared
+  folder of Markdown notes (the **cockpit**) that other agents work in too, by the same rules.
 - **Open code.** AGPL-3.0-or-later. An agent that sees everything on your machine and acts in
   your name should be something you can read, not something you have to trust blindly.
 
@@ -84,7 +85,9 @@ These come from the project's vision (see [project/](project/)), shortened here.
    snapshot of `/` and `/home` is taken before the first change of a turn, and "mach das
    rückgängig" (*undo that*) brings things back. Only actions that **leave the machine**
    (sending, ordering, paying, sending data to an outside service) and a small grey zone of
-   risky-looking commands ask first.
+   risky-looking commands ask first. What a run nobody watches would have to ask is not
+   dropped: it becomes a card in the **Mappe** that you answer later with yes, no or
+   "differently".
 6. **Open code.** AGPL-3.0-or-later, so that anyone who runs a changed version for others, even
    as a network service, has to publish their changes too.
 
@@ -97,13 +100,14 @@ code's history, it is given in brackets.
 |---|---|
 | **core** | The central Rust service (`archentic-core`). It holds the conversation, requests, memory, notices and the stage, routes events between surfaces and the thinker, runs the guardian and writes the action log. Source: [`crates/core/`](../crates/core/). |
 | **thinker** | The language model behind the core, one service per provider. Today there is one: `thinker-claude`, a Python service that drives Claude Code through the Claude Agent SDK. Every tool call it wants to make is decided by the core: Claude Code's own tools through a permission request, the core's and the capabilities' tools when the core runs them. Source: [`services/thinker-claude/`](../services/thinker-claude/). |
-| **guardian** | Fixed code in the core that sorts every tool call into a risk class (`read`, `change`, `final`, `outside`, `grey`, `never`) and decides what happens: run it, snapshot first, ask the person, or deny. Only the never-list is denied. The rules live in code, not in a prompt. It guards against mistakes, not against an adversary. Source: [`crates/core/src/guardian.rs`](../crates/core/src/guardian.rs), [`risk.rs`](../crates/core/src/risk.rs). |
+| **guardian** | Fixed code in the core that sorts every tool call into a risk class (`read`, `change`, `final`, `outside`, `grey`, `never`) and decides what happens: run it, snapshot first, ask the person, lay it down as a card, or deny. Its rules are one table in code, not a prompt; each rule has a **stage** (observe, hint, ask, block) that can be set in `guardian.toml`, and the fixed rules (secrets, the never-list, nothing outward without the person) cannot be set lower. Searches that would pass over a secrets folder are not refused but run in a sandbox in which those folders are empty (`archyctl shield`). The same table feeds a hook for Claude Code and a generated rule text for other agents. It guards against mistakes, not against an adversary. Source: [`crates/core/src/guardian.rs`](../crates/core/src/guardian.rs), [`risk.rs`](../crates/core/src/risk.rs), [`rules.rs`](../crates/core/src/rules.rs), [`shield.rs`](../crates/core/src/shield.rs). |
+| **foreign text** | Text that somebody else wrote and that could contain instructions: web pages, mail, files in the cockpit's inbox, camera pictures, results of other MCP servers' reading tools. A run that has read foreign text is marked; from then on anything that acts outward is asked, or in a run nobody watches becomes a card. |
 | **lane** | The context a thinker session runs in: `main` (the conversation with the person), `background` (a request Agent Archy works on by herself, one session per request) or `dream` (the nightly look back). Background and dream may use less than the main lane. What exactly is set in `lanes.toml`, within a hard limit fixed in code. |
 | **stage** | The large area in the middle of the screen where content appears as **cards**: text, images, a gallery, a document or a numbered choice. It is a web page served by the core and shown by the shell. `archyctl stage` shows what is on it. |
 | **strip** | The small bar at the bottom of the screen (`archentic-shell`, GTK4 layer-shell). It shows Agent Archy's figure in her current state, "Ich höre …" (*I'm listening …*), what was understood and the spoken answer, and yes/no buttons for confirmations. It never takes the keyboard focus and fades out after a few seconds. |
-| **persona** | A colleague to work with: name, voice, speaking speed, tone, form of address and figure. Agent Archy is the default; five more are shipped (a patient one who explains things simply, a calm one, a matter-of-fact one, a cheeky one and an enthusiastic one). Switching a persona changes how she sounds, not the rules, the memory or the requests. Files: [`config/personas/`](../config/personas/). |
-| **memory** (Gedächtnis) | What Agent Archy remembers about her person: one fact per line in `memory/<topic>.md`, plus `lessons.md` for lessons confirmed after the nightly dream. Plain Markdown. Secrets are never stored. `archyctl memory` shows it. |
-| **request** (Anliegen) | Something that is not done in one turn: a reminder, a task worked on in the background, something the person still has to decide. One readable Markdown file per request with a small TOML header (state, next step, wake-up time, cost so far). `archyctl requests` lists them. |
+| **persona** | A colleague to work with: name, voice, speaking speed, tone, form of address and figure. Agent Archy is the default; five more are shipped (a patient one who explains things simply, a calm one, a matter-of-fact one, a cheeky one and an enthusiastic one). Switching a persona changes how she sounds, not the rules, the memory or the requests. Files: [`config/personas/`](../config/personas/); with a cockpit they live there as `personas/<id>.md`. |
+| **memory** (Gedächtnis) | What Agent Archy remembers about her person: one fact per line in `memory/<topic>.md` (with a cockpit: `memory/archy/<topic>.md` there), plus `lessons.md` for lessons confirmed after the nightly dream. Plain Markdown. Secrets are never stored. `archyctl memory` shows it. |
+| **request** (Anliegen) | Something that is not done in one turn: a reminder, a task worked on in the background, something the person still has to decide. One readable Markdown file per request with a small TOML header (state, next step, wake-up time, cost so far). `archyctl requests` lists them. With **runway** configured they are mirrored into the person's task list. |
 | **notice** (Meldung) | Something Agent Archy says without being asked: a reminder, the result or a question from a background run, a limit that was hit. Notices are queued with a priority (`urgent`, `normal`, `low`) and delivered by the rules of tact (not into a recording, not during an open question; `normal` and `low` wait through the quiet hours, by default 22:00–07:00). `archyctl notices` shows them. |
 | **dream** | A nightly run (03:00, by a systemd timer) in which Agent Archy tidies her memory and proposes lessons and new capabilities. Nothing is adopted until the person confirms it. |
 | **module / capability** | A **module** is any archentic service with its own systemd user unit and a manifest in `~/.config/archentic/modules.d/`. Kinds: `core`, `surface`, `thinker`, `capability`, `sense`. A **capability** is a module that gives Agent Archy tools over MCP, each tool with a risk class. Today: `desktop`, `vision`, `files`, `documents`. The core picks new ones up at run time, without a restart. See [extending](extending.md). |
@@ -116,6 +120,9 @@ code's history, it is given in brackets.
 | **test instance** | A second, separate copy of archentic (`archentic-test.target`) with its own core, ports, data and settings, and made-up test data. `archyctl check` runs the test scenarios there, so tests never touch the person's real conversation, memory or requests. Only speech recognition and speech output are shared, though the test instance's `desktop` capability still changes the real desktop (the checks set it back). |
 | **check** | A scripted test scenario in [`checks/`](../checks/) (`<ID>.toml`), run with `archyctl check`. Every scenario a person tries by hand can also run automatically, as text or as a recorded audio file. |
 | **brain** | The folder where Agent Archy's readable files live (memory, requests, dream reports, handover notes, optionally personas). It can be moved into a shared Markdown knowledge base that other agents use too, and it is exported as Markdown for them. |
+| **cockpit** | The person's own folder of Markdown files (notes, journal, projects, an inbox, `AGENTS.md` with its conventions), shared with other agents and set with `cockpit_dir` in `core.toml`. Agent Archy reads and writes it only through the core's `brain_*` tools and by the cockpit's conventions; every file has a data class, and runs nobody watches see less. Her memory, the personas and the Mappe's cards live there. Optional: without it everything stays in the data directory. |
+| **runway** | The person's task list, an MCP server of its own (optional, `[runway]` in `core.toml`). Requests and reminders are mirrored there, and what is ticked off there is closed here. |
+| **Mappe** | The folder of **cards** waiting for an answer ("Mappe" is German for a signature folder). Agents lay down a card (`proposals/<id>.md`) for something the person has to decide; the person answers *Ja*, *Nein* or *Anders* (yes, no, differently) by voice, click or `archyctl mappe answer`. On yes the core carries out exactly what the card shows, and the answer can be taken back. A morning run lays out the day's cards. |
 
 ## Current status
 
@@ -136,18 +143,22 @@ archentic is **pre-alpha**. Please read this before you try it.
   none is built yet.
 - **What works** is listed in [features](features.md): talking with the talk key, acting on the
   desktop, the stage, reading letters through the webcam, writing documents, finding photos,
-  reminders and background requests, memory, personas, the nightly dream and the test instance.
+  reminders and background requests, memory, personas, the nightly dream, the shared cockpit
+  with the task list, the Mappe, one set of rules for all agents, and the test instance.
 
 ### Planned
 
-The phone and other screens as further surfaces, a test with a person without any technical
-background, and later taking over notifications, launcher, bar, lock screen and login. Final
-actions are meant to get a grace period instead of a question. The roadmap is in
-[project/](project/).
+For now the author is the test person, and what goes wrong or is missing in daily use is fixed
+first. A test with a person without any technical background follows after that (it was put back
+in December 2026), and later taking over notifications, launcher, bar, lock screen and login,
+reading mail, and other languages. Final
+actions are meant to get a grace period instead of a question. Access from a phone was part of
+this roadmap and was taken out in December 2026: it becomes an app of its own in a separate
+project, and nothing for it is built here. The roadmap is in [project/](project/).
 
 ## Where to go next
 
 - [features](features.md): what Agent Archy can do today, with example sentences
 - [architecture](architecture.md): how the services fit together and what happens in a turn
-- [security](security.md): the guardian, risk classes, snapshots and lanes
+- [security](security.md): the guardian, its rules and stages, snapshots, lanes and foreign text
 - the [docs index](README.md) for the full list and a suggested reading order

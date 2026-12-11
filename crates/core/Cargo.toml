@@ -29,7 +29,7 @@ tracing-subscriber.workspace = true
 toml.workspace = true
 chrono.workspace = true
 chrono-tz = "0.10"
-rmcp = { version = "3", features = ["server", "macros", "transport-streamable-http-server", "client", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "3", features = ["server", "macros", "transport-streamable-http-server", "client", "transport-streamable-http-client-reqwest", "reqwest"] }
 tokio-util = "0.7"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 include_dir = "0.7.4"

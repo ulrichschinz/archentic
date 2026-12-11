@@ -107,7 +107,7 @@ async fn start(cfg: AudioConfig, dir: &Path) -> FakeCore {
         write,
     };
     match core.recv().await {
-        Event::Hello { role, name } => {
+        Event::Hello { role, name, .. } => {
             assert_eq!(role, Role::Surface);
             assert_eq!(name, "audio");
         }

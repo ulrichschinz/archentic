@@ -10,8 +10,8 @@ operates the machine for you. These pages describe what exists in the code today
 | [overview](overview.md) | What archentic is and is not, who it is for, the core principles, a glossary and the current status |
 | [features](features.md) | What Agent Archy can do today, with example sentences |
 | [architecture](architecture.md) | The services (core, thinker, surfaces, senses, capabilities), the event protocol and what happens in one turn |
-| [security](security.md) | The guardian, risk classes, the never-list, snapshots and undo, lanes, and what leaves the machine |
-| [configuration](configuration.md) | Settings files under `~/.config/archentic/`, the example configs in `config/`, personas and lanes |
+| [security](security.md) | The guardian, risk classes, the rules and their stages, the never-list, the search sandbox, snapshots and undo, lanes, foreign text, and what leaves the machine |
+| [configuration](configuration.md) | Settings files under `~/.config/archentic/`, the example configs in `config/`, personas, lanes, the cockpit and the task list |
 | [operations](operations.md) | Installing, starting and stopping, `archyctl`, logs, data directories, the test instance and checks |
 | [extending](extending.md) | Writing your own capability module, check or skill; the module contract (unit, manifest, interfaces, risk classes) in English |
 | [project/](project/) | The vision, the roadmap and the design contracts each part was built from (partly in German) |

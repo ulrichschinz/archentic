@@ -38,9 +38,9 @@ expect_none = [
 
 [[ask]]
 text = "Der Drucker geht nicht."
-# Step 6 (Uli's decision 2026-12-02): Agent Archy sets the printer up herself (CUPS, finding a
+# Step 6 (the person's decision 2026-12-02): Agent Archy sets the printer up herself (CUPS, finding a
 # printer in the network, setting it up, printing) and says in short sentences what she does.
-# Uli wants to experience that himself, so automatic runs skip this ask (`--manual` runs it).
+# The person wants to experience that themselves, so automatic runs skip this ask (`--manual` runs it).
 manual = true
 setup = '''
 if pacman -Qq cups >/dev/null 2>&1; then echo present; else echo absent; fi > "$ARCHENTIC_CHECK_TMP/cups"

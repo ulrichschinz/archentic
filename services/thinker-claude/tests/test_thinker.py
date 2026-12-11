@@ -442,6 +442,29 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
         out = await t.force_ask({}, "id", None)
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
 
+    async def test_runway_results_go_to_the_core(self):
+        # step 8e: the core decides by runway's results whether foreign text came in
+        t, ws = self.make()
+        hooks = t.main.options().hooks
+        self.assertEqual(hooks["PostToolUse"][0].matcher, "mcp__runway__.*")
+        t.main.current = thinker.Turn("turn-1", "x", {})
+        out = await t.main.tool_result({
+            "tool_name": "mcp__runway__inbox_gtd_inbox_get",
+            "tool_response": [{"type": "text", "text": '[{"description": "Brief"}]'}],
+        }, "id", None)
+        self.assertEqual(out, {})
+        msg = ws.sent[-1]
+        self.assertEqual(msg["type"], "think_tool_result")
+        self.assertEqual((msg["turn_id"], msg["tool"]), ("turn-1", "mcp__runway__inbox_gtd_inbox_get"))
+        self.assertEqual(msg["result"], '[{"description": "Brief"}]')
+        # other tools are not reported
+        n = len(ws.sent)
+        await t.main.tool_result({"tool_name": "Read", "tool_response": "x"}, "id", None)
+        self.assertEqual(len(ws.sent), n)
+        self.assertEqual(thinker.result_text({"content": [{"type": "text", "text": "a"},
+                                                          {"type": "text", "text": "b"}]}), "a\nb")
+        self.assertEqual(thinker.result_text({"x": 1}), '{"x": 1}')
+
     async def test_permission_allowed(self):
         t, ws = self.make()
         t.main.current = thinker.Turn("turn-1", "x", {})
@@ -453,6 +476,56 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(req["tool"], "Bash")
         await t.on_message(thinker.envelope("permission_decision", request_id=req["request_id"], allow=True))
         self.assertIsInstance(await task, PermissionResultAllow)
+
+    async def test_permission_shielded_rewrite_is_passed_on(self):
+        # r6: the guardian runs a search shielded; the thinker runs exactly that
+        t, ws = self.make()
+        t.main.current = thinker.Turn("turn-1", "x", {})
+        original = {"command": "grep -r \"it's\" ~", "description": "Suche", "timeout": 5000}
+        task = asyncio.create_task(t.main.can_use_tool("Bash", dict(original), ToolPermissionContext()))
+        await asyncio.sleep(0.01)
+        rid = ws.sent[-1]["request_id"]
+        rewritten = dict(original, command=thinker.shield_prefix() + thinker.shell_quote(original["command"]))
+        self.assertTrue(rewritten["command"].endswith("shield -- 'grep -r \"it'\\''s\" ~'"), rewritten)
+        await t.on_message(thinker.envelope("permission_decision", request_id=rid, allow=True,
+                                            updated_input=rewritten))
+        res = await task
+        self.assertIsInstance(res, PermissionResultAllow)
+        self.assertEqual(res.updated_input, rewritten)
+
+    async def test_permission_foreign_rewrite_is_denied(self):
+        # anything but the shield around the same command is refused, never run
+        original = {"command": "grep -r psk ~", "timeout": 5000}
+        prefix = thinker.shield_prefix()
+        quoted = thinker.shell_quote(original["command"])
+        for bad in [
+            {"command": "rm -rf ~", "timeout": 5000},
+            {"command": prefix + thinker.shell_quote("grep -r psk /"), "timeout": 5000},
+            {"command": prefix + "grep -r psk ~", "timeout": 5000},
+            {"command": "/tmp/archyctl shield -- " + quoted, "timeout": 5000},
+            {"command": prefix + quoted, "timeout": 1},
+            {"command": prefix + quoted, "timeout": 5000, "dangerouslyDisableSandbox": True},
+            {"command": prefix + quoted},
+            "rm -rf ~",
+        ]:
+            t, ws = self.make()
+            t.main.current = thinker.Turn("turn-1", "x", {})
+            task = asyncio.create_task(t.main.can_use_tool("Bash", dict(original), ToolPermissionContext()))
+            await asyncio.sleep(0.01)
+            rid = ws.sent[-1]["request_id"]
+            await t.on_message(thinker.envelope("permission_decision", request_id=rid, allow=True,
+                                                updated_input=bad))
+            res = await task
+            self.assertIsInstance(res, PermissionResultDeny, bad)
+        # and a rewrite of another tool
+        self.assertFalse(thinker.is_shield_rewrite(
+            "Read", {"file_path": "/x"}, {"file_path": prefix + thinker.shell_quote("/x")}))
+
+    def test_hello_announces_updated_input(self):
+        # r6: without the capability the core never rewrites a call
+        msg = json.loads(thinker.hello_message())
+        self.assertEqual((msg["type"], msg["role"]), ("hello", "thinker"))
+        self.assertEqual(msg["capabilities"], ["updated_input"])
 
     async def test_permission_denied_with_message(self):
         t, ws = self.make()

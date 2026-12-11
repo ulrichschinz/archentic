@@ -1,0 +1,18 @@
+# archentic test instance (step 8): the FAKE runway (the person's GTD server) for the checks, so the
+# test core and the test thinker never reach the real one. MCP over HTTP on 127.0.0.1:8996, tasks
+# in ~/.local/share/archentic-test/fake-runway.json (read for every request; a reset of the test
+# instance empties the data folder, then it starts from the invented seed
+# checks/fixtures/runway.json again). Only the standard library of Python, no key.
+[Unit]
+Description=archentic test: fake runway (MCP :8996, invented tasks)
+Documentation=file://@REPO@/docs/project/contracts/step8-contract.md
+PartOf=archentic-test.target
+Before=archentic-test-core.service archentic-test-thinker-claude.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I @REPO@/checks/lib/fake_runway.py serve --host 127.0.0.1 --port 8996 --state %h/.local/share/archentic-test/fake-runway.json --seed @REPO@/checks/fixtures/runway.json
+Restart=always
+RestartSec=2
+TimeoutStopSec=5

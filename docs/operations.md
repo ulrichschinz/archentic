@@ -43,9 +43,12 @@ archentic is developed and tested on a single setup. Other setups may work, but 
 | **whisper.cpp** (`whisper-cpp` with the `ggml-vulkan` backend) | speech to text (`stt.service`) | model file `ggml-large-v3-turbo.bin` |
 | **an NVIDIA GPU with CUDA** | text to speech (Qwen3-TTS through `faster-qwen3-tts`, `TTS_DEVICE=cuda` by default) | speech to text runs on the GPU through Vulkan; a CPU-only setup has not been tried |
 | **ffmpeg** | camera pictures (`vision`), audio conversion in `tts` | |
+| **bubblewrap** (`bwrap`, Arch package `bubblewrap`) | the guardian's search shield (`archyctl shield`): searches over a folder that contains a secrets folder run in a sandbox instead of being refused | unprivileged user namespaces must be allowed. The core tries it once at start; without it name searches still run and content searches over such folders are denied. `install.sh` does not check for it (on Arch it usually comes along with WebKitGTK) |
+| **python3** | the fake task-list server of the test instance (standard library only) | only for `archyctl check` |
 | optional: Chromium or Google Chrome | PDF export of letters (`documents`) | tried in this order: `chromium`, `google-chrome-stable`, `google-chrome`, `brave`, `brave-browser` |
 | optional: CUPS (`lp`) | printing letters | Agent Archy can set up a printer when asked |
 | optional: a webcam | "look at this letter" (`vision`) | `/dev/video0` by default |
+| optional: a cockpit folder and a task-list server | the shared cockpit, the Mappe's home, requests mirrored as tasks | `cockpit_dir` and `[runway]` in `core.toml`, see [configuration](configuration.md); both off by default |
 
 **GPU memory.** On the author's 8 GB card, `stt` (whisper `large-v3-turbo`) takes about 1.8 GB
 and `tts` (Qwen3-TTS 0.6B) about 2.7 GB, next to the desktop and a browser.
@@ -101,7 +104,8 @@ What it does, step by step:
 5. Copies the module manifests from `config/modules.d/` to `~/.config/archentic/modules.d/`
    (these are refreshed on every run; the running core picks them up by itself).
 6. `systemctl --user daemon-reload`, enables `archentic.target`, the capability units and
-   `archentic-shell.service`; enables and starts `archentic-dream.timer`.
+   `archentic-shell.service`; enables and starts `archentic-dream.timer` (03:00) and
+   `archentic-morning.timer` (06:30, the morning run of the Mappe).
 7. Installs the [test instance](#the-test-instance): its units (never enabled), its settings
    folder `~/.config/archentic-test/` (via `scripts/make-test-config.sh`) and the test "brain"
    with made-up data in `~/.local/share/archentic-test/brain/`.
@@ -147,7 +151,21 @@ Settings are described in [configuration](configuration.md).
 
   `archyctl talk` only sends one event to the core and exits at once. Pressing the key while she
   speaks interrupts her (except while she waits for a yes or no).
-- **Snapper configs, lingering, Claude Code login.** See [requirements](#requirements).
+- **Snapper configs, lingering, Claude Code login, bubblewrap.** See [requirements](#requirements).
+- **The cockpit and the task list.** `core.toml` is not created; `cockpit_dir`, `[runway]` and
+  `person_name` are yours to set ([configuration](configuration.md)). The key of the task-list
+  server goes into `~/.config/archentic/secrets.env` (mode 600), never into `core.toml`. With a
+  cockpit, three more things are done by hand, once:
+
+  ```sh
+  archyctl persona migrate                  # copy the TOML personas into <cockpit>/personas/
+  archyctl brain export --cockpit           # write skills/waechter/SKILL.md and the guardian's section of AGENTS.md
+  archyctl guard install-hook ~/cockpit     # the hook for Claude Code in <cockpit>/.claude/settings.json (--print only shows it)
+  ```
+
+  `install-hook` keeps every other setting and hook and backs the old file up to
+  `guard-hook-backups/` in the data folder first. Run `brain export --cockpit` again after
+  changing stages in `guardian.toml` or `person_name`.
 
 ## Uninstalling
 
@@ -156,14 +174,16 @@ scripts/uninstall.sh
 ```
 
 [`scripts/uninstall.sh`](../scripts/uninstall.sh) stops and disables `archentic.target`, all
-`archentic-*` units (also the dream timer and the test instance), removes their unit files, the
-binaries in `~/.local/bin` and the manifests it installed.
+`archentic-*` units (also the dream timer, the morning timer and the test instance), removes
+their unit files, the binaries in `~/.local/bin` and the manifests it installed.
 
 It **keeps** on purpose:
 
 - `stt.service` and `tts.service` (other programs may use them),
 - your settings in `~/.config/archentic/` (including personas and `lanes.toml`),
 - your data in `~/.local/share/archentic/` (conversation, memory, requests, dreams, notices, logs),
+- everything in your cockpit, including the hook in its `.claude/settings.json` (it stays silent
+  when `archyctl` is gone; remove the entry by hand) and the generated `skills/waechter/SKILL.md`,
 - the test instance's folders `~/.config/archentic-test/`, `~/.local/share/archentic-test/` and
   `~/.cache/archentic-test/` (remove them by hand; nothing in them is yours).
 
@@ -183,12 +203,13 @@ flowchart LR
     T --> tts["tts.service<br/><sub>:8880</sub>"]
     gs["graphical-session.target"] --> shell["archentic-shell<br/><sub>strip + stage</sub>"]
     timers["timers.target"] --> dt["archentic-dream.timer<br/><sub>03:00</sub>"] --> ds["archentic-dream.service<br/><sub>archyctl dream</sub>"]
+    timers --> mt["archentic-morning.timer<br/><sub>06:30</sub>"] --> ms["archentic-morning.service<br/><sub>archyctl mappe morning</sub>"]
 ```
 
 | Unit | What it is | Listens on |
 |---|---|---|
 | `archentic.target` | everything Agent Archy needs; `WantedBy=default.target` | |
-| `archentic-core.service` | conversation, guardian, action log, requests, memory, stage | `ws://127.0.0.1:8890/events`, `http://127.0.0.1:8890/mcp`, `http://127.0.0.1:8890/stage/`, `$XDG_RUNTIME_DIR/archentic/core.sock` |
+| `archentic-core.service` | conversation, guardian, action log, requests, memory, stage, the Mappe; reads and writes the cockpit, talks to the task-list server | `ws://127.0.0.1:8890/events`, `http://127.0.0.1:8890/mcp`, `http://127.0.0.1:8890/stage/`, `$XDG_RUNTIME_DIR/archentic/core.sock` |
 | `archentic-thinker-claude.service` | Claude Code through the Claude Agent SDK; runs `uv run --frozen thinker-claude` in `services/thinker-claude` | connects to the core |
 | `archentic-audio.service` | talk-key recording, speech to text, spoken answers through PipeWire | connects to the core |
 | `archentic-desktop.service` | capability: windows, workspaces, themes, text size | `127.0.0.1:8892/mcp` |
@@ -199,7 +220,8 @@ flowchart LR
 | `tts.service` | Qwen3-TTS server, OpenAI-compatible (not shipped, see above) | `127.0.0.1:8880` |
 | `archentic-shell.service` | the strip at the bottom of the screen and the stage in the middle; `WantedBy=graphical-session.target` | connects to the core |
 | `archentic-dream.timer` / `.service` | the nightly look back at 03:00 (`archyctl dream`); a missed night is caught up after the next start | |
-| `archentic-test.target`, `archentic-test-*.service` | the [test instance](#the-test-instance), never enabled | `127.0.0.1:8990`, `8992`–`8995` |
+| `archentic-morning.timer` / `.service` | the morning run of the Mappe at 06:30 (`archyctl mappe morning`): a background run lays down cards; a missed morning is caught up after the next start. Another time: `systemctl --user edit archentic-morning.timer` (an empty `OnCalendar=`, then the new one) | |
+| `archentic-test.target`, `archentic-test-*.service` | the [test instance](#the-test-instance), never enabled; includes `archentic-test-runway.service`, a fake task-list server with invented tasks | `127.0.0.1:8990`, `8992`–`8996` |
 
 All long-running `archentic-*` units use `Restart=always` every 2 s and never give up (`stt.service` restarts on failure only); clients reconnect to the
 core every 2 s. The units are in [`systemd/`](../systemd/).
@@ -209,7 +231,7 @@ systemctl --user status archentic.target            # the whole thing
 systemctl --user restart archentic.target           # restart core, thinker, audio and the modules
 systemctl --user restart archentic-thinker-claude   # just one part
 systemctl --user stop archentic.target              # stop everything (the strip stays; stop it separately)
-systemctl --user list-timers archentic-dream.timer  # when the next dream runs
+systemctl --user list-timers 'archentic-*'           # when the next dream and the next morning run start
 ```
 
 ## Where things live
@@ -219,7 +241,9 @@ systemctl --user list-timers archentic-dream.timer  # when the next dream runs
 | `~/.local/bin/` | `archentic-core`, `archyctl`, `archentic-audio`, `archentic-shell`, `archentic-{desktop,vision,files,documents}` |
 | `~/.config/systemd/user/` | the rendered units |
 | `~/.config/archentic/` | settings: `core.toml`, `thinker-claude.toml`, `audio.toml`, `shell.toml`, `lanes.toml`, `guardian.toml`, `persona.toml`, `personas/`, `desktop.toml`, `vision.toml`, `files.toml`, `documents.toml`, `modules.d/`; all optional except what `install.sh` creates ([configuration](configuration.md)) |
-| `~/.local/share/archentic/` | your data, all readable files: `conversation.jsonl`, `action-log.jsonl` (every tool call and decision), `timings.jsonl`, `limits.jsonl`, `notices.jsonl`, `memory/<topic>.md`, `lessons.md`, `requests/<id>.md`, `dreams/<date>.md`, `handover/`, `documents/`, `thinker-sessions.json`, `thinker-context.json`, `archentic-export/` (Markdown for other agents) |
+| `~/.local/share/archentic/` | your data, all readable files: `conversation.jsonl`, `action-log.jsonl` (every tool call and decision), `timings.jsonl`, `limits.jsonl`, `notices.jsonl`, `memory/<topic>.md`, `lessons.md`, `requests/<id>.md`, `dreams/<date>.md`, `handover/`, `documents/`, `thinker-sessions.json`, `thinker-context.json`, `archentic-export/` (Markdown for other agents), `guard-observed.jsonl` (what the guardian's rules only observed, also from the Claude Code hook), `guard-hook-backups/` (the cockpit's `settings.json` before `install-hook`), `mappe-undo/<card>.json` (how things were before a card's Ja), `proposals/` (the Mappe's cards, when there is no cockpit) |
+| your cockpit (`cockpit_dir`, optional) | Markdown shared with other agents: with it, memory is in `memory/archy/`, nightly reports in `memory/archy/dreaming/`, handover notes in the journal, personas in `personas/<id>.md`, the Mappe's cards in `proposals/`; generated: `skills/waechter/SKILL.md` and a marked section of `AGENTS.md` |
+| `~/.config/archentic/secrets.env` | keys of other servers (mode 600); the guardian denies every access to it |
 | `~/.cache/archentic/` | what can be rebuilt: stage thumbnails, camera pictures |
 | `$XDG_RUNTIME_DIR/archentic/core.sock` | the core's Unix socket (`archyctl` uses it by default) |
 
@@ -236,6 +260,8 @@ never touch your conversation, memory or settings.
 | Target | `archentic.target` (enabled) | `archentic-test.target` (never enabled, never at boot) |
 | Core | `127.0.0.1:8890`, `$XDG_RUNTIME_DIR/archentic/core.sock` | `127.0.0.1:8990`, `$XDG_RUNTIME_DIR/archentic-test/core.sock` |
 | Modules | 8892–8895 | 8992–8995 |
+| Cockpit, task list | yours, if configured | an invented cockpit (the test brain) and a fake task-list server on `127.0.0.1:8996`; the real ones are never used |
+| Morning run | 06:30 by timer | only when a check asks for it |
 | Thinker | its Claude session | a Claude session of its own |
 | Audio | PipeWire, talk key | no PipeWire: only recorded files (`listen_file`), no sound in the room |
 | Strip, nightly dream | yes | no |
@@ -278,7 +304,7 @@ like the strip and the audio service do. Every command accepts these options:
 
 | Command | What it does | Example |
 |---|---|---|
-| `status` | the core: version, uptime, whether the thinker is connected, the connected clients and modules, the conversation, the active persona | `archyctl status` |
+| `status` | the core: version, uptime, whether the thinker is connected, the connected clients and modules, the conversation, the active persona; with a cockpit a line `cockpit` (folder, reachable, last write), with a task list a line `runway` (host, connected, last call or the error) | `archyctl status` |
 | `ask <TEXT>…` | ask Agent Archy something as typed text and print the answer as it arrives. If she needs a yes or no, it is asked in the terminal. `--timeout <SECS>` gives up and cancels; `--json` prints every event | `archyctl ask "Wie spät ist es in New York?"` ("What time is it in New York?") |
 | `watch` | follow every event of the core: what was heard, every tool call, every guardian decision, every answer | `archyctl watch` |
 | `confirm <yes\|no> [ID]` | answer an open confirmation ("May I send …?"). Without an id: the only open one. Unanswered confirmations count as *no* after 60 s | `archyctl confirm yes` |
@@ -291,25 +317,54 @@ A typed `ask` is answered in text only; spoken turns are also answered aloud
 
 | Command | What it does | Example |
 |---|---|---|
-| `stage` | what is on the stage (the cards in the middle of the screen); `stage choose <N>` picks choice N like a click and prints the answer; `stage clear` empties it like the close button | `archyctl stage choose 2` |
+| `stage` | what is on the stage (the cards in the middle of the screen); `stage choose <N>` picks choice N like a click and prints the answer; `stage clear` empties it like the close button; `stage answer ja\|nein [reason]\|anders <what>` answers the Mappe card on the stage like a click | `archyctl stage choose 2` |
 | `requests [ID]` | the requests: reminders and things she works on in the background (files in `requests/`), and which background runs are working right now with their cost so far. With an id: the whole file. `--all` includes done and dropped ones | `archyctl requests r12` |
 | `notices` | notices waiting to be told, and the last ones told (`-n` how many) | `archyctl notices -n 5` |
 | `memory` | what she remembers about you (`memory/<topic>.md`) and the confirmed lessons (`lessons.md`); `--topic` for one topic | `archyctl memory --topic preferences` |
-| `persona [NAME]` | list the personas and the active one; with a name, switch to it (voice and speed change at once) | `archyctl persona greta` |
+| `persona [NAME]` | list the personas and the active one; with a name, switch to it (voice and speed change at once). `persona migrate` copies the TOML personas into the cockpit as Markdown, once (`--to <DIR>` for another folder; the TOML files stay) | `archyctl persona greta` |
 | `limits` | the limits she ran into (budgets, waiting background runs, tools a background run may not use, confirmations that timed out): hits, last value, most wanted. `--since 7d` | `archyctl limits --since 24h` |
 
-The [stage](../assets/screens/stage-choice.webp) is also a web page served by the core:
-`http://127.0.0.1:8890/stage/`.
+The [stage](../assets/screens/stage-choice.webp) is also a web page served by the core, on this
+computer only: `http://127.0.0.1:8890/stage/`.
 
 ![The stage: a numbered choice and a recipe card](../assets/screens/stage-choice.webp)
+
+### The Mappe
+
+Cards that agents lay down and you answer with Ja, Nein or Anders (see
+[features](features.md#the-mappe)). Without a subcommand `archyctl mappe` lists the open cards.
+
+| Command | What it does | Example |
+|---|---|---|
+| `mappe list` | the open cards in the order of the stack; `--all` every card, `--expired` the expired ones | `archyctl mappe list --all` |
+| `mappe show <ID>` | one card with its payload and its answers | `archyctl mappe show <id>` |
+| `mappe answer <ID> ja\|nein [reason]\|anders <what>` | answer a card: on `ja` the core carries out exactly its payload; reasons for `nein` such as „unwichtig“, „falsch verstanden“, „mache ich selbst“, „nicht jetzt“; `anders` says what should be different | `archyctl mappe answer <id> nein nicht jetzt` |
+| `mappe undo <ID>` | take an answer back: the card is open again, and what its Ja did is turned back where that is safe (task fields, cockpit files nobody changed since). `--before '<JSON>'` says how a task was, for a card older than the core's picture of it | `archyctl mappe undo <id>` |
+| `mappe stats` | per kind and agent: laid down, Ja, Nein, Anders, expired, open | `archyctl mappe stats` |
+| `mappe open` / `mappe close` | put the stack on the stage / take it off | `archyctl mappe open` |
+| `mappe morning` | start the morning run now, as the timer does (a background run; **costs money**, at most `mappe_morning_budget_usd`) | `archyctl mappe morning` |
+
+Agent Archy herself can lay down and show cards but never answer or undo them; the guardian
+denies `mappe answer` and `mappe undo` in her own shell.
+
+### The guardian's rules
+
+| Command | What it does | Example |
+|---|---|---|
+| `guard` / `guard rules` | every rule with its stage in the core and in the Claude Code hook (from `guardian.toml`), and which entries there were ignored | `archyctl guard rules` |
+| `guard log` | what the rules only observed (`guard-observed.jsonl`): per rule how often, then the last ones | `archyctl guard log` |
+| `guard install-hook [COCKPIT]` | put the Claude Code hook into `<COCKPIT>/.claude/settings.json`: keeps every other setting and hook, replaces an older entry of this hook, backs the file up first. `--print` only prints the snippet | `archyctl guard install-hook --print` |
+| `guard review` | the security review: what went wrong or was close in the action log (denied, asked, said no, failed, restored, `sudo`) and what the rules observed, as candidate rules. `--since 7d`; `--cards` lays each finding seen at least `--min` times (default 3) into the Mappe as a card of kind `regel`, once per finding | `archyctl guard review --cards` |
+| `guard --hook claude-code` | the hook itself: reads Claude Code's `PreToolUse` JSON from stdin, classifies the call with the guardian's tables (no running core needed), always exits 0. Not meant to be run by hand | |
+| `shield -- '<command>'` | run a search in the guardian's sandbox: secrets folders and `secrets.env` empty, file system read-only, no disks, no network, a cleared environment. The guardian rewrites Agent Archy's searches to this; you can use it yourself. Exit code of the command, 126 if the sandbox could not be set up (then nothing ran). Everything after `shield` is run, so there is no `--help` | `archyctl shield -- 'rg -l invoice ~'` |
 
 ### Sessions, the brain, dreaming
 
 | Command | What it does | Example |
 |---|---|---|
 | `session` | the main Claude session: its size, whether it is due for a fresh start (from `session_fresh_tokens`, default 150 000 tokens), the last handover note. `session fresh` starts fresh now (the old session writes its handover note first); `session keep <days>` keeps the conversation for up to 7 days (0 ends that) | `archyctl session keep 2` |
-| `brain` | the shared brain: where memory, requests, dreams, handover notes and personas live, and the last Markdown export for other agents. `brain export` writes the export now; `brain move <TARGET>` copies the files into a new folder (deletes nothing) and prints the next steps | `archyctl brain export` |
-| `dream` | the nightly look back: tidy memory, propose lessons and capabilities (report in `dreams/<date>.md`). Runs only if something happened since the last dream, unless `--now`; `--since 24h` sets where to look back from. The timer runs it at 03:00 | `archyctl dream --now` |
+| `brain` | the shared brain: where memory, requests, dreams, handover notes and personas live, and the last Markdown export for other agents. `brain export` writes the export now; `brain export --cockpit [DIR]` writes the guardian's rules into the cockpit instead (`skills/waechter/SKILL.md` and the marked section of `AGENTS.md`); `brain move <TARGET>` copies the files into a new folder (deletes nothing) and prints the next steps | `archyctl brain export` |
+| `dream` | the nightly look back: tidy memory, propose lessons and capabilities (report in `dreams/<date>.md`, with a cockpit in `memory/archy/dreaming/`). Runs only if something happened since the last dream, unless `--now`; `--since 24h` sets where to look back from. The timer runs it at 03:00 | `archyctl dream --now` |
 
 ### Modules and timings
 
@@ -342,6 +397,12 @@ By default a check run targets the **test instance**: it resets it (data emptied
 results archive, settings from the template, the test brain copied in), starts it, waits until
 core, thinker, audio and the modules are connected (at most 180 s; a missing module is only
 warned about), runs the checks and stops it again if this run started it. `--keep` leaves it running, `--keep-state` skips the reset.
+
+The checks by group: `E1`–`E8`, `E10` (everyday requests), `U1`–`U3` (system and desktop), `T1`
+(first sentence), `R1`–`R3` (undo, restarts, fresh session), `B1`, `L1` (background runs,
+limits), `P1`, `D1`, `X1` (personas, dreaming, export), `C1`–`C3` (cockpit and task list),
+`M1`–`M3` (the Mappe), `G1`–`G3` (rules for all agents, foreign text, the search shield); `tempo`
+is a bench, not a check.
 
 `--live` runs against your real instance (your conversation, memory and settings), says so
 loudly and touches no unit. Use it only for checks that need it, such as `R1` (bring a file back
@@ -405,7 +466,7 @@ Every service writes to the systemd journal; there are no log files of their own
 journalctl --user -u archentic-core -u archentic-thinker-claude -u archentic-audio -u archentic-shell -f
 journalctl --user -u archentic-desktop -u archentic-vision -u archentic-files -u archentic-documents
 journalctl --user -u stt -u tts
-journalctl --user -u archentic-dream --since today
+journalctl --user -u archentic-dream -u archentic-morning --since today
 journalctl --user -u 'archentic-test-*'               # the test instance
 journalctl --user -u archentic-thinker-claude | grep 'turn done'
 ```
@@ -415,7 +476,10 @@ Claude Code's own stderr, set `THINKER_LOG=debug` (for example in a drop-in with
 `systemctl --user edit archentic-thinker-claude`).
 
 Beyond the journal, the readable record of what Agent Archy *did* is the action log
-`~/.local/share/archentic/action-log.jsonl`; `archyctl watch` shows the same live.
+`~/.local/share/archentic/action-log.jsonl`; `archyctl watch` shows the same live. A search the
+guardian sent through the shield has both the original command (`input`) and the rewritten one
+(`input_rewritten`) there. What a rule saw but did not enforce is in `guard-observed.jsonl`
+(`archyctl guard log`).
 
 ## Troubleshooting
 
@@ -440,6 +504,14 @@ modules are there?) and `archyctl modules` (is each module reachable?).
 | Background requests do not start | the daily budget is used up (`background_daily_usd`, default 2 USD) or all places are busy (`background_parallel`, default 3); `archyctl limits` and `archyctl requests` show it |
 | A check run fails with exit code 2 | the check files could not be read or the test core was not reachable within 180 s: `journalctl --user -u 'archentic-test-*'` |
 | The test reset refuses a folder | it refuses the real instance's folders and any folder whose name does not say `test`. Point `ARCHENTIC_TEST_*` variables at test folders only |
+| A search over the home folder is denied instead of running shielded | bubblewrap is missing or may not create user namespaces (`bwrap --ro-bind / / --unshare-all /bin/true` must work), or `archyctl` is not at `~/.local/bin/archyctl`. The core tests this once at start: restart it after fixing. Packing or copying such a folder, `sudo` and writing stay denied by design |
+| A search prints „Abgeschirmt gesucht …" on stderr | it ran in the shield and a secrets folder lay in the searched area; hits there are missing on purpose |
+| `archyctl shield` exits with 126 | the sandbox could not be set up (or `guardian.toml` is missing); nothing ran |
+| `archyctl status` shows `cockpit … NOT reachable` or a `runway` error | the folder in `cockpit_dir` is missing (not mounted, not synced yet), or the task-list server did not answer: check `[runway] url` and that the variable named in `key_env` is in `secrets.env`. Requests and reminders keep working from the local files |
+| No cards in the morning | `systemctl --user list-timers archentic-morning.timer`, `journalctl --user -u archentic-morning`; the run needs core and thinker, has its own budget (`mappe_morning_budget_usd`), and lays no card for something you answered in the last 3 days |
+| A spoken „ja" did not answer the card | only an unmistakable Ja, Nein or Anders counts while the Mappe is open (it closes by itself after 15 minutes); everything else goes to Agent Archy as an ordinary sentence. Click, or use `archyctl mappe answer` |
+| `mappe undo` says it changed nothing | the task or file was changed since the card's Ja, or the action cannot be taken back (a started request, a tool call, a created or completed task) |
+| A setting in `guardian.toml` `[stages]` has no effect | a fixed rule cannot be set lower than its default; `archyctl guard rules` lists what was ignored |
 | A setting in `lanes.toml` has no effect | invalid entries are skipped with a warning in `journalctl --user -u archentic-core` |
 
 Still stuck? Run the thinker without systemd to see everything it does:
@@ -455,5 +527,6 @@ More detail per part: [`services/thinker-claude/README.md`](../services/thinker-
 ## Planned
 
 Today archentic installs from a source checkout on one Arch Linux machine with Hyprland, and
-Agent Archy speaks German. Packaging, other languages (English first) and other surfaces (a phone
-page) are on the roadmap in [project/](project/).
+Agent Archy speaks German. Packaging and other languages (English first) are on the roadmap in
+[project/](project/). Access from a phone was struck from it: that is meant to become a separate
+app in another project, and nothing here serves the stage beyond `127.0.0.1`.

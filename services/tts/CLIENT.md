@@ -12,7 +12,7 @@ die OpenAI-Sprach-API und ist **nur im Tailnet** erreichbar.
 
 ## Voraussetzungen
 
-1. Der Rechner ist im selben Tailnet angemeldet (`tailscale status` zeigt `machine-1`).
+1. Der Rechner ist im selben Tailnet angemeldet (`tailscale status` zeigt `<machine>`).
 2. `curl` ist vorhanden. Zum Abspielen: `mpv` oder `ffplay` (Linux/macOS), auf macOS reicht auch das eingebaute `afplay`.
 
 Verbindung prüfen:
@@ -146,8 +146,8 @@ eintragen, Modell `qwen3-tts`, Stimme aus der Liste.
 
 ## Hinweise
 
-- Der Gerätename `machine-1` kann sich noch in `machine` ändern. Dann lautet die Adresse
-  `https://<machine>.<tailnet>.ts.net`; für `say-remote` lässt sie sich mit der Umgebungsvariable `TTS_URL` setzen.
+- Ändert sich der Gerätename `<machine>`, ändert sich auch die Adresse; für `say-remote` lässt sie sich
+  mit der Umgebungsvariable `TTS_URL` setzen.
 - Wird später ein API-Key eingeführt: `export TTS_API_KEY=...` (für `say-remote`) bzw. Header
   `Authorization: Bearer <key>`.
 - Die Texte gehen nur über das Tailnet an `machine` und werden dort nicht gespeichert.

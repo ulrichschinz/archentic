@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use archentic_shell::stage::{
-    FALLBACK_AFTER_MS, PageMessage, StageDisplay, margins, parse_page_message,
+    FALLBACK_AFTER_MS, PageMessage, StageDisplay, margins, parse_page_message, wants_keyboard,
 };
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
@@ -167,7 +167,19 @@ impl StageSurface {
     }
 
     /// A `stage` event from the core.
-    pub fn on_stage(self: &Rc<Self>, cards: usize, seq: u64) {
+    pub fn on_stage(self: &Rc<Self>, list: &[protocol::Card], seq: u64) {
+        let cards = list.len();
+        // step 8: the Mappe's keys (← ↑ →) after a click into the card; otherwise no keyboard
+        let (mode, focus) = if wants_keyboard(list) {
+            (KeyboardMode::OnDemand, true)
+        } else {
+            (KeyboardMode::None, false)
+        };
+        if self.window.keyboard_mode() != mode {
+            self.window.set_keyboard_mode(mode);
+            self.window.set_focusable(focus);
+            self.webview.set_focusable(focus);
+        }
         let changed = self.display.borrow_mut().on_stage(cards, seq);
         if self.load_failed.get() {
             self.load();

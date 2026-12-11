@@ -118,6 +118,8 @@ struct Strip {
     no: gtk4::Button,
     details_head: gtk4::Label,
     details: gtk4::Label,
+    /// The input region last given to the surface (x, y, width, height), to set it only on change.
+    input_rect: Cell<Option<(i32, i32, i32, i32)>>,
 }
 
 fn label(class: &str) -> gtk4::Label {
@@ -271,6 +273,7 @@ impl Strip {
             no,
             details_head,
             details,
+            input_rect: Cell::new(None),
         }
     }
 
@@ -402,17 +405,25 @@ impl Strip {
         let Some(surface) = self.window.surface() else {
             return;
         };
+        let rect = if self.window.is_visible() {
+            self.content.compute_bounds(&self.window).map(|b| {
+                (
+                    b.x().floor() as i32,
+                    b.y().floor() as i32,
+                    b.width().ceil() as i32,
+                    b.height().ceil() as i32,
+                )
+            })
+        } else {
+            None
+        };
+        if self.input_rect.get() == rect && rect.is_some() {
+            return;
+        }
+        self.input_rect.set(rect);
         let region = gtk4::cairo::Region::create();
-        if self.window.is_visible()
-            && let Some(b) = self.content.compute_bounds(&self.window)
-        {
-            let r = gtk4::cairo::RectangleInt::new(
-                b.x().floor() as i32,
-                b.y().floor() as i32,
-                b.width().ceil() as i32,
-                b.height().ceil() as i32,
-            );
-            let _ = region.union_rectangle(&r);
+        if let Some((x, y, w, h)) = rect {
+            let _ = region.union_rectangle(&gtk4::cairo::RectangleInt::new(x, y, w, h));
         }
         surface.set_input_region(Some(&region));
     }
@@ -456,7 +467,7 @@ impl Shell {
         }
         if let Some(stage) = &self.stage {
             match input {
-                Input::Event(Event::Stage { cards, seq }) => stage.on_stage(cards.len(), *seq),
+                Input::Event(Event::Stage { cards, seq }) => stage.on_stage(cards, *seq),
                 Input::Disconnected => stage.on_disconnected(),
                 Input::Event(_) => {}
             }
@@ -470,10 +481,20 @@ impl Shell {
 
     fn render(self: &Rc<Self>) {
         self.strip.render(self.display.borrow().view());
-        // the size of the column may have changed: new input region once laid out
+        // The size of the column may have changed: the input region follows the laid-out column
+        // for the next frames (about 1 s). A single update after a fixed delay was not enough,
+        // because the layer surface first has to be resized by the compositor: the "Ja"/"Nein"
+        // row of a confirmation was not clickable.
         let this = self.clone();
-        glib::timeout_add_local_once(Duration::from_millis(40), move || {
+        let frames = Cell::new(0u32);
+        self.strip.window.add_tick_callback(move |_, _| {
             this.strip.update_input_region();
+            frames.set(frames.get() + 1);
+            if frames.get() < 60 {
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
         });
         self.maybe_test_click();
         if let Some(dir) = &self.snapshot_dir

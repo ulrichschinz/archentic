@@ -1187,6 +1187,7 @@ mod tests {
     fn logged(turn: &str, tool: &str, input: serde_json::Value, risk: &str) -> Input {
         ev(Event::ActionLogged {
             entry: ActionEntry {
+                input_rewritten: None,
                 ts_ms: 0,
                 turn_id: Some(turn.into()),
                 kind: "permission".into(),
@@ -1217,6 +1218,8 @@ mod tests {
             open_confirms: Vec::new(),
             persona,
             lane_runs: Vec::new(),
+            cockpit: None,
+            runway: None,
         })
     }
 
@@ -1373,6 +1376,8 @@ mod tests {
                 open_confirms: confirms,
                 persona: None,
                 lane_runs: Vec::new(),
+                cockpit: None,
+                runway: None,
             })
         };
         let mut d = Display::new();
@@ -1541,7 +1546,7 @@ mod tests {
             &logged(
                 "t1",
                 "Write",
-                serde_json::json!({"file_path": "/home/uli/notiz.txt", "content": "x"}),
+                serde_json::json!({"file_path": "/home/emma/notiz.txt", "content": "x"}),
                 "change",
             ),
             3_170,
@@ -1558,7 +1563,7 @@ mod tests {
             v.details,
             vec![
                 "Bash: date · liest nur".to_string(),
-                "Write: /home/uli/notiz.txt · ändert · Snapshots root#41 home#7".to_string(),
+                "Write: /home/emma/notiz.txt · ändert · Snapshots root#41 home#7".to_string(),
             ]
         );
         // stays to be read
@@ -1601,6 +1606,7 @@ mod tests {
     #[test]
     fn action_lines() {
         let entry = ActionEntry {
+            input_rewritten: None,
             ts_ms: 0,
             turn_id: None,
             kind: "permission".into(),
@@ -1615,6 +1621,7 @@ mod tests {
         assert!(line.starts_with("Bash: echo aaa"), "{line}");
         assert!(line.ends_with("… · verboten · abgelehnt"), "{line}");
         let old = ActionEntry {
+            input_rewritten: None,
             risk: None,
             decision: "info".into(),
             input: serde_json::json!({"a": 1}),

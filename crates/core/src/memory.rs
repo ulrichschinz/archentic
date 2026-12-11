@@ -11,6 +11,14 @@
 //! The core builds [`Memory::context`] (Markdown, at most [`MAX_CONTEXT_CHARS`]) for every
 //! `think`, with a revision number that changes with every change of the files (also by hand:
 //! size and modification time are compared). Secrets never go in: [`looks_secret`].
+//!
+//! Step 8: with the person's cockpit (`cockpit_dir`) the topic files are
+//! `<cockpit>/memory/archy/<topic>.md` ([`Memory::in_cockpit`]) and follow the cockpit's
+//! conventions: a new file starts with YAML front matter (`type: note`, `status: draft`,
+//! `data_class`: `pii` for `person`, `people`, `places`, else `confidential`); they count as
+//! Archy's working notes, hints, not checked facts. The data class decides who sees a topic
+//! ([`crate::guardian::max_data_class`]): the `_for` variants and [`Memory::context_for`] leave
+//! out topics above the class a run may see. A file whose last entry is forgotten is removed.
 
 use std::{fmt::Write as _, path::PathBuf, sync::Mutex};
 
@@ -19,7 +27,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     clock,
-    ownfiles::{Fingerprint, Revision, read_or_empty, write_atomic},
+    cockpit::{DataClass, split_front_matter, yaml_value},
+    ownfiles::{Fingerprint, Revision, read_or_empty},
 };
 
 pub const MEMORY_DIR: &str = "memory";
@@ -236,7 +245,7 @@ pub fn looks_secret(fact: &str) -> Option<&'static str> {
 
 /// A long string of letters and digits that looks random (keys, tokens, hashes), not a word, a
 /// URL or a phone number.
-fn random_looking(token: &str) -> bool {
+pub(crate) fn random_looking(token: &str) -> bool {
     let t = token.trim_matches(|c: char| ".:!?".contains(c));
     if t.len() < 20 || t.contains("://") || t.contains('@') {
         return false;
@@ -316,18 +325,45 @@ pub struct UpdateArgs {
 /// by the hub and the MCP sessions.
 #[derive(Debug)]
 pub struct Memory {
-    /// The brain root: `memory/` and `lessons.md` are in it.
-    data_dir: PathBuf,
+    /// The topic files.
+    dir: PathBuf,
+    /// The confirmed lessons.
+    lessons: PathBuf,
+    /// Step 8: the files are in the cockpit (front matter, data classes).
+    in_cockpit: bool,
     timezone: String,
     rev: Revision,
-    /// Serialises changes; holds the last built context (fingerprint, text).
-    cache: Mutex<Option<(Fingerprint, Option<String>)>>,
+    /// Serialises changes; holds the last built context (fingerprint, class, text).
+    cache: Mutex<Cached>,
 }
 
+type Cached = Option<(Fingerprint, DataClass, Option<String>)>;
+
 impl Memory {
+    /// `memory/` and `lessons.md` in `data_dir` (the brain root), as in step 7.
     pub fn new(data_dir: impl Into<PathBuf>, timezone: &str) -> Self {
+        let data_dir = data_dir.into();
         Self {
-            data_dir: data_dir.into(),
+            dir: data_dir.join(MEMORY_DIR),
+            lessons: data_dir.join(LESSONS_FILE),
+            in_cockpit: false,
+            timezone: timezone.to_string(),
+            rev: Revision::default(),
+            cache: Mutex::new(None),
+        }
+    }
+
+    /// Step 8: the topic files in the cockpit (`<cockpit>/memory/archy/`), the lessons where
+    /// they were.
+    pub fn in_cockpit(
+        dir: impl Into<PathBuf>,
+        lessons: impl Into<PathBuf>,
+        timezone: &str,
+    ) -> Self {
+        Self {
+            dir: dir.into(),
+            lessons: lessons.into(),
+            in_cockpit: true,
             timezone: timezone.to_string(),
             rev: Revision::default(),
             cache: Mutex::new(None),
@@ -335,11 +371,42 @@ impl Memory {
     }
 
     pub fn dir(&self) -> PathBuf {
-        self.data_dir.join(MEMORY_DIR)
+        self.dir.clone()
     }
 
     pub fn lessons_path(&self) -> PathBuf {
-        self.data_dir.join(LESSONS_FILE)
+        self.lessons.clone()
+    }
+
+    /// The files carry the cockpit's front matter and data classes (step 8).
+    pub fn is_in_cockpit(&self) -> bool {
+        self.in_cockpit
+    }
+
+    /// The data class of a topic: in the cockpit its file's `data_class` (a new file gets
+    /// [`default_class`]); outside it there are none (everything counts as `public`).
+    fn class_of(&self, topic: &str, doc: &Doc) -> DataClass {
+        if !self.in_cockpit {
+            return DataClass::Public;
+        }
+        let text = doc.render();
+        match split_front_matter(&text).0 {
+            Some(meta) => DataClass::of(Some(&meta)),
+            None => default_class(topic),
+        }
+    }
+
+    /// The head of a new topic file in the cockpit.
+    fn new_file(&self, topic: &str) -> Doc {
+        let title = format!("Archys Gedächtnis: {}", topic_heading(topic));
+        Doc::parse(&format!(
+            "---\ntype: note\ntitle: {}\nstatus: draft\ndate: {}\ntags: [archy, gedaechtnis]\n\
+             data_class: {}\n---\n\n# {title}\n\nArbeitsnotiz von Agent Archy: Hinweise, keine \
+             geprüften Tatsachen. Ein Eintrag je Zeile; von Hand ändern ist erlaubt.\n",
+            yaml_value(&title),
+            self.today(),
+            default_class(topic).as_str()
+        ))
     }
 
     fn topic_path(&self, topic: &str) -> PathBuf {
@@ -387,22 +454,68 @@ impl Memory {
         Ok(Doc::parse(&read_or_empty(&self.topic_path(topic))?))
     }
 
-    fn write_doc(&self, topic: &str, doc: &Doc) -> Result<(), String> {
+    /// Change the file of `topic` the careful way (step 8e, like the cockpit's other write
+    /// paths, [`crate::cockpit::update_file`]): read it right before writing, let `change` work on
+    /// that text, and write only if nobody wrote in between (else read again and retry). So an
+    /// edit made meanwhile on the Mac or by another agent is not lost. A missing file starts
+    /// empty (in the cockpit with its front matter). A file left with nothing but what Archy
+    /// generates is removed.
+    fn change_doc<T>(
+        &self,
+        topic: &str,
+        change: impl Fn(&mut Doc) -> Result<T, String>,
+    ) -> Result<T, String> {
         let path = self.topic_path(topic);
-        if doc.entries().next().is_none()
-            && doc
-                .lines
-                .iter()
-                .all(|l| matches!(l, Line::Other(s) if s.trim().is_empty()))
-        {
-            // nothing left: remove the file
-            return match std::fs::remove_file(&path) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(format!("cannot remove {}: {e}", path.display())),
+        let result = std::cell::RefCell::new(None);
+        crate::cockpit::update_file(&path, |current| {
+            let mut doc = match current {
+                Some(t) => Doc::parse(t),
+                None if self.in_cockpit => self.new_file(topic),
+                None => Doc::default(),
             };
+            let out = change(&mut doc)?;
+            let empty = doc.entries().next().is_none() && self.only_generated(topic, &doc);
+            *result.borrow_mut() = Some((out, empty));
+            Ok(doc.render())
+        })?;
+        let (out, empty) = result
+            .into_inner()
+            .ok_or_else(|| format!("{} not written", path.display()))?;
+        if empty {
+            // nothing left: remove the file
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("cannot remove {}: {e}", path.display())),
+            }
         }
-        write_atomic(&path, &doc.render())
+        Ok(out)
+    }
+
+    /// Nothing in `doc` besides blank lines and, in the cockpit, the head [`Memory::new_file`]
+    /// writes (front matter, heading, the note line): then a file without entries may go. Text
+    /// someone added by hand (on the Mac too) keeps the file.
+    fn only_generated(&self, topic: &str, doc: &Doc) -> bool {
+        let generated = if self.in_cockpit {
+            self.new_file(topic).render()
+        } else {
+            String::new()
+        };
+        let known: std::collections::HashSet<&str> = generated
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        doc.lines.iter().all(|l| match l {
+            Line::Other(s) => {
+                let t = s.trim();
+                t.is_empty()
+                    || known.contains(t)
+                    // the date of the file is the day it was made
+                    || (self.in_cockpit && t.starts_with("date:"))
+            }
+            Line::Entry(_) => false,
+        })
     }
 
     fn all_docs(&self) -> Result<Vec<(String, Doc)>, String> {
@@ -426,22 +539,28 @@ impl Memory {
             .unwrap_or(0)
             + 1;
         for (topic, doc) in &mut docs {
-            let mut changed = false;
-            for e in doc.entries_mut() {
-                if e.id.is_none() {
-                    e.id = Some(format!("m{next}"));
-                    next += 1;
-                    changed = true;
+            if doc.entries().all(|e| e.id.is_some()) {
+                continue;
+            }
+            // read again right before writing; give the ids in the text as it is then
+            let start = next;
+            let (fresh, used) = self.change_doc(topic, |d| {
+                let mut n = start;
+                for e in d.entries_mut() {
+                    if e.id.is_none() {
+                        e.id = Some(format!("m{n}"));
+                        n += 1;
+                    }
                 }
-            }
-            if changed {
-                self.write_doc(topic, doc)?;
-            }
+                Ok((d.clone(), n - start))
+            })?;
+            next += used;
+            *doc = fresh;
         }
         Ok(docs)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(Fingerprint, Option<String>)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Cached> {
         self.cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -449,21 +568,33 @@ impl Memory {
     /// then the lessons), at most [`MAX_CONTEXT_CHARS`]; `None` when there is nothing. With the
     /// revision.
     pub fn context(&self) -> (Option<String>, u64) {
+        self.context_for(DataClass::Pii)
+    }
+
+    /// [`Memory::context`] for a run that may see up to `max` (step 8): topics of a higher data
+    /// class are left out.
+    pub fn context_for(&self, max: DataClass) -> (Option<String>, u64) {
         let fp = self.fingerprint();
         let (rev, _) = self.rev.observe(fp.clone());
         let mut cache = self.lock();
-        if let Some((old, text)) = cache.as_ref()
+        if let Some((old, class, text)) = cache.as_ref()
             && *old == fp
+            && *class == max
         {
             return (text.clone(), rev);
         }
-        let text = self.build_context();
-        *cache = Some((fp, text.clone()));
+        let text = self.build_context(max);
+        *cache = Some((fp, max, text.clone()));
         (text, rev)
     }
 
-    fn build_context(&self) -> Option<String> {
-        let docs = self.all_docs().unwrap_or_default();
+    fn build_context(&self, max: DataClass) -> Option<String> {
+        let docs: Vec<(String, Doc)> = self
+            .all_docs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(t, d)| self.class_of(t, d) <= max)
+            .collect();
         let lessons: Vec<Entry> =
             Doc::parse(&read_or_empty(&self.lessons_path()).unwrap_or_default())
                 .entries()
@@ -544,8 +675,31 @@ impl Memory {
         Some(out.trim_end().to_string())
     }
 
+    /// The documents (ids given) a run that may see up to `max` may see, and how many entries
+    /// it may not.
+    fn visible_docs(&self, max: DataClass) -> Result<(Vec<(String, Doc)>, usize), String> {
+        let mut hidden = 0;
+        let docs = self
+            .with_ids()?
+            .into_iter()
+            .filter(|(t, d)| {
+                let ok = self.class_of(t, d) <= max;
+                if !ok {
+                    hidden += d.entries().count();
+                }
+                ok
+            })
+            .collect();
+        Ok((docs, hidden))
+    }
+
     /// `memory_list`: everything (or one topic) with ids, dates and outdated marks.
     pub fn list(&self, args: &ListArgs) -> Result<String, String> {
+        self.list_for(args, DataClass::Pii)
+    }
+
+    /// [`Memory::list`] for a run that may see up to `max` (step 8).
+    pub fn list_for(&self, args: &ListArgs, max: DataClass) -> Result<String, String> {
         let _guard = self.lock();
         let want = match args
             .topic
@@ -556,8 +710,16 @@ impl Memory {
             Some(t) => Some(valid_topic(&t.to_lowercase())?),
             None => None,
         };
-        let docs = self.with_ids()?;
+        let (docs, hidden) = self.visible_docs(max)?;
         let mut out = String::new();
+        if hidden > 0 {
+            let _ = writeln!(
+                out,
+                "({hidden} entries have data_class above {}: only in the conversation with the \
+                 person.)\n",
+                max.as_str()
+            );
+        }
         let mut n = 0;
         for (topic, doc) in &docs {
             if want.as_deref().is_some_and(|w| w != topic) {
@@ -638,34 +800,35 @@ impl Memory {
             .unwrap_or(0)
             + 1;
         let id = format!("m{next}");
-        let mut doc = docs
-            .into_iter()
-            .find(|(t, _)| *t == topic)
-            .map(|(_, d)| d)
-            .unwrap_or_default();
-        // keep a blank line at the end of a hand-written file out of the way
-        let at = doc
-            .lines
-            .iter()
-            .rposition(|l| !matches!(l, Line::Other(s) if s.trim().is_empty()))
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        doc.lines.insert(
-            at,
-            Line::Entry(Entry {
-                id: Some(id.clone()),
-                fact: fact.clone(),
-                since: Some(self.today()),
-                source: Some(source.to_string()),
-                ..Default::default()
-            }),
-        );
-        self.write_doc(&topic, &doc)?;
+        let entry = Entry {
+            id: Some(id.clone()),
+            fact: fact.clone(),
+            since: Some(self.today()),
+            source: Some(source.to_string()),
+            ..Default::default()
+        };
+        // step 8e: into the file as it is right now (read again before writing)
+        self.change_doc(&topic, |doc| {
+            // keep a blank line at the end of a hand-written file out of the way
+            let at = doc
+                .lines
+                .iter()
+                .rposition(|l| !matches!(l, Line::Other(s) if s.trim().is_empty()))
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            doc.lines.insert(at, Line::Entry(entry.clone()));
+            Ok(())
+        })?;
         Ok(format!("Remembered as {id} under {topic}: {fact}"))
     }
 
     /// `memory_forget`: remove one entry by id, or all entries containing the words of `query`.
     pub fn forget(&self, args: &ForgetArgs) -> Result<String, String> {
+        self.forget_for(args, DataClass::Pii)
+    }
+
+    /// [`Memory::forget`] among the topics a run that may see up to `max` may see (step 8).
+    pub fn forget_for(&self, args: &ForgetArgs, max: DataClass) -> Result<String, String> {
         let id = args.id.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let query = args
             .query
@@ -685,7 +848,7 @@ impl Memory {
             return Err("give the id of the entry (m17) or words it contains (query)".into());
         }
         let _guard = self.lock();
-        let docs = self.with_ids()?;
+        let (docs, _) = self.visible_docs(max)?;
         let matches = |e: &Entry| match id {
             Some(id) => e.id.as_deref() == Some(id),
             None => {
@@ -710,28 +873,38 @@ impl Memory {
             ));
         }
         let mut removed = Vec::new();
-        for (topic, mut doc) in docs {
-            let before = doc.lines.len();
-            doc.lines.retain(|l| match l {
-                Line::Entry(e) if matches(e) => {
-                    removed.push(format!(
-                        "{} ({}, {topic})",
-                        e.fact,
-                        e.id.as_deref().unwrap_or("?")
-                    ));
-                    false
-                }
-                _ => true,
-            });
-            if doc.lines.len() != before {
-                self.write_doc(&topic, &doc)?;
+        for (topic, doc) in docs {
+            if !doc.entries().any(&matches) {
+                continue;
             }
+            // step 8e: remove from the file as it is right now
+            let gone = self.change_doc(&topic, |doc| {
+                let mut gone = Vec::new();
+                doc.lines.retain(|l| match l {
+                    Line::Entry(e) if matches(e) => {
+                        gone.push(format!(
+                            "{} ({}, {topic})",
+                            e.fact,
+                            e.id.as_deref().unwrap_or("?")
+                        ));
+                        false
+                    }
+                    _ => true,
+                });
+                Ok(gone)
+            })?;
+            removed.extend(gone);
         }
         Ok(format!("Forgotten: {}", removed.join("; ")))
     }
 
     /// `memory_update`: new text for an entry, or mark it outdated (or current again).
     pub fn update(&self, args: &UpdateArgs) -> Result<String, String> {
+        self.update_for(args, DataClass::Pii)
+    }
+
+    /// [`Memory::update`] among the topics a run that may see up to `max` may see (step 8).
+    pub fn update_for(&self, args: &UpdateArgs, max: DataClass) -> Result<String, String> {
         let id = args.id.trim();
         let fact = match args.fact.as_deref() {
             Some(f) => Some(clean_fact(f)?),
@@ -741,37 +914,43 @@ impl Memory {
             return Err("give the new fact or outdated".into());
         }
         let _guard = self.lock();
-        let docs = self.with_ids()?;
+        let (docs, _) = self.visible_docs(max)?;
         let today = self.today();
-        for (topic, mut doc) in docs {
-            let Some(e) = doc.entries_mut().find(|e| e.id.as_deref() == Some(id)) else {
+        for (topic, doc) in docs {
+            if !doc.entries().any(|e| e.id.as_deref() == Some(id)) {
                 continue;
-            };
-            let old = e.fact.clone();
-            if let Some(f) = &fact {
-                e.fact = f.clone();
             }
-            match args.outdated {
-                Some(true) if e.outdated.is_none() => e.outdated = Some(today.clone()),
-                Some(false) => e.outdated = None,
-                _ => {}
-            }
-            let text = format!(
-                "Updated {id} under {topic}: {}{}{}",
-                e.fact,
-                if fact.is_some() && old != e.fact {
-                    format!(" (was: {old})")
-                } else {
-                    String::new()
-                },
-                if e.outdated.is_some() {
-                    " [outdated]"
-                } else {
-                    ""
+            // step 8e: change the entry in the file as it is right now
+            return self.change_doc(&topic, |doc| {
+                let Some(e) = doc.entries_mut().find(|e| e.id.as_deref() == Some(id)) else {
+                    return Err(format!(
+                        "there is no entry {id} any more (changed meanwhile)"
+                    ));
+                };
+                let old = e.fact.clone();
+                if let Some(f) = &fact {
+                    e.fact = f.clone();
                 }
-            );
-            self.write_doc(&topic, &doc)?;
-            return Ok(text);
+                match args.outdated {
+                    Some(true) if e.outdated.is_none() => e.outdated = Some(today.clone()),
+                    Some(false) => e.outdated = None,
+                    _ => {}
+                }
+                Ok(format!(
+                    "Updated {id} under {topic}: {}{}{}",
+                    e.fact,
+                    if fact.is_some() && old != e.fact {
+                        format!(" (was: {old})")
+                    } else {
+                        String::new()
+                    },
+                    if e.outdated.is_some() {
+                        " [outdated]"
+                    } else {
+                        ""
+                    }
+                ))
+            });
         }
         Err(format!("there is no entry {id}"))
     }
@@ -805,6 +984,16 @@ pub fn topic_heading(topic: &str) -> String {
                 .unwrap_or_default()
                 .replace(['_', '-'], " ")
         })
+}
+
+/// The data class of a new topic file in the cockpit (step 8): about the person, the people in
+/// their life and their places is `pii`, the rest `confidential`.
+pub fn default_class(topic: &str) -> DataClass {
+    if matches!(topic, "person" | "people" | "places") {
+        DataClass::Pii
+    } else {
+        DataClass::Confidential
+    }
 }
 
 /// A topic is a short lower case word (also the file name).
@@ -877,6 +1066,93 @@ mod tests {
     }
 
     #[test]
+    fn in_the_cockpit_with_front_matter_and_data_classes() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = Memory::in_cockpit(
+            dir.path().join("memory/archy"),
+            dir.path().join("data/lessons.md"),
+            "Europe/Berlin",
+        );
+        assert!(m.is_in_cockpit());
+        add(&m, "Heißt Max.", "person").unwrap();
+        add(&m, "Mag Nussbaum.", "preferences").unwrap();
+        let text = std::fs::read_to_string(dir.path().join("memory/archy/person.md")).unwrap();
+        let (meta, body) = split_front_matter(&text);
+        let meta = meta.unwrap();
+        assert_eq!(meta.get("type"), Some("note"));
+        assert_eq!(meta.get("status"), Some("draft"));
+        assert_eq!(meta.get("data_class"), Some("pii"));
+        assert_eq!(
+            meta.get("title"),
+            Some("Archys Gedächtnis: Über die Person")
+        );
+        assert!(body.contains("- Heißt Max. <!-- id=m1 since="), "{body}");
+        let prefs =
+            std::fs::read_to_string(dir.path().join("memory/archy/preferences.md")).unwrap();
+        assert!(prefs.contains("data_class: confidential"), "{prefs}");
+        // the conversation sees all, the background not the person's own data
+        let all = m.context_for(DataClass::Pii).0.unwrap();
+        assert!(
+            all.contains("Heißt Max") && all.contains("Nussbaum"),
+            "{all}"
+        );
+        let bg = m.context_for(DataClass::Confidential).0.unwrap();
+        assert!(!bg.contains("Heißt Max") && bg.contains("Nussbaum"), "{bg}");
+        let list = m
+            .list_for(&ListArgs::default(), DataClass::Confidential)
+            .unwrap();
+        assert!(
+            list.contains("1 entries have data_class above confidential"),
+            "{list}"
+        );
+        assert!(!list.contains("Heißt Max"), "{list}");
+        // a run that may not see it cannot change it either
+        assert!(
+            m.forget_for(
+                &ForgetArgs {
+                    id: Some("m1".into()),
+                    query: None
+                },
+                DataClass::Confidential
+            )
+            .is_err()
+        );
+        // the last entry forgotten: the file goes
+        m.forget(&ForgetArgs {
+            id: Some("m2".into()),
+            query: None,
+        })
+        .unwrap();
+        assert!(!dir.path().join("memory/archy/preferences.md").exists());
+        // text someone wrote into the file by hand keeps it, also without entries
+        add(&m, "Mag Kirschholz", "preferences").unwrap();
+        let prefs_path = dir.path().join("memory/archy/preferences.md");
+        let with_hand = std::fs::read_to_string(&prefs_path).unwrap()
+            + "\nVon Hand: Holzarten nur als Hinweis.\n";
+        std::fs::write(&prefs_path, &with_hand).unwrap();
+        m.forget(&ForgetArgs {
+            id: None,
+            query: Some("Kirschholz".into()),
+        })
+        .unwrap();
+        let kept = std::fs::read_to_string(&prefs_path).unwrap();
+        assert!(kept.contains("Von Hand: Holzarten"), "{kept}");
+        assert!(!kept.contains("Kirschholz"), "{kept}");
+        // the person changes the class by hand: it counts
+        std::fs::write(
+            dir.path().join("memory/archy/person.md"),
+            text.replace("data_class: pii", "data_class: internal"),
+        )
+        .unwrap();
+        assert!(
+            m.context_for(DataClass::Confidential)
+                .0
+                .unwrap()
+                .contains("Heißt Max")
+        );
+    }
+
+    #[test]
     fn syncthing_conflict_copies_are_not_read() {
         let (dir, m) = mem();
         add(&m, "Trinkt Kaffee schwarz", "preferences").unwrap();
@@ -900,7 +1176,7 @@ mod tests {
         assert_eq!(e.id.as_deref(), Some("m17"));
         assert_eq!(e.fact, "Trinkt Kaffee schwarz");
         assert_eq!(e.line(), l);
-        let o = Entry::parse("- Wohnt in Fürth <!-- id=m2 since=2026-01-01 source=conversation outdated=2026-12-10 x=y -->").unwrap();
+        let o = Entry::parse("- Wohnt in Musterstadt <!-- id=m2 since=2026-01-01 source=conversation outdated=2026-12-10 x=y -->").unwrap();
         assert_eq!(o.outdated.as_deref(), Some("2026-12-10"));
         assert_eq!(o.extra, vec![("x".into(), "y".into())]);
         assert!(o.line().ends_with("outdated=2026-12-10 x=y -->"));
@@ -920,7 +1196,7 @@ mod tests {
         assert!(r.contains("m1"), "{r}");
         let rev1 = m.rev();
         assert!(rev1 > rev0);
-        add(&m, "Heißt Uli.", "person").unwrap();
+        add(&m, "Heißt Emma.", "person").unwrap();
         add(&m, "Lena ist die Tochter.", "people").unwrap();
         // the same fact again
         let again = add(&m, "trinkt Kaffee am liebsten schwarz", "preferences").unwrap();
@@ -937,7 +1213,7 @@ mod tests {
         let q = ctx.find("## Menschen").unwrap();
         let r = ctx.find("## Vorlieben").unwrap();
         assert!(p < q && q < r, "{ctx}");
-        assert!(ctx.contains("- Heißt Uli. (m2)"));
+        assert!(ctx.contains("- Heißt Emma. (m2)"));
 
         let list = m.list(&ListArgs::default()).unwrap();
         assert!(
@@ -955,11 +1231,11 @@ mod tests {
         let u = m
             .update(&UpdateArgs {
                 id: "m2".into(),
-                fact: Some("Heißt Ulrich, wird Uli genannt.".into()),
+                fact: Some("Heißt Emmeline, wird Emma genannt.".into()),
                 outdated: None,
             })
             .unwrap();
-        assert!(u.contains("(was: Heißt Uli.)"), "{u}");
+        assert!(u.contains("(was: Heißt Emma.)"), "{u}");
         m.update(&UpdateArgs {
             id: "m3".into(),
             fact: None,
@@ -1058,9 +1334,9 @@ mod tests {
             ),
             "{ctx}"
         );
-        add(&m, "Heißt Uli.", "person").unwrap();
+        add(&m, "Heißt Emma.", "person").unwrap();
         let ctx = m.context().0.unwrap();
-        assert!(ctx.find("Heißt Uli").unwrap() < ctx.find("## Lehren").unwrap());
+        assert!(ctx.find("Heißt Emma").unwrap() < ctx.find("## Lehren").unwrap());
         // the lessons are not touched
         m.forget(&ForgetArgs {
             id: None,

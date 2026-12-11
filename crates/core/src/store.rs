@@ -139,6 +139,7 @@ mod tests {
         for i in 0..10 {
             store
                 .append_action(&ActionEntry {
+                    input_rewritten: None,
                     risk: None,
                     snapshots: Vec::new(),
                     ts_ms: i,

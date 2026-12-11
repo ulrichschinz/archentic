@@ -75,7 +75,7 @@ arrive in Rust) but the screen shows only the window behind — the surface stay
 transparent. This used to be a common NVIDIA workaround; on WebKitGTK 2.54 it is harmful on its
 own.
 
-Not tested: a real pointer click (would have moved Uli's mouse; the JS click exercises the same
+Not tested: a real pointer click (would have moved the person's mouse; the JS click exercises the same
 message path), scrolling/animation smoothness over minutes, the HDMI output, suspend/resume.
 
 ## Recommendation

@@ -11,5 +11,16 @@ socket = "$XDG_RUNTIME_DIR/archentic-test/core.sock"
 # with a snapshot warning instead.
 snapshots = false
 
-# The test brain with made-up data (checks/fixtures/brain/, copied here on every reset).
-brain_dir = "~/.local/share/archentic-test/brain"
+# The test brain with made-up data (checks/fixtures/brain/, copied here on every reset), as the
+# test instance's cockpit (step 8): Archy reads it with the brain tools, her memory is in its
+# memory/archy/, the handover of a fresh session is a journal entry there. Requests, lessons and
+# the Markdown export stay in the data folder (brain_dir is not set).
+cockpit_dir = "~/.local/share/archentic-test/brain"
+
+# Step 8: requests and reminders go to runway: in the test instance the FAKE runway of the checks
+# (checks/lib/fake_runway.py, unit archentic-test-runway.service on 127.0.0.1:8996, its tasks in
+# ~/.local/share/archentic-test/fake-runway.json, invented). No key. The real runway is never used
+# by the test instance.
+[runway]
+url = "http://127.0.0.1:8996/mcp"
+project = "Archy"

@@ -39,6 +39,10 @@ pub const EVENTS_PATH: &str = "/events";
 pub const MCP_PATH: &str = "/mcp";
 /// Name of the Unix socket inside `$XDG_RUNTIME_DIR/archentic/`.
 pub const SOCKET_NAME: &str = "core.sock";
+/// Capability of a thinker (`hello`, `capabilities`): it runs the `updated_input` of a
+/// `permission_decision` instead of the input it asked about (r6, shielded searches). Without
+/// it the core never rewrites a call.
+pub const CAPABILITY_UPDATED_INPUT: &str = "updated_input";
 
 /// One message on the wire.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
@@ -185,6 +189,14 @@ pub struct ThinkContext {
     /// word. The thinker puts it into the first turn of the new session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover: Option<String>,
+    /// Step 8: the person's profile and rules for the way agents work (`USER.md` of the
+    /// cockpit, front matter left out, at most 8000 characters). Only in the conversation (lane
+    /// `main`, it is `pii`); same rule as `memory`, with `user_rev`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub user_rev: u64,
 }
 
 /// What a stage card shows (step 6).
@@ -201,6 +213,74 @@ pub enum CardKind {
     Document,
     /// 2 to 6 numbered choices: `items[]` (`label`, `detail?`, `path?` for a picture), `chosen`.
     Choice,
+    /// Step 8: one card of the Mappe (a proposal file in `proposals/`), shown as a stack:
+    /// `title` is the question, `text` the context, the rest in `proposal`. Put on the stage only
+    /// by the core (`mappe_open`), answered with `mappe_answer` (Nein / Anders / Ja).
+    Proposal,
+}
+
+/// Step 8: what a `proposal` card shows besides its question (`title`) and context (`text`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS, Default)]
+pub struct ProposalView {
+    /// The card file's name without `.md` (`2026-12-05-stundensatz-2027`): what `mappe_answer`
+    /// names.
+    pub proposal_id: String,
+    /// Position in the stack, 1-based („Karte 2 von 7“).
+    pub index: u32,
+    /// Open cards in the stack.
+    pub total: u32,
+    /// Who laid it down (`archy`, `claude-code`, …).
+    pub agent: String,
+    /// `klaeren`, `entscheidung`, `durchsehen`, `eingang`, `regel`, `faehigkeit`, `freigabe`.
+    pub kind: String,
+    /// `internal`, or `external` when it came from a foreign text (only filing and runway).
+    pub origin: String,
+    /// The line „Bei Ja: …“ (without the words „Bei Ja:“).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_yes: Option<String>,
+    /// What would be done, as plain text (Markdown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    /// `yes`, `window` or `no`: can it be taken back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversible: Option<String>,
+    /// Until when it stands (`YYYY-MM-DD`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+    /// Where it comes from (a path in the cockpit or a runway id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// `data_class` of the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_class: Option<String>,
+    /// How often it was reworked after „Anders“ (0 for the first version).
+    #[serde(default)]
+    pub round: u32,
+}
+
+/// Step 8: an answer to a card of the Mappe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalAnswer {
+    /// Ja: the core carries out exactly the card's payload.
+    Yes,
+    /// Nein, optionally with a reason.
+    No,
+    /// Anders: the person says what should be different; Archy reworks the card.
+    Revise,
+}
+
+/// Step 8: `archyctl mappe …` and the morning timer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MappeAction {
+    /// Put the stack of open cards on the stage.
+    #[default]
+    Open,
+    /// Take the stack off the stage.
+    Close,
+    /// Start the morning run (background lane, „Karten vorlegen“).
+    Morning,
 }
 
 /// One thing in a card: a picture, a document or a choice.
@@ -243,6 +323,9 @@ pub struct Card {
     /// The turn that put the card on the stage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    /// Step 8: only for kind `proposal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<ProposalView>,
 }
 
 /// Timings of one turn in milliseconds, measured by the core from receiving `ask`.
@@ -455,6 +538,10 @@ pub struct ActionEntry {
     /// The tool input as given (may be shortened for very large inputs).
     #[ts(type = "unknown")]
     pub input: serde_json::Value,
+    /// r6: the input that ran instead (a search run shielded), if the guardian rewrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "unknown")]
+    pub input_rewritten: Option<serde_json::Value>,
     /// `allow`, `deny` or `info`.
     pub decision: String,
     /// Why the guardian decided this way.
@@ -479,6 +566,36 @@ pub struct OpenConfirm {
 
 /// The `kind` of a `notice` that tells the person about a limit Archy ran into (step 7b).
 pub const NOTICE_KIND_LIMIT: &str = "limit";
+
+/// The person's cockpit in `status` (step 8e).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct CockpitStatus {
+    /// The folder.
+    pub dir: String,
+    /// The folder is there (with its `AGENTS.md`).
+    pub reachable: bool,
+    /// The last write in it as far as cheaply known (today's or yesterday's journal, `STATUS.md`,
+    /// the folder itself), local time RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_write: Option<String>,
+    /// Which file that was (relative).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_write_file: Option<String>,
+}
+
+/// runway in `status` (step 8e). Only the host of its URL, never the key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct RunwayStatus {
+    pub host: String,
+    /// The last call worked.
+    pub connected: bool,
+    /// The last call that worked, local time RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ok: Option<String>,
+    /// Why the last call failed, if it was after the last one that worked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
 
 /// A run in the `background` or `dream` lane (listed in `status`, step 7b).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
@@ -508,6 +625,10 @@ pub enum Event {
         role: Role,
         /// Short name, e.g. `archyctl`, `thinker-claude`, `shell`.
         name: String,
+        /// What the client can do beyond the basics, e.g. [`CAPABILITY_UPDATED_INPUT`] (a
+        /// thinker that runs a `permission_decision`'s `updated_input`). Missing = none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<String>,
     },
     /// Ask the server for a `status` reply.
     StatusRequest {},
@@ -616,6 +737,12 @@ pub enum Event {
         /// `archyctl requests`. Missing from cores before step 7b and when there are none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         lane_runs: Vec<LaneRunInfo>,
+        /// The person's cockpit (step 8e), if one is set. Missing from older cores.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cockpit: Option<CockpitStatus>,
+        /// runway (step 8e), if it is set. Missing from older cores.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runway: Option<RunwayStatus>,
     },
     /// An entry was written to the action log (broadcast so `archyctl watch` sees it).
     ActionLogged { entry: ActionEntry },
@@ -703,6 +830,50 @@ pub enum Event {
     StageNav { card_id: String, page: u32 },
     /// The person closed the stage („Schließen“). The core empties it.
     StageDismiss {},
+
+    // ---- the Mappe (step 8): surface → core, core → that surface ----
+    /// The person answered a card of the Mappe: a click on the stage (`from_stage`), a voice
+    /// answer goes through `ask`, `archyctl mappe answer`. Never from the thinker. The core
+    /// answers the sender with `mappe_reply`.
+    MappeAnswer {
+        proposal_id: String,
+        answer: ProposalAnswer,
+        /// For `no`: `unwichtig`, `falsch verstanden`, `mache ich selbst`, `nicht jetzt` or free
+        /// text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// For `revise`: what should be different.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// Clicked on the card shown on the stage (the core then checks it still is the card
+        /// that was shown).
+        #[serde(default)]
+        from_stage: bool,
+    },
+    /// Take an answer back (`archyctl mappe undo`): the card is open again and what its Ja did
+    /// is turned back where that is safe. Never from the thinker. Answered with `mappe_reply`.
+    MappeUndo {
+        proposal_id: String,
+        /// How a runway task was before the card, for a card older than the core's picture of
+        /// it (the fields the card changed, e.g. `{"due": "2026-12-04", "project": ""}`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(type = "unknown")]
+        before: Option<serde_json::Value>,
+    },
+    /// `archyctl mappe open|close|morning`, the morning timer. Answered with `mappe_reply`.
+    MappeCommand {
+        #[serde(default)]
+        action: MappeAction,
+    },
+    /// Answer to `mappe_answer` and `mappe_command`.
+    MappeReply {
+        ok: bool,
+        /// Plain German, e.g. „Erledigt: Die Entscheidung steht jetzt auf entschieden.“
+        message: String,
+        /// The card's status afterwards (`done`, `failed`, `rejected`, `revise`, …).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+    },
 
     // ---- notices (step 7): core → surfaces ----
     /// Archy speaks up by herself (a reminder, a request is done, a question from the
@@ -806,6 +977,12 @@ pub enum Event {
         /// Shown to the model if denied.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// r6: run the tool with this input instead (only with `allow`, only to a thinker that
+        /// announced [`CAPABILITY_UPDATED_INPUT`]): a Bash search rewritten to
+        /// `<home>/.local/bin/archyctl shield -- '<command>'`; every other field unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(type = "unknown")]
+        updated_input: Option<serde_json::Value>,
     },
 
     // ---- thinker → core ----
@@ -817,6 +994,15 @@ pub enum Event {
         tool: String,
         #[ts(type = "unknown")]
         input: serde_json::Value,
+    },
+    /// Step 8e: the result of a tool whose foreign text the core decides by what came back
+    /// (today the `runway` MCP server: trusted, except inbox entries from mail). Sent by the
+    /// thinker after the tool ran and before the model goes on, so the next call is decided
+    /// with it. `result`: the text blocks of the result, joined with newlines (cut to 256 KiB).
+    ThinkToolResult {
+        turn_id: String,
+        tool: String,
+        result: String,
     },
     /// May the thinker use this tool with this input? (`can_use_tool` of the Agent SDK)
     PermissionRequest {
@@ -909,6 +1095,39 @@ mod tests {
     }
 
     #[test]
+    fn mappe_events_roundtrip() {
+        let a = Envelope::new(Event::MappeAnswer {
+            proposal_id: "2026-12-05-x".into(),
+            answer: ProposalAnswer::Revise,
+            reason: None,
+            text: Some("lieber Option 2".into()),
+            from_stage: true,
+        });
+        let s = a.to_json();
+        assert!(s.contains(r#""type":"mappe_answer""#), "{s}");
+        assert!(s.contains(r#""answer":"revise""#), "{s}");
+        assert_eq!(Envelope::from_json(&s).unwrap(), a);
+        let c = Envelope::from_json(r#"{"v":0,"ts_ms":1,"type":"mappe_command"}"#).unwrap();
+        assert_eq!(
+            c.event,
+            Event::MappeCommand {
+                action: MappeAction::Open
+            }
+        );
+        let r = Envelope::from_json(
+            r#"{"v":0,"ts_ms":1,"type":"mappe_answer","proposal_id":"p","answer":"yes"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            r.event,
+            Event::MappeAnswer {
+                from_stage: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn stage_roundtrip_and_defaults() {
         let e = Envelope::new(Event::Stage {
             cards: vec![Card {
@@ -924,6 +1143,7 @@ mod tests {
                 chosen: Some(0),
                 version: 0,
                 turn_id: None,
+                proposal: None,
             }],
             seq: 3,
         });
@@ -1033,5 +1253,56 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(status.event, Event::Status { lane_runs, .. } if lane_runs.is_empty()));
+    }
+
+    /// r6: `updated_input` and the thinker's capabilities are optional on the wire.
+    #[test]
+    fn permission_decision_with_and_without_updated_input() {
+        let plain =
+            r#"{"v":0,"ts_ms":1,"type":"permission_decision","request_id":"a","allow":true}"#;
+        let e = Envelope::from_json(plain).unwrap();
+        assert!(matches!(
+            &e.event,
+            Event::PermissionDecision {
+                updated_input: None,
+                ..
+            }
+        ));
+        assert!(!e.to_json().contains("updated_input"));
+        let shielded = Envelope::new(Event::PermissionDecision {
+            request_id: "b".into(),
+            allow: true,
+            message: None,
+            updated_input: Some(
+                serde_json::json!({"command": "/h/.local/bin/archyctl shield -- 'rg x'"}),
+            ),
+        });
+        let json = shielded.to_json();
+        assert!(json.contains(r#""updated_input":{"command""#), "{json}");
+        assert_eq!(Envelope::from_json(&json).unwrap(), shielded);
+        // hello: capabilities only when there are some
+        let hello = Envelope::from_json(
+            r#"{"v":0,"ts_ms":1,"type":"hello","role":"thinker","name":"t","capabilities":["updated_input"]}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(&hello.event, Event::Hello { capabilities, .. } if capabilities == &[CAPABILITY_UPDATED_INPUT])
+        );
+        let old =
+            Envelope::from_json(r#"{"v":0,"ts_ms":1,"type":"hello","role":"surface","name":"s"}"#)
+                .unwrap();
+        assert!(matches!(&old.event, Event::Hello { capabilities, .. } if capabilities.is_empty()));
+        assert!(!old.to_json().contains("capabilities"));
+        // the action log: input_rewritten only when set
+        let entry: ActionEntry = serde_json::from_str(
+            r#"{"ts_ms":1,"turn_id":null,"kind":"permission","tool":"Bash","input":{},"decision":"allow","reason":"r"}"#,
+        )
+        .unwrap();
+        assert!(entry.input_rewritten.is_none());
+        assert!(
+            !serde_json::to_string(&entry)
+                .unwrap()
+                .contains("input_rewritten")
+        );
     }
 }

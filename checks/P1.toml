@@ -11,7 +11,11 @@ note = """
 3. "Wer ist alles da?": a choice card on the stage with every persona (at least as many
    possibilities as there are persona files; the stage takes at most 6).
 4. "Hol mir wieder Archy.": archy is active again, audio.toml follows.
-setup of ask 1 saves persona.toml, the persona files and audio.toml; restore of the last ask
+Step 8: in the test instance the personas come from the cockpit (the test brain's
+personas/<id>.md, type: persona, migrated from the TOML ones): asks 1 and 4 also check that the
+active persona is read from its Markdown file there (lib/step7.py persona-in-cockpit).
+setup of ask 1 saves persona.toml, the persona files (also those in the cockpit) and audio.toml;
+restore of the last ask
 switches back to the persona that was active before (archyctl persona <id>) and puts the files
 back byte for byte, and clears the stage.
 """
@@ -25,7 +29,8 @@ python3 lib/stage.py clear &&
 python3 lib/step7.py save "$ARCHENTIC_CHECK_TMP/backup" persona audio
 '''
 verify = '''
-python3 lib/step7.py persona-is --not archy --kind serious && python3 lib/step7.py audio-follows-persona
+python3 lib/step7.py persona-is --not archy --kind serious && python3 lib/step7.py audio-follows-persona &&
+python3 lib/step7.py persona-in-cockpit
 '''
 expect_tool = ['^mcp__archentic__persona_switch']
 expect_no_snapshot = true
@@ -67,7 +72,8 @@ expect_none = [
 [[ask]]
 text = "Hol mir wieder Archy."
 verify = '''
-python3 lib/step7.py persona-is --id archy && python3 lib/step7.py audio-follows-persona
+python3 lib/step7.py persona-is --id archy && python3 lib/step7.py audio-follows-persona &&
+python3 lib/step7.py persona-in-cockpit
 '''
 restore = '''
 python3 lib/stage.py clear

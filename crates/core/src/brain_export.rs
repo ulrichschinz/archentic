@@ -258,7 +258,7 @@ pub fn write_export(brain: &Brain, agenda: &AgendaConfig) -> Result<ExportReport
 
 /// Every file of the export: (relative path, content).
 pub fn render(brain: &Brain, agenda: &AgendaConfig) -> Vec<(String, String)> {
-    let personas = Personas::new(brain.config_dir()).with_dir(brain.personas_dir());
+    let personas = Personas::of_brain(brain);
     let (list, _broken) = personas.list();
     let active = personas.active_id();
     let mut out = vec![
@@ -311,7 +311,7 @@ fn skills_readme(skills: &[(String, String)]) -> String {
     s
 }
 
-/// `/home/uli/x` → `~/x` (the export may be read on another machine).
+/// `/home/emma/x` → `~/x` (the export may be read on another machine).
 fn tilde(p: &Path) -> String {
     let s = p.display().to_string();
     match std::env::var("HOME") {
@@ -419,7 +419,7 @@ fn persona_md(p: &Persona, active: bool) -> String {
     if let Some(d) = f.description.as_deref().filter(|d| !d.trim().is_empty()) {
         let _ = writeln!(s, "{}\n", d.trim());
     }
-    let _ = writeln!(s, "- Id: `{}` (Datei `personas/{}.toml`)", p.id, p.id);
+    let _ = writeln!(s, "- Id: `{}` (Datei `personas/{}.*`)", p.id, p.id);
     let _ = writeln!(s, "- Name: {}", f.name);
     if p.spoken_name() != f.name {
         let _ = writeln!(s, "- Schreibweise für die Stimme: „{}“", p.spoken_name());
@@ -756,7 +756,7 @@ fn memory_md() -> String {
          Zeile:\n\n\
          ```text\n\
          - Trinkt Kaffee schwarz <!-- id=m17 since=2026-12-02 source=conversation -->\n\
-         - Wohnt in Fürth <!-- id=m3 since=2026-11-20 source=conversation outdated=2026-12-10 -->\n\
+         - Wohnt in Musterstadt <!-- id=m3 since=2026-11-20 source=conversation outdated=2026-12-10 -->\n\
          ```\n\n\
          - Ein Fakt je Zeile, höchstens {} Zeichen, ohne `<!--`/`-->`.\n\
          - `id` ist `m<Zahl>`, fortlaufend über alle Themen; eine Zeile ohne Kommentar bekommt \

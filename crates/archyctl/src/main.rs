@@ -11,8 +11,10 @@ use archyctl::brain;
 use archyctl::checks::{self, Check, CheckRecord};
 use archyctl::conn::{self, Conn, Endpoint};
 use archyctl::format;
+use archyctl::guard;
 use archyctl::instance::{self, Instance};
 use archyctl::limits;
+use archyctl::mappe;
 use archyctl::modules;
 use archyctl::personal;
 use archyctl::stage;
@@ -203,13 +205,17 @@ enum Cmd {
         json: bool,
     },
     /// List the personas (colleagues to work with) and the active one; with a name: switch to
-    /// it through the core (voice and speed change at once).
+    /// it through the core (voice and speed change at once). `archyctl persona migrate`: copy
+    /// the TOML personas into the cockpit as Markdown, once (step 8; the TOML files stay).
     Persona {
-        /// Id or name of the persona to switch to, e.g. greta or "Agent Archy".
+        /// Id or name of the persona to switch to, e.g. greta or "Agent Archy"; or `migrate`.
         name: Option<String>,
-        /// The list as JSON: `{active, personas: [{id, name, voice, speed, kind, …}]}`.
+        /// The list as JSON: `{active, in_cockpit, personas: [{id, file, name, voice, speed, kind, …}]}`.
         #[arg(long)]
         json: bool,
+        /// With `migrate`: the cockpit's persona folder (default `<brain_dir>/personas`).
+        #[arg(long, value_name = "DIR")]
+        to: Option<PathBuf>,
     },
     /// Start the nightly look back (dreaming): Archy tidies her memory and proposes lessons and
     /// capabilities (report in ~/.local/share/archentic/dreams/). Without --now it runs only if
@@ -225,6 +231,15 @@ enum Cmd {
         /// Print the core's reply as JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// The Mappe (step 8): cards agents lay down, the person answers Ja, Nein or Anders.
+    /// Without a subcommand: the open cards in the order of the stack.
+    Mappe {
+        /// As JSON.
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<MappeCmd>,
     },
     /// The main session (step 7b): its size, whether it is due for a fresh start, the last
     /// handover note. `session fresh`: start fresh now (the old session writes its handover
@@ -245,6 +260,30 @@ enum Cmd {
         json: bool,
         #[command(subcommand)]
         action: Option<BrainAction>,
+    },
+    /// The guardian's rules outside the core (step 8d). Without a subcommand: every rule with
+    /// its stage in the core and in the Claude Code hook (from guardian.toml). `--hook
+    /// claude-code` is Claude Code's PreToolUse hook: reads its JSON from stdin, classifies the
+    /// call with the guardian's tables (no running core needed), always exits 0; what a rule
+    /// would have asked or denied goes to guard-observed.jsonl in the data directory.
+    Guard {
+        /// Run as the hook of another agent (`claude-code`).
+        #[arg(long, value_name = "AGENT")]
+        hook: Option<String>,
+        /// As JSON.
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<GuardCmd>,
+    },
+    /// Run a search in the guardian's sandbox (r6): the secrets folders and secrets.env are
+    /// empty, the file system read-only, no disks, no network, a cleared environment. The
+    /// guardian rewrites searches over a folder that holds a secrets folder to this. Exit code
+    /// of the command; 126 if the sandbox cannot be set up (nothing ran).
+    Shield {
+        /// The command, as one word: `archyctl shield -- 'grep -r psk ~'`.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<String>,
     },
     /// Run test requests from checks/<ID>.toml and record the results. By default against the
     /// test instance (archentic-test.target): it is put back to a clean state first, started if
@@ -288,15 +327,103 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum GuardCmd {
+    /// Every rule with its stage (core and hook), and what in guardian.toml was ignored.
+    Rules,
+    /// What the rules observed (guard-observed.jsonl): per rule how often, then the last ones.
+    Log {
+        /// Only entries since then: RFC 3339, YYYY-MM-DD, "YYYY-MM-DD HH:MM" or 90m, 24h, 7d ago.
+        #[arg(long, value_name = "TIME")]
+        since: Option<String>,
+        /// How many of the last entries to list (0 = all).
+        #[arg(short = 'n', long = "last", default_value_t = 20, value_name = "N")]
+        n: usize,
+    },
+    /// Put the Claude Code hook into <COCKPIT>/.claude/settings.json (keeps every other setting
+    /// and hook, replaces an older entry of this hook, backs the file up first).
+    InstallHook {
+        /// The cockpit folder (must have an AGENTS.md).
+        cockpit: Option<PathBuf>,
+        /// Only print the snippet for settings.json, change nothing.
+        #[arg(long)]
+        print: bool,
+    },
+    /// The security review: what went wrong or was close in action-log.jsonl (denied, asked,
+    /// said no, failed, restored, sudo) and what the rules observed, as candidate rules (cards
+    /// of kind `regel` with --json).
+    Review {
+        /// Only entries since then (as for `log`).
+        #[arg(long, value_name = "TIME")]
+        since: Option<String>,
+        /// Lay each finding seen at least --min times into the Mappe as a card of kind `regel`
+        /// (once per finding, never again after it had a card).
+        #[arg(long)]
+        cards: bool,
+        #[arg(long, default_value_t = 3)]
+        min: usize,
+    },
+}
+
+#[derive(Subcommand)]
 enum BrainAction {
     /// Write the Markdown export now (archentic-export/: personas, rules); only changed files.
-    Export,
+    /// With --cockpit: the guardian's rules into the cockpit instead (skills/waechter/SKILL.md
+    /// and the marked section of AGENTS.md; folder: the one given, else $ARCHENTIC_COCKPIT_DIR,
+    /// else brain_dir).
+    Export {
+        #[arg(
+            long,
+            num_args = 0..=1,
+            default_missing_value = "",
+            value_name = "DIR"
+        )]
+        cockpit: Option<PathBuf>,
+    },
     /// Copy memory, lessons, requests, dreams, handovers and personas into TARGET (nothing is
     /// deleted or overwritten) and print the next steps.
     Move {
         /// The new brain folder.
         target: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+enum MappeCmd {
+    /// The open cards (order of the stack); --all every card, --expired the expired ones (for
+    /// the weekly review).
+    List {
+        #[arg(long, conflicts_with = "expired")]
+        all: bool,
+        #[arg(long)]
+        expired: bool,
+    },
+    /// One card with payload and answers.
+    Show { id: String },
+    /// Answer a card: ja (the core carries out exactly its payload), nein [Grund: unwichtig,
+    /// falsch verstanden, mache ich selbst, nicht jetzt], anders <was anders sein soll>.
+    Answer {
+        id: String,
+        /// ja, nein or anders.
+        answer: String,
+        /// The reason (nein) or the change (anders).
+        rest: Vec<String>,
+    },
+    /// Take an answer back: the card is open again; what its Ja did is turned back where that
+    /// is safe (runway fields, cockpit files nobody changed since). --before: how a runway task
+    /// was, for a card older than the core's picture of it (JSON, e.g. '{"due":"2026-12-04"}').
+    Undo {
+        id: String,
+        #[arg(long, value_name = "JSON")]
+        before: Option<String>,
+    },
+    /// Per kind and agent: laid down, Ja, Nein, Anders, expired, open.
+    Stats,
+    /// Put the stack on the stage.
+    Open,
+    /// Take the stack off the stage.
+    Close,
+    /// Start the morning run now (as archentic-morning.timer does).
+    Morning,
 }
 
 #[derive(Subcommand)]
@@ -317,6 +444,8 @@ enum StageCmd {
     },
     /// Empty the stage (like the close button).
     Clear,
+    /// Answer the card of the Mappe on the stage like a click: ja, nein [Grund], anders <was>.
+    Answer { answer: String, rest: Vec<String> },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -397,13 +526,30 @@ fn quiet_stdout(cmd: &Cmd) -> bool {
         | Cmd::Persona { json, .. }
         | Cmd::Dream { json, .. }
         | Cmd::Session { json, .. }
-        | Cmd::Brain { json, .. } => *json,
-        Cmd::Talk { .. } => true,
+        | Cmd::Mappe { json, .. }
+        | Cmd::Brain { json, .. }
+        | Cmd::Guard { json, .. } => *json,
+        Cmd::Talk { .. } | Cmd::Shield { .. } => true,
         Cmd::Confirm { .. } | Cmd::Notices { .. } | Cmd::Check { .. } => false,
     }
 }
 
 fn main() -> ExitCode {
+    // step 8d: Claude Code's hook runs before everything else and never fails
+    let args: Vec<String> = std::env::args().collect();
+    // r6: a shielded search prints nothing of its own but the trailer, needs no core
+    if args.get(1).map(String::as_str) == Some("shield") {
+        return match archyctl::shield::command_of(&args[2..]) {
+            Some(cmd) => ExitCode::from(archyctl::shield::run(&cmd)),
+            None => {
+                eprintln!("usage: archyctl shield -- '<command>'");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if let Some(agent) = guard::hook_agent(&args) {
+        return guard::run_hook(&agent);
+    }
     let cli = Cli::parse();
     let instance = match choose_instance(&cli) {
         Ok(i) => i,
@@ -443,6 +589,11 @@ async fn run(cli: Cli, instance: Instance) -> ExitCode {
     let endpoint = instance.endpoint.clone();
     let result = match cli.cmd {
         Cmd::Status { json } => status(&endpoint, json).await,
+        Cmd::Shield { command } => {
+            let code =
+                archyctl::shield::command_of(&command).map_or(2, |cmd| archyctl::shield::run(&cmd));
+            return ExitCode::from(code);
+        }
         Cmd::Ask {
             text,
             json,
@@ -479,25 +630,79 @@ async fn run(cli: Cli, instance: Instance) -> ExitCode {
         Cmd::Limits { since, json } => show_limits(since, json),
         Cmd::Notices { n } => show_notices(n),
         Cmd::Memory { topic, json } => {
+            // step 8: with a cockpit the topic files are in its memory/archy/
+            let b = brain::current();
             if json {
-                let root = brain::current().root().to_path_buf();
-                let entries = personal::memory_entries(&root, topic.as_deref());
+                let entries = personal::memory_entries_in(&b.memory_dir(), topic.as_deref());
                 println!("{}", serde_json::Value::Array(entries));
             } else {
                 println!(
                     "{}",
-                    personal::memory_text(brain::current().root(), topic.as_deref())
+                    personal::memory_text_in(&b.memory_dir(), &b.lessons_path(), topic.as_deref())
                 );
             }
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Persona { name, json } => persona_cmd(&endpoint, name, json).await,
+        Cmd::Persona { name, to, .. } if name.as_deref() == Some("migrate") => {
+            match personal::migrate(to.as_deref()) {
+                Ok(text) => {
+                    println!("{text}");
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(e) => {
+                    eprintln!("archyctl: {e:#}");
+                    Ok(ExitCode::from(1))
+                }
+            }
+        }
+        Cmd::Persona { name, json, .. } => persona_cmd(&endpoint, name, json).await,
         Cmd::Dream { now, since, json } => dream(&endpoint, now, since, json).await,
         Cmd::Session { action, json } => session_cmd(&endpoint, action, json).await,
+        Cmd::Mappe { json, action } => match action {
+            None => mappe::list(false, false, json),
+            Some(MappeCmd::List { all, expired }) => mappe::list(all, expired, json),
+            Some(MappeCmd::Show { id }) => mappe::show(&id, json),
+            Some(MappeCmd::Stats) => mappe::stats(json),
+            Some(MappeCmd::Undo { id, before }) => mappe::undo(&endpoint, id, before, json).await,
+            Some(MappeCmd::Answer { id, answer, rest }) => match mappe::parse_answer(&answer) {
+                Ok(a) => mappe::answer(&endpoint, id, a, rest, false, json).await,
+                Err(e) => Err(e),
+            },
+            Some(MappeCmd::Open) => {
+                mappe::command(&endpoint, protocol::MappeAction::Open, json).await
+            }
+            Some(MappeCmd::Close) => {
+                mappe::command(&endpoint, protocol::MappeAction::Close, json).await
+            }
+            Some(MappeCmd::Morning) => {
+                mappe::command(&endpoint, protocol::MappeAction::Morning, json).await
+            }
+        },
         Cmd::Brain { json, action } => match action {
             None => brain::show(json),
-            Some(BrainAction::Export) => brain::export(json),
+            Some(BrainAction::Export { cockpit: None }) => brain::export(json),
+            Some(BrainAction::Export { cockpit: Some(dir) }) => {
+                guard::export_cockpit(Some(dir), json)
+            }
             Some(BrainAction::Move { target }) => brain::move_to(&target),
+        },
+        Cmd::Guard {
+            hook: _,
+            json,
+            action,
+        } => match action {
+            None | Some(GuardCmd::Rules) => guard::show_rules(json),
+            Some(GuardCmd::Log { since, n }) => guard::show_log(since, n, json),
+            Some(GuardCmd::InstallHook { cockpit, print }) => {
+                guard::install_hook(cockpit, print, json)
+            }
+            Some(GuardCmd::Review { since, cards, min }) => {
+                if cards {
+                    guard::review_cards(since, min, json)
+                } else {
+                    guard::show_review(since, json)
+                }
+            }
         },
         Cmd::Check {
             ids,
@@ -808,7 +1013,7 @@ async fn persona_cmd(endpoint: &Endpoint, name: Option<String>, json: bool) -> R
         .or_else(|| personal::active_from_file(&dir));
         println!(
             "{}",
-            personal::personas_json(&brain::current().personas_dir(), active.as_deref())
+            personal::personas_json(&personal::personas(), active.as_deref())
         );
         return Ok(ExitCode::SUCCESS);
     }
@@ -818,7 +1023,7 @@ async fn persona_cmd(endpoint: &Endpoint, name: Option<String>, json: bool) -> R
             let active = personal::active_persona(&mut conn).await?;
             println!(
                 "{}",
-                personal::personas_text(&brain::current().personas_dir(), active.as_ref())
+                personal::personas_text(&personal::personas(), active.as_ref())
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -864,6 +1069,18 @@ async fn stage_cmd(endpoint: &Endpoint, json: bool, action: Option<StageCmd>) ->
                 stage::wait_for(&mut conn, Duration::from_secs(3), |c| c.is_empty()).await?;
             print(cards, seq);
             Ok(ExitCode::SUCCESS)
+        }
+        Some(StageCmd::Answer { answer, rest }) => {
+            let id = match mappe::shown_id(&cards) {
+                Ok(id) => id,
+                Err(e) => {
+                    eprintln!("archyctl: {e:#}");
+                    return Ok(ExitCode::from(1));
+                }
+            };
+            drop(conn);
+            let a = mappe::parse_answer(&answer)?;
+            mappe::answer(endpoint, id, a, rest, true, json).await
         }
         Some(StageCmd::Choose {
             n,

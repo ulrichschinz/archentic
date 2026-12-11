@@ -75,6 +75,8 @@ fn start_fake_core(socket: &Path, thinker: Arc<AtomicBool>, timings: PathBuf) {
                                 open_confirms: vec![],
                                 persona: None,
                                 lane_runs: vec![],
+                                cockpit: None,
+                                runway: None,
                             });
                         }
                         Event::Ask {
@@ -159,6 +161,7 @@ fn turn(
     if let Some(risk) = risk {
         send(Event::ActionLogged {
             entry: ActionEntry {
+                input_rewritten: None,
                 ts_ms: 1,
                 turn_id: Some(id.clone()),
                 kind: "permission".into(),

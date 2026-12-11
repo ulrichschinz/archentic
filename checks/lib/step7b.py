@@ -10,7 +10,8 @@ Runs in checks/ like lib/step7.py, which it uses for paths, requests and backups
     <data>/action-log.jsonl      every tool call with ts_ms and turn_id
     <data>/notices.jsonl         notices with request_id, created_ms, delivered_ms, kind?
     <data>/thinker-sessions.json main.session_id, previous.session_id (the thinker's)
-    <brain>/handover/<date>-<time>.md   handover notes (brain = brain_dir of core.toml or <data>)
+    <brain>/handover/<date>-<time>.md   handover notes (brain = brain_dir of core.toml or <data>);
+                                 with cockpit_dir (step 8) a journal entry in <cockpit>/journal/
     <core.toml>                  $ARCHENTIC_CORE_CONFIG, else <config>/core.toml
     <lanes.toml>                 <config>/lanes.toml ($ARCHENTIC_CONFIG_DIR, else
                                  $XDG_CONFIG_HOME/archentic, else ~/.config/archentic)
@@ -448,7 +449,29 @@ def limits_has(args: list[str]) -> None:
 
 
 def handover_dir() -> Path:
-    return step7.brain_dir() / "handover"
+    """`<brain>/handover`, or with a cockpit (step 8) its `journal/`."""
+    return step7.handover_dir()
+
+
+ARCHY_HEADING = re.compile(r"^## \d{1,2}:\d{2} [—–-] .+\((Agent )?Archy\)\s*$")
+
+
+def new_journal_entries(before: dict[str, str], d: Path) -> list[tuple[Path, str]]:
+    """Step 8: the journal sections Archy appended since `before` (a snapshot of `journal/`),
+    oldest first, as (file, section text)."""
+    out: list[tuple[Path, str]] = []
+    for f in sorted(d.rglob("*.md")) if d.is_dir() else []:
+        old = before.get(str(f.relative_to(d)), "")
+        now = f.read_text()
+        if now == old:
+            continue
+        added = now[len(old):] if now.startswith(old) else now
+        sections = re.split(r"(?m)^(?=## )", added)
+        for s in sections:
+            first = s.splitlines()[0] if s.strip() else ""
+            if ARCHY_HEADING.match(first):
+                out.append((f, s.rstrip()))
+    return out
 
 
 def wait_handover(args: list[str]) -> None:
@@ -460,7 +483,22 @@ def wait_handover(args: list[str]) -> None:
     pat = rx(opt(args, "--match") or ".")
     deadline = time.time() + float(opt(args, "--wait", "150") or 150)
     d = handover_dir()
+    in_journal = step7.cockpit_dir() is not None
     while True:
+        if in_journal:
+            entries = new_journal_entries(before, d)
+            if entries:
+                note, text = entries[-1]
+                if "**Lagebild:**" not in text:
+                    fail(f"the journal entry in {note} has no Lagebild line: {text[:300]!r}")
+                if not pat.search(text):
+                    fail(f"the handover entry in {note} does not match {pat.pattern!r}: {text[:300]!r}")
+                print(f"handover entry in {note} ({len(text.split())} words) matches {pat.pattern!r}")
+                return
+            if time.time() >= deadline:
+                fail(f"no new journal entry of Archy in {d} within the wait")
+            time.sleep(1)
+            continue
         new = [f for f in sorted(d.glob("*.md")) if f.name not in before] if d.is_dir() else []
         if new:
             note = new[-1]

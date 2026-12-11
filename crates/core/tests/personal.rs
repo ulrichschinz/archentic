@@ -40,6 +40,7 @@ async fn hello(addr: SocketAddr, role: Role, name: &str) -> Ws {
         Event::Hello {
             role,
             name: name.into(),
+            capabilities: Vec::new(),
         },
     )
     .await;
@@ -157,6 +158,8 @@ async fn memory_and_personas_end_to_end() {
     ] {
         assert!(names.contains(&t.to_string()), "{t} in {names:?}");
     }
+    // step 8: without a cockpit no brain tools
+    assert!(!names.iter().any(|n| n.starts_with("brain_")), "{names:?}");
     let call = |name: &'static str, args: serde_json::Value| {
         let args = args.as_object().cloned().unwrap_or_default();
         let client = &client;

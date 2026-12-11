@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use protocol::{
     ActionEntry, ActivePersona, AudioPhase, Card, CardItem, CardKind, Envelope, Event, Lane,
-    LaneRunInfo, NoticePriority, OpenConfirm, PersonaInfo, Role, Source, TalkAction, ThinkContext,
-    Timings, ToolTiming, TurnTempo, Usage, VoiceInfo, VoiceTimings,
+    LaneRunInfo, MappeAction, NoticePriority, OpenConfirm, PersonaInfo, ProposalAnswer,
+    ProposalView, Role, Source, TalkAction, ThinkContext, Timings, ToolTiming, TurnTempo, Usage,
+    VoiceInfo, VoiceTimings,
 };
 use ts_rs::{Config, TS};
 
@@ -54,6 +55,9 @@ fn main() -> anyhow_free::Result {
     Card::export_all(&cfg)?;
     CardKind::export_all(&cfg)?;
     CardItem::export_all(&cfg)?;
+    ProposalView::export_all(&cfg)?;
+    ProposalAnswer::export_all(&cfg)?;
+    MappeAction::export_all(&cfg)?;
     println!("wrote TypeScript types to {}", ts_dir.display());
     Ok(())
 }

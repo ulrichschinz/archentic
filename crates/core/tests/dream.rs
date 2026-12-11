@@ -40,6 +40,7 @@ async fn hello(addr: SocketAddr, role: Role, name: &str) -> Ws {
         Event::Hello {
             role,
             name: name.into(),
+            capabilities: Vec::new(),
         },
     )
     .await;
@@ -172,7 +173,7 @@ async fn dream_end_to_end() {
     let r = call(
         "dream_report",
         json!({
-            "summary": "Uli hat über Kaffee und einen Wecker gesprochen. Beim Wecker gab es ein Missverständnis.",
+            "summary": "Emma hat über Kaffee und einen Wecker gesprochen. Beim Wecker gab es ein Missverständnis.",
             "memory_changes": [{"before": "m1 „Trinkt Kaffee schwarz“ + m2 „Mag schwarzen Kaffee“",
                                 "after": "m1 „Trinkt Kaffee schwarz“"}],
             "proposals": [

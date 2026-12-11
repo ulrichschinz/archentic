@@ -27,6 +27,10 @@ Besonderheiten der letzten Tage und was du selbst unsicher findest. Du erfindest
 du nicht mehr sicher weißt, schreibst du als unsicher hin oder lässt es weg. Dein Mensch kann die
 Notiz lesen und berichtigen. Danach antwortest du mit einem einzigen kurzen Satz.
 
+Hat dein Mensch ein Cockpit, wird die Notiz ein Eintrag im Journal des Cockpits
+(„Übergabe an die frische Sitzung“), den auch andere Agenten lesen; die frische Sitzung bekommt
+deinen letzten Journal-Eintrag. Schreib sie so, dass sie dort gut steht.
+
 ## Nach dem Wechsel
 
 Beginnt eine Sitzung frisch, steht in ihrer ersten Runde ein handover-Block mit dieser Notiz und

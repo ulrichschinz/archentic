@@ -15,6 +15,7 @@ pub fn kind_name(kind: CardKind) -> &'static str {
         CardKind::Gallery => "Galerie",
         CardKind::Document => "Dokument",
         CardKind::Choice => "Auswahl",
+        CardKind::Proposal => "Mappe",
     }
 }
 
@@ -25,6 +26,7 @@ fn wire_kind(kind: CardKind) -> &'static str {
         CardKind::Gallery => "gallery",
         CardKind::Document => "document",
         CardKind::Choice => "choice",
+        CardKind::Proposal => "proposal",
     }
 }
 
@@ -73,13 +75,30 @@ pub fn stage_text(cards: &[Card], seq: u64) -> String {
         if let Some(t) = &c.title {
             out.push_str(&format!(" „{t}“"));
         }
-        if c.version > 0 {
+        if c.version > 0 && c.proposal.is_none() {
             out.push_str(&format!(" (Fassung {})", c.version + 1));
+        }
+        if let Some(p) = &c.proposal {
+            out.push_str(&format!(
+                "\n    Karte {} von {} · {} · von {} · {}",
+                p.index, p.total, p.kind, p.agent, p.proposal_id
+            ));
         }
         if let Some(t) = &c.text {
             for line in t.lines() {
                 out.push_str(&format!("\n    {line}"));
             }
+        }
+        if let Some(p) = &c.proposal {
+            if let Some(y) = &p.if_yes {
+                out.push_str(&format!("\n    Bei Ja: {y}"));
+            }
+            if let Some(v) = &p.preview {
+                for line in v.lines() {
+                    out.push_str(&format!("\n    | {line}"));
+                }
+            }
+            out.push_str("\n    [Nein] [Anders] [Ja]");
         }
         for (i, item) in c.items.iter().enumerate() {
             let mark = match c.kind {
@@ -221,6 +240,7 @@ mod tests {
             chosen: None,
             version: 0,
             turn_id: None,
+            proposal: None,
         }
     }
 

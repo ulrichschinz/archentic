@@ -8,7 +8,7 @@ the code does *today*, read the [documentation](../README.md) instead.
 | File | What it is |
 |---|---|
 | [VISION.md](VISION.md) (German) | The picture we are aiming at: a new interface for the whole computer, the principles behind it, and the places where the picture still wobbles |
-| [PLAN.en.md](PLAN.en.md) | The roadmap in English: 19 steps in four stages, every decision with its reasons, and what was measured after each step. Starts with a German–English glossary |
+| [PLAN.en.md](PLAN.en.md) | The roadmap in English: 19 steps in four stages (step 9, the phone as a second surface, was struck in December 2026 and becomes an app in a separate project), every decision with its reasons, and what was measured after each step. Starts with a German–English glossary |
 | [PLAN.md](PLAN.md) (German) | The same roadmap, the working copy that is updated first |
 | [EMMA-TEST.md](EMMA-TEST.md) (German) | The list of everyday requests a person without any technical background should be able to get done by just talking. The automated scenario checks in [`checks/`](../../checks/) come from this list |
 | [contracts/](contracts/) (German) | One contract per step: what the parts (core, thinker, surfaces, capabilities) agreed on before it was built, so several people or agents could build them in parallel |
@@ -25,6 +25,12 @@ the code does *today*, read the [documentation](../README.md) instead.
 | [step7b-contract.md](contracts/step7b-contract.md) | Addendum 7b: parallel background runs, visible limits, lanes, fresh sessions, the shared brain export |
 | [stufe0-contract.md](contracts/stufe0-contract.md) | Interlude "level 0": a test instance separate from the real conversation, with invented test data |
 | [tempo-contract.md](contracts/tempo-contract.md) | Interlude "tempo": measuring speed, one sentence before any tool, a lean setup, instructions as skills |
+
+Step 8 (the shared cockpit, the Mappe, one set of rules for all agents) and its addenda 8e and 8f
+have no contract here: that one was written against the author's own folder of notes and stays
+private. What was built is described in [features](../features.md) and [security](../security.md),
+and step by step in the roadmap. Code comments that name `contracts/step8-contract.md` point to
+that private file.
 
 The binding rules for modules are not here but in [`docs/MODULES.md`](../MODULES.md), because the
 code refers to that file directly.

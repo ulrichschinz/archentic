@@ -69,7 +69,14 @@ pub(super) struct SessionCtl {
     handover: Option<Handover>,
     /// Where `handover/` lives: the brain folder, else the data directory (step 7b, brain).
     pub(super) brain_root: PathBuf,
+    /// Step 8: with the person's cockpit the handover is a journal entry
+    /// (`## HH:MM — Übergabe an die frische Sitzung (Archy)`), and the fresh session reads the
+    /// last entry Archy wrote.
+    pub(super) journal: Option<Arc<crate::cockpit::Cockpit>>,
 }
+
+/// The topic of the journal entry a handover writes (step 8).
+pub const HANDOVER_TOPIC: &str = "Übergabe an die frische Sitzung";
 
 impl SessionCtl {
     pub(super) fn new(data_dir: &Path) -> Self {
@@ -78,6 +85,41 @@ impl SessionCtl {
             threshold: session::DEFAULT_FRESH_TOKENS,
             handover: None,
             brain_root: data_dir.to_path_buf(),
+            journal: None,
+        }
+    }
+
+    /// The newest handover: in the journal (the last entry Archy wrote), else the newest note
+    /// in `handover/`.
+    fn newest_handover(&self) -> Option<(PathBuf, String)> {
+        match &self.journal {
+            Some(c) => c.newest_journal_entry(true),
+            None => session::newest_note(&self.brain_root),
+        }
+    }
+
+    /// The handover this one wrote, as it is on disk now.
+    fn read_handover(&self, path: &Path) -> Option<String> {
+        match &self.journal {
+            Some(c) => c.archy_entry_in(path),
+            None => session::read_note(path),
+        }
+    }
+
+    /// Write the note: a journal entry, else a file in `handover/`.
+    fn write_handover(
+        &self,
+        existing: Option<&Path>,
+        note: &str,
+        now: DateTime<chrono_tz::Tz>,
+    ) -> Result<PathBuf, String> {
+        match &self.journal {
+            Some(c) => {
+                let text = session::clean_note(note)?;
+                c.journal_append_at(HANDOVER_TOPIC, &text, now)
+                    .map(|(path, _)| path)
+            }
+            None => session::write_note(&self.brain_root, existing, note, now),
         }
     }
 }
@@ -132,7 +174,9 @@ impl Hub {
             handover_running: self.session.handover.is_some(),
             pending_fresh: s.pending_fresh,
             retry_after: s.retry_after.filter(|t| *t > now).map(|t| self.local(t)),
-            last_handover: session::newest_note(&self.session.brain_root)
+            last_handover: self
+                .session
+                .newest_handover()
                 .map(|(p, _)| p.display().to_string()),
             last_switch: s.last_switch.map(|t| self.local(t)),
         }
@@ -216,7 +260,13 @@ impl Hub {
                 let now = self.agenda_now();
                 let tz = clock::parse_tz(&self.timezone).unwrap_or(chrono_tz::Europe::Berlin);
                 let hidden_runs = self.running.as_ref().is_some_and(|t| t.hidden);
-                let Some(h) = self.session.handover.as_mut().filter(|_| hidden_runs) else {
+                let Some(existing) = self
+                    .session
+                    .handover
+                    .as_ref()
+                    .filter(|_| hidden_runs)
+                    .map(|h| h.note.clone())
+                else {
                     return Err(
                         "handover_write works only when the core asks for the handover \
                                 note (before a fresh session). Nothing written. If the person \
@@ -224,13 +274,14 @@ impl Hub {
                             .into(),
                     );
                 };
-                let path = session::write_note(
-                    &self.session.brain_root,
-                    h.note.as_deref(),
+                let path = self.session.write_handover(
+                    existing.as_deref(),
                     &note,
                     now.with_timezone(&tz),
                 )?;
-                h.note = Some(path.clone());
+                if let Some(h) = self.session.handover.as_mut() {
+                    h.note = Some(path.clone());
+                }
                 info!(path = %path.display(), chars = note.chars().count(), "handover note written");
                 Ok(format!(
                     "Note written to {}. Answer only „Notiz geschrieben.“ now.",
@@ -314,6 +365,8 @@ impl Hub {
         {
             self.session.state.switched(now);
             self.save_session();
+            // the foreign text of the old session is not in the fresh one (step 8d)
+            self.taint.clear(crate::taint::MAIN);
             info!(
                 turn_id = turn.id,
                 session_id = ?outcome.session_id,
@@ -355,9 +408,9 @@ impl Hub {
         let tz = clock::parse_tz(&self.timezone).unwrap_or(chrono_tz::Europe::Berlin);
         let note = match self.session.state.pending_note.clone() {
             // exactly the note this handover wrote, as it is on disk now
-            Some(path) => session::read_note(&path).map(|text| (path, text)),
+            Some(path) => self.session.read_handover(&path).map(|text| (path, text)),
             // a state from before the note was remembered: the newest note
-            None => session::newest_note(&self.session.brain_root),
+            None => self.session.newest_handover(),
         };
         let Some(note) = note else {
             // without its note there is no switch: the conversation stays where it is

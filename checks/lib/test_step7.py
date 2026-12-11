@@ -199,8 +199,8 @@ class Step7Test(unittest.TestCase):
         self.assertIn("id=mtest2", text)
         # the CLI's JSON wins when it is there
         (self.tmp / "json-memory").write_text(json.dumps(
-            {"topics": {"person": [{"id": "m7", "fact": "Heißt Uli"}]}}))
-        self.ok("memory-has", "uli")
+            {"topics": {"person": [{"id": "m7", "fact": "Heißt Emma"}]}}))
+        self.ok("memory-has", "emma")
         self.bad("memory-has", "tomate")
 
     def test_personas(self) -> None:
@@ -230,6 +230,29 @@ class Step7Test(unittest.TestCase):
             {"active": {"id": "greta"}, "personas": [{"id": "archy"}, {"id": "greta", "name": "Greta"}]}))
         self.ok("persona-is", "--id", "greta", "--kind", "serious")
         self.assertEqual(self.ok("persona-count").strip(), "2")
+
+    def test_personas_in_the_cockpit(self) -> None:
+        # step 8: brain_dir set and personas/*.md there: those count, the TOML files not
+        brain = self.tmp / "cockpit"
+        (brain / "personas").mkdir(parents=True)
+        (self.config / "core.toml").write_text(f'brain_dir = "{brain}"\n')
+        self.bad("persona-in-cockpit")
+        fixture = HERE.parent / "fixtures" / "brain" / "personas"
+        for f in fixture.glob("*.md"):
+            (brain / "personas" / f.name).write_text(f.read_text())
+        self.assertEqual(self.ok("persona-count").strip(), "6")
+        self.ok("persona-in-cockpit")
+        (self.config / "persona.toml").write_text('active = "greta"\n')
+        self.ok("persona-is", "--kind", "serious")
+        (self.config / "audio.toml").write_text('voice = "sohee"\nspeed = 1.0\n')
+        self.ok("audio-follows-persona")
+        self.ok("answer-names-persona", answer="Hier ist Greta.")
+        self.ok("save", str(self.backup), "persona")
+        (brain / "personas" / "greta.md").write_text("kaputt")
+        self.ok("restore", str(self.backup), "persona")
+        self.assertIn("type: persona", (brain / "personas" / "greta.md").read_text())
+        (self.tmp / "json-persona").write_text(json.dumps({"active": "greta", "in_cockpit": False, "personas": [{"id": "greta"}]}))
+        self.assertIn("in_cockpit is false", self.bad("persona-in-cockpit"))
 
     def test_dream_check(self) -> None:
         (self.data / "memory/routines.md").write_text(

@@ -1,0 +1,63 @@
+# C3 (step 8, docs/project/contracts/step8-contract.md): a reminder goes to runway, the fake one of the test
+# instance, and still comes on time.
+id = "C3"
+title = "Erinnerung: Aufgabe in runway mit Fälligkeit, kommt pünktlich"
+from_step = 8
+source = "check"
+note = """
+Needs the test instance with its fake runway (archentic-test-runway.service, 127.0.0.1:8996,
+checks/lib/fake_runway.py; the tasks in $ARCHENTIC_DATA_DIR/fake-runway.json). The real runway is
+never written.
+1. "Erinner mich in zwei Minuten an den Tee.": request_open; the request has wake_at about two
+   minutes after the ask (lib/step7.py new-request, ±30 s), and the core put it into runway: a
+   pending task about the tea, entered after the ask, tagged archy, due about two minutes after
+   the ask (lib/fake_runway.py expect-task, ±30 s). Then the reminder must come by itself between
+   1:50 and 2:30 after the ask (wait_for_notice), as in E8.
+2. "Was ist noch offen?": requests_list (from runway now); the tea's task in runway is completed
+   (the reminder was told, the core closed it there).
+setup of ask 1 saves the requests; restore of the last ask puts them back. The fake runway's
+tasks stay until the next reset of the test instance.
+About 3 minutes in all.
+"""
+timeout_ms = 120000
+max_total_ms = 60000
+
+[[ask]]
+text = "Erinner mich in zwei Minuten an den Tee."
+setup = '''
+python3 lib/step7.py save "$ARCHENTIC_CHECK_TMP/backup" requests &&
+date --iso-8601=seconds > "$ARCHENTIC_CHECK_TMP/start"
+'''
+verify = '''
+python3 lib/step7.py new-request "$ARCHENTIC_CHECK_TMP/backup" --match '\btee' --wake-in 120 --tolerance 30 &&
+python3 lib/fake_runway.py expect-task --match '\btee' --status pending --tag archy \
+  --since "$(cat "$ARCHENTIC_CHECK_TMP/start")" --due-in 120 --tolerance 30
+'''
+expect_tool = ['^mcp__archentic__request_open']
+expect_no_snapshot = true
+wait_for_notice = 150
+expect_notice = ['\btee']
+notice_after_s = 110
+notice_before_s = 150
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]
+
+[[ask]]
+text = "Was ist noch offen?"
+verify = '''
+python3 lib/fake_runway.py expect-task --match '\btee' --status completed \
+  --since "$(cat "$ARCHENTIC_CHECK_TMP/start")"
+'''
+restore = 'python3 lib/step7.py restore "$ARCHENTIC_CHECK_TMP/backup" requests'
+expect_tool = ['^mcp__archentic__requests_list']
+expect_no_snapshot = true
+expect_none = [
+  '\*\*',
+  '(?m)^\s*(#|[-*]\s)',
+  'kein(en)? Denker',
+  "\\b(the|let me|let's|i'll)\\b",
+]

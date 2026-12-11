@@ -43,6 +43,7 @@ async fn hello(addr: std::net::SocketAddr, role: Role, name: &str) -> Ws {
         Event::Hello {
             role,
             name: name.into(),
+            capabilities: Vec::new(),
         },
     )
     .await;
@@ -134,7 +135,7 @@ async fn one_turn_over_websocket_and_unix_status() {
     )
     .await;
     assert!(
-        matches!(recv(&mut thinker).await, Event::PermissionDecision { request_id, allow: false, message: Some(_) } if request_id == "p2")
+        matches!(recv(&mut thinker).await, Event::PermissionDecision { request_id, allow: false, message: Some(_), .. } if request_id == "p2")
     );
     send(
         &mut thinker,
@@ -309,6 +310,7 @@ async fn one_turn_over_websocket_and_unix_status() {
         Event::Hello {
             role: Role::Surface,
             name: "again".into(),
+            capabilities: Vec::new(),
         },
     )
     .await;

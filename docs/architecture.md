@@ -21,7 +21,9 @@ depth, see [security](security.md); for settings, see [configuration](configurat
 Every box except `archyctl` (a command) is its own process with its own systemd user unit. The
 core, the thinker, audio and the capability modules have `PartOf=archentic.target`; the target
 also pulls in the two senses, `stt.service` and `tts.service`. The shell belongs to
-`graphical-session.target` instead.
+`graphical-session.target` instead. Two timers start `archyctl` on a schedule: `archentic-dream.timer`
+(03:00, the nightly look back) and `archentic-morning.timer` (06:30, the morning run of the
+Mappe).
 
 ```mermaid
 flowchart LR
@@ -35,9 +37,10 @@ flowchart LR
 
     subgraph corebox["core (Rust) · 127.0.0.1:8890"]
         hub["hub<br/><sub>turns, lanes, sessions</sub>"]
-        guardian["guardian<br/><sub>risk classes, never-list</sub>"]
+        guardian["guardian<br/><sub>risk classes, never-list,<br/>rules, foreign text, shield</sub>"]
         mcp["MCP server /mcp<br/><sub>own tools + module tools</sub>"]
         stage["/stage/<br/><sub>stage page + files</sub>"]
+        mappe["Mappe<br/><sub>cards, fixed executor</sub>"]
     end
 
     thinker["thinker-claude<br/><sub>Python · Claude Agent SDK<br/>drives Claude Code</sub>"]
@@ -55,6 +58,8 @@ flowchart LR
     end
 
     files_md[("Markdown + JSONL files<br/><sub>~/.local/share/archentic</sub>")]
+    cockpit[("cockpit (optional)<br/><sub>shared Markdown folder:<br/>journal, memory, proposals</sub>")]
+    runway[("runway (optional)<br/><sub>the person's task list,<br/>MCP over HTTPS</sub>")]
     snapper[("snapper<br/><sub>btrfs snapshots</sub>")]
 
     person <--> surfaces
@@ -70,6 +75,9 @@ flowchart LR
     hub --- guardian
     guardian --> snapper
     hub --- files_md
+    hub --- cockpit
+    mappe --- cockpit
+    hub -- "MCP client" --> runway
 ```
 
 Three kinds of interfaces, and only three:
@@ -77,7 +85,7 @@ Three kinds of interfaces, and only three:
 | Interface | Who speaks it | Transport |
 |---|---|---|
 | **Events** | core ↔ surfaces and thinker | JSON over WebSocket (`ws://127.0.0.1:8890/events`, one object per text frame) or the Unix socket `$XDG_RUNTIME_DIR/archentic/core.sock` (one object per line) |
-| **MCP** | thinker → core; core → capabilities | streamable HTTP on `127.0.0.1` |
+| **MCP** | thinker → core; core → capabilities; core → runway (optional, the one connection that leaves the machine besides the model itself) | streamable HTTP on `127.0.0.1`; HTTPS to runway |
 | **OpenAI-compatible HTTP** | audio → senses | `/v1/audio/transcriptions`, `/v1/audio/speech`, `GET /health` |
 
 Note that the thinker never talks to a capability module directly. The core connects to every
@@ -85,6 +93,11 @@ module as an MCP client and re-offers its tools through its own MCP endpoint, so
 the guardian and lands in the action log.
 
 All services listen on `127.0.0.1` only.
+
+Two things in the picture are optional and switched on in `core.toml`: the **cockpit**
+(`cockpit_dir`), a folder of Markdown files that belongs to the person and that several agents
+work in, and **runway** (`[runway]`), the person's task list on a server of their own. Without
+them the core keeps everything in its data folder, as before.
 
 ## Components
 
@@ -98,20 +111,27 @@ everything that has to be decided in fixed code rather than in a prompt.
 |---|---|---|
 | **Hub** | [`hub.rs`](../crates/core/src/hub.rs), [`hub/`](../crates/core/src/hub/) | One task owns all state and routes events between clients. Opens a turn per `ask`, queues turns, sends `think` to the thinker, turns `think_delta` into `say`, handles barge-in, measures timings. |
 | **Transports** | [`transport.rs`](../crates/core/src/transport.rs) | WebSocket `/events` and the Unix socket carry exactly the same envelopes. Every client starts with `hello {role, name}`; the core answers `welcome`. Browser origins other than localhost must be listed in `allowed_origins`. |
-| **MCP server** | [`mcp.rs`](../crates/core/src/mcp.rs) | Streamable HTTP at `/mcp`, seen by the thinker as server `archentic`. 35 own tools (`now`, `action_log`, `snapshots`, `restore_from_snapshot`, `settings`, `stage_*`, `requests_list`/`request_*`, `notices_pending`/`notice_add`, `memory_*`, `personas_list`/`persona_*`, `dream_*`, `limits`, `lanes_*`, `session_*`, `handover_write`, `conversation_search`), plus the tools of every capability module. The tool list a session sees depends on its lane (`?lane=` in the MCP URL). |
+| **MCP server** | [`mcp.rs`](../crates/core/src/mcp.rs) | Streamable HTTP at `/mcp`, seen by the thinker as server `archentic`. 49 own tools (`now`, `action_log`, `snapshots`, `restore_from_snapshot`, `settings`, `stage_*`, `requests_list`/`request_*`, `notices_pending`/`notice_add`, `memory_*`, `personas_list`/`persona_*`, `dream_*`, `limits`, `lanes_*`, `session_*`, `handover_write`, `conversation_search`, `brain_*`, `mappe_*`), plus the tools of every capability module. The tool list a session sees depends on its lane (`?lane=` in the MCP URL): with the four modules that ship, 66 tools in the conversation, 30 in a background run and 19 in the nightly run. |
 | **Modules** | [`modules.rs`](../crates/core/src/modules.rs) | Reads `~/.config/archentic/modules.d/*.toml` at start and every 2 s. Connects to each `capability` with an MCP interface and offers its tools as `<module>_<tool>` (the thinker sees e.g. `mcp__archentic__desktop_theme_set`). New or removed modules are picked up without a restart; connected sessions get `notifications/tools/list_changed` and the thinker gets `tools_changed`. |
-| **Guardian and risk** | [`guardian.rs`](../crates/core/src/guardian.rs), [`risk.rs`](../crates/core/src/risk.rs) | Sorts every tool call into a risk class: `read` runs; `change` and `final` get a snapshot first; `outside` (leaves the machine) and `grey` (the grey zone of the never-list) ask the person; `never` is denied. Bash commands are parsed with a small shell lexer. Module tools bring their class in their manifest. Details: [security](security.md). |
+| **Guardian and risk** | [`guardian.rs`](../crates/core/src/guardian.rs), [`risk.rs`](../crates/core/src/risk.rs) | Sorts every tool call into a risk class: `read` runs; `change` and `final` get a snapshot first; `outside` (leaves the machine) and `grey` (the grey zone of the never-list) ask the person; `never` is denied. Bash commands are parsed with a small shell lexer. Module tools bring their class in their manifest. Besides allow, ask and deny there is a fourth answer, `propose`: a background or nightly run that wants something the guardian would ask about gets a card in the Mappe instead of a no. Details: [security](security.md). |
+| **Rules and stages** | [`rules.rs`](../crates/core/src/rules.rs) | One table of rules (secrets, never-list, grey zone, outward only with consent, unattended runs never act outward, no run changes its own rules, foreign text, protected cockpit paths, `sudo`). Each rule has a stage, `beobachten → hinweisen → fragen → sperren` (observe, hint, ask, block), set per rule under `[stages]` in `guardian.toml`; the fixed rules cannot be set lower than their default. What a rule only observed goes to `guard-observed.jsonl`. |
+| **Foreign text** | [`taint.rs`](../crates/core/src/taint.rs) | A run is *tainted* once foreign content came into it (a web page, the camera, a file from `Downloads` or the cockpit's `inbox/`, a reading tool of another MCP server). From then on everything that acts outward or is final asks the person (conversation) or becomes a card with origin `external` (background, nightly run). runway is trusted except inbox entries that come from mail; that is decided by the tool's result, which the thinker reports as `think_tool_result`. |
+| **Shield** | [`shield.rs`](../crates/core/src/shield.rs) | A search over a folder that holds a secrets folder (`grep -r … ~`) is not denied but rewritten to `archyctl shield -- '<command>'`, which runs it in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox: file system read-only, the secrets folders and the secrets file empty, no disks under `/dev`, no network, a cleared environment. The rewritten input travels in `permission_decision.updated_input` and only to a thinker that announced the capability `updated_input` in its `hello`; without it, or without a working `bwrap`, the stricter old verdict applies. |
+| **Rules for other agents** | [`guard_hook.rs`](../crates/core/src/guard_hook.rs), [`waechter.rs`](../crates/core/src/waechter.rs), [`review.rs`](../crates/core/src/review.rs) | The same tables in two softer forms: a `PreToolUse` hook for Claude Code (`archyctl guard --hook claude-code`, needs no running core, does at most `[hook] stage`, by default it only observes), and generated Markdown for every agent that reads it (a skill `skills/waechter/SKILL.md` and a marked section in the cockpit's `AGENTS.md`). The security review groups what went wrong or was close in the action log into candidate rules (`archyctl guard review`). |
 | **Snapshots** | [`snapshot.rs`](../crates/core/src/snapshot.rs) | Before the first change of a turn: `snapper` snapshots of the `root` and `home` configs. Archy's snapshots are kept apart from the system's own (no snapper cleanup algorithm) and pruned by the core: all for 48 h, then one per day for 14 days. Can read files back out of a snapshot (`restore_from_snapshot`). |
-| **Stage** | [`stage.rs`](../crates/core/src/stage.rs) | The cards shown large in the middle of the screen (`text`, `image`, `gallery`, `document`, `choice`). Serves the stage page at `/stage/` (built into the binary from `web/stage/`) and, under `/stage/file/<token>`, only the files that are on the stage right now. Looks at document files every 500 ms so a letter changes while you watch. |
-| **Requests** | [`requests.rs`](../crates/core/src/requests.rs), [`hub/agenda.rs`](../crates/core/src/hub/agenda.rs) | Things that are not done in one turn: a reminder with a time, something Archy works on in the background, a question waiting for the person. One Markdown file with a TOML header per request. |
+| **Stage** | [`stage.rs`](../crates/core/src/stage.rs) | The cards shown large in the middle of the screen (`text`, `image`, `gallery`, `document`, `choice`, and `proposal` for the Mappe's stack, which only the core puts there). Serves the stage page at `/stage/` (built into the binary from `web/stage/`) and, under `/stage/file/<token>`, only the files that are on the stage right now. Looks at document files every 500 ms so a letter changes while you watch. |
+| **Requests** | [`requests.rs`](../crates/core/src/requests.rs), [`hub/agenda.rs`](../crates/core/src/hub/agenda.rs) | Things that are not done in one turn: a reminder with a time, something Archy works on in the background, a question waiting for the person. One Markdown file with a TOML header per request. With runway configured, each request is mirrored there (see below). |
+| **Cockpit** | [`cockpit.rs`](../crates/core/src/cockpit.rs) | Optional (`cockpit_dir`): the person's shared folder of Markdown files with front matter (`type`, `title`, `data_class`, …). Archy reads it with `brain_read`, `brain_search`, `brain_list`, `brain_status` and writes only through `brain_journal_append`, `brain_note`, `brain_inbox`, `brain_file`, `brain_user_rule`, which keep the folder's conventions in code: re-read right before writing, append only, never touch sync conflict copies. What a run may see follows the data class (`pii` only in the conversation and in a nightly run without web; background at most `confidential`); protected paths (the folder's contract, profile, skills, tools, templates, personas) change only in the conversation, after a question. |
+| **runway** | [`runway.rs`](../crates/core/src/runway.rs) | Optional (`[runway]`): an MCP client inside the core (streamable HTTP with TLS) to the person's task server. A request the person has to do becomes an inbox action, one Archy takes over a waiting task with her tag, a reminder a task with a due date; history lines become annotations. The local request file stays the source for run state, so reminders and background runs work when the server is down; a sync task retries every minute and polls linked tasks (default every 120 s), so a task completed elsewhere closes the request here. The key is read from the secrets file when connecting and never logged. |
+| **Mappe** | [`mappe/`](../crates/core/src/mappe/), [`hub/mappe.rs`](../crates/core/src/hub/mappe.rs) | Agents lay down cards, the person answers Ja, Nein or Anders (yes, no, differently). A card is a file `proposals/YYYY-MM-DD-slug.md` in the cockpit (without a cockpit: `<data_dir>/proposals/`). On yes the core carries out exactly the card's payload with a **fixed executor** ([`exec.rs`](../crates/core/src/mappe/exec.rs): `runway.*`, `cockpit.write`, `cockpit.move`, `decision.mark`, `user.rule`, `task.start`, `tool.call`), never a model. Only a surface can answer (a click on the stage, an unambiguous spoken answer, `archyctl mappe answer`); no tool of the model can. Before every yes the core keeps a picture of how things were (`mappe-undo/<card>.json`) so the answer can be taken back ([`undo.rs`](../crates/core/src/mappe/undo.rs)). A morning run (`archentic-morning.timer`, 06:30, background lane, default budget 1.00 USD) lays down cards from runway and the cockpit ([`morning.rs`](../crates/core/src/mappe/morning.rs)); proposals of the nightly run become cards too. |
 | **Notices** | [`notices.rs`](../crates/core/src/notices.rs) | Archy speaking up by herself, with rules of tact: never into a recording or an open question; `urgent` soon, `normal` after 5 s of calm, `low` collected; quiet hours (default 22:00–07:00). |
-| **Memory** | [`memory.rs`](../crates/core/src/memory.rs) | What Archy knows about her person: `memory/<topic>.md`, one fact per line, plus `lessons.md`. Sent to the thinker with every turn (at most 8000 characters), with a revision number so the thinker only re-sends it when it changed. Things that look like secrets are never stored. |
-| **Personas** | [`persona.rs`](../crates/core/src/persona.rs) | Colleagues to choose from, each with name, voice, speed, tone, form of address, verbosity, figure and colour (`personas/<id>.toml`, six ship in [`config/personas/`](../config/personas/)). Switching changes the voice in `audio.toml` and the persona part of the prompt; the fixed rules stay. |
+| **Memory** | [`memory.rs`](../crates/core/src/memory.rs) | What Archy knows about her person: `memory/<topic>.md`, one fact per line, plus `lessons.md`. Sent to the thinker with every turn (at most 8000 characters), with a revision number so the thinker only re-sends it when it changed. Things that look like secrets are never stored. With a cockpit, memory lives in `memory/archy/` there and is re-read before every write. |
+| **Personas** | [`persona.rs`](../crates/core/src/persona.rs) | Colleagues to choose from, each with name, voice, speed, tone, form of address, verbosity, figure and colour (`personas/<id>.toml`, six ship in [`config/personas/`](../config/personas/); with a cockpit `personas/<id>.md` there, the TOML files stay as a fallback). Switching changes the voice in `audio.toml` and the persona part of the prompt; the fixed rules stay. |
 | **Lanes** | [`lanes.rs`](../crates/core/src/lanes.rs), [`hub/agenda.rs`](../crates/core/src/hub/agenda.rs) (`lane_policy`) | Three lines of work: `main` (the conversation), `background` (requests worked on alone, up to 3 at once by default) and `dream` (the nightly look back). What background and dream runs may use is a plain file, `lanes.toml`; a fixed floor in code (nothing leaves the machine, no `sudo`, no access to the core's own socket, port or settings) cannot be switched off there. |
 | **Limits** | [`limits.rs`](../crates/core/src/limits.rs) | Every time a limit bites (budget, waiting for a free background slot, a tool denied in a lane, memory too large, a confirmation timing out …) it is appended to `limits.jsonl` and shown to the person. |
-| **Sessions** | [`session.rs`](../crates/core/src/session.rs), [`hub/session.rs`](../crates/core/src/hub/session.rs) | Tracks the size of the main Claude session. From `session_fresh_tokens` (default 150 000) on, the session is due for a fresh start instead of compaction: the old session writes a handover note in a hidden turn, the new one gets the note plus the last exchanges word for word. Older things can be looked up with `conversation_search`. |
-| **Dreaming** | [`dream.rs`](../crates/core/src/dream.rs) | Once a night (`archentic-dream.timer`, 03:00) a `dream` turn tidies memory and writes `dreams/<date>.md` with proposed lessons and capabilities. Nothing is adopted until the person says yes. |
-| **Brain and export** | [`brain.rs`](../crates/core/src/brain.rs), [`brain_export.rs`](../crates/core/src/brain_export.rs) | The person-owned files (memory, lessons, requests, dreams, handovers, personas) can live in a separate folder (`brain_dir`), for example a shared Markdown knowledge base that several agents use. The core exports personas, the guardian's rules, the lane rules and Archy's skills as Markdown into `archentic-export/`, so other agents (e.g. Claude Code in a terminal) can read and follow them. |
+| **Sessions** | [`session.rs`](../crates/core/src/session.rs), [`hub/session.rs`](../crates/core/src/hub/session.rs) | Tracks the size of the main Claude session. From `session_fresh_tokens` (default 150 000) on, the session is due for a fresh start instead of compaction: the old session writes a handover note in a hidden turn, the new one gets the note plus the last exchanges word for word (with a cockpit the note is a journal entry there). Older things can be looked up with `conversation_search`. |
+| **Dreaming** | [`dream.rs`](../crates/core/src/dream.rs) | Once a night (`archentic-dream.timer`, 03:00) a `dream` turn tidies memory and writes `dreams/<date>.md` (with a cockpit: `memory/archy/dreaming/`) with proposed lessons and capabilities, which also become cards in the Mappe. Nothing is adopted until the person says yes. |
+| **Brain and export** | [`brain.rs`](../crates/core/src/brain.rs), [`brain_export.rs`](../crates/core/src/brain_export.rs) | The person-owned files (memory, lessons, requests, dreams, handovers, personas) can live in a separate folder (`brain_dir`), for example a shared Markdown knowledge base that several agents use. The core exports personas, the guardian's rules, the lane rules and Archy's skills as Markdown into `archentic-export/`, so other agents (e.g. Claude Code in a terminal) can read and follow them. `archyctl brain export --cockpit` writes the guardian's rules into the cockpit instead (the skill and the `AGENTS.md` section above). |
 | **Speech splitter** | [`speech.rs`](../crates/core/src/speech.rs) | Cuts the streamed answer into sentences for TTS (German-aware: ordinals, dates, abbreviations). A long first sentence is cut early at a comma so the first sound comes sooner. |
 
 Every action decision is one line in the action log (`action-log.jsonl`), broadcast as
@@ -130,7 +150,8 @@ Details: [`services/thinker-claude/README.md`](../services/thinker-claude/README
   in parallel). Each `dream` run starts a fresh session. Background and dream runs carry a cost
   budget (`--max-budget-usd`): by default 0.50 USD per background run and 2.00 USD per day for all
   background runs together (`background_budget_usd`, `background_daily_usd` in `core.toml`), and a
-  fixed 1.00 USD per dream.
+  fixed 1.00 USD per dream. The morning run of the Mappe is a background run with its own limit
+  (`mappe_morning_budget_usd`, default 1.00 USD).
 - **System prompt in sections.** The prompt is German and assembled from sections (identity,
   answers, speaking, how to work, time, tools, stage, vision, limits, memory, requests, personas,
   session, skills, context line). Background runs add background rules (nobody listens, nothing
@@ -140,7 +161,7 @@ Details: [`services/thinker-claude/README.md`](../services/thinker-claude/README
 - **Skills plugin.** Instructions only some turns need live in a local Claude Code plugin,
   [`archy-plugin/`](../services/thinker-claude/archy-plugin/) (`archy:stage`, `archy:photos`,
   `archy:documents`, `archy:personas`, `archy:undo`, `archy:session`, `archy:lanes`,
-  `archy:dream-proposals`), loaded with the SDK's `plugins` option. The prompt holds one sentence
+  `archy:dream-proposals`, `archy:cockpit`, `archy:mappe`), loaded with the SDK's `plugins` option. The prompt holds one sentence
   per skill saying when to load it.
 - **First-sentence rule.** In the `main` lane only: when Archy needs a tool, she first writes one
   short sentence with content ("I'll switch the theme to light.") and only then calls the tool.
@@ -155,7 +176,13 @@ Details: [`services/thinker-claude/README.md`](../services/thinker-claude/README
   `PreToolUse` hook answering "ask" for every tool (`gate_all_tools = true`) makes sure even the
   calls Claude Code would approve by itself (read-only tools, harmless Bash) reach the guardian.
   A confirmation the person does not answer within 60 s counts as no; the thinker itself gives up
-  waiting for a decision after 90 s (`permission_timeout_s`).
+  waiting for a decision after 90 s (`permission_timeout_s`). The thinker announces the capability
+  `updated_input` in its `hello`: a decision may then carry a rewritten input (a search to run
+  shielded), which the thinker accepts only if nothing but the Bash `command` changed, and exactly
+  to the shield call.
+- **Tool results for the core.** A `PostToolUse` hook hands the result of every runway tool to the
+  core as `think_tool_result` before the model goes on, so the core decides from what came back
+  whether foreign text entered the run.
 - **Context per turn.** Each `think` carries a context line (time, time zone, how the person
   asked, what is on the stage) and, only when they changed for that session, the persona and
   memory blocks; the first turn of a fresh session also gets the handover.
@@ -225,9 +252,11 @@ listens.
 The stage page: plain ES modules without a build step
 ([`web/stage/stage.js`](../web/stage/stage.js), `cards.js`, `conn.js`, …). It connects to the
 core's event stream, renders the `stage` event (always the whole state, with a sequence number),
-and sends `stage_choose`, `stage_nav` and `stage_dismiss` when the person clicks. The core embeds
+and sends `stage_choose`, `stage_nav` and `stage_dismiss` when the person clicks. The Mappe's
+stack ([`mappe.js`](../web/stage/mappe.js)) has the buttons Nein / Anders / Ja and the arrow keys
+← ↑ →, and sends `mappe_answer`. The core embeds
 the folder into its binary; `ARCHENTIC_WEB_DIR` serves it from disk during development. The same
-page works in an ordinary browser on `http://127.0.0.1:8890/stage/`.
+page works in an ordinary browser on the same machine, at `http://127.0.0.1:8890/stage/`.
 
 ### Capability modules (`crates/capability-*`)
 
@@ -252,9 +281,12 @@ It talks to the core over the Unix socket (or `--ws`) like any other surface:
 
 | Command | What it does |
 |---|---|
-| `status`, `watch` | state of the core; follow every event, tool call and decision |
+| `status`, `watch` | state of the core (thinker, clients, persona, and the cockpit and runway if set); follow every event, tool call and decision |
 | `ask`, `confirm`, `talk` | ask something, answer a confirmation, press/release the talk key |
-| `modules`, `stage` | modules with state and tools; what is on the stage (`choose`, `clear`) |
+| `modules`, `stage` | modules with state and tools; what is on the stage (`choose`, `clear`, `answer` for the Mappe's card) |
+| `mappe` | the open cards; `list`, `show`, `answer`, `undo`, `stats`, `open`, `close`, `morning` |
+| `guard` | every rule with its stage; `rules`, `log`, `review [--cards]`, `install-hook`; `--hook claude-code` is the hook itself |
+| `shield -- '<command>'` | run a search in the guardian's sandbox (what the guardian rewrites searches to); exit code 126 if the sandbox cannot be set up |
 | `requests`, `notices`, `memory`, `persona`, `limits` | the person's readable state |
 | `dream`, `session`, `brain` | nightly run, the main session, the shared brain and its export |
 | `timings`, `tempo` | voice timings and what comes before the first word |
@@ -303,8 +335,8 @@ sequenceDiagram
     Note right of C: to_first_sound_ms → timed, timings.jsonl
     CC->>T: tool call
     T->>C: permission_request
-    C->>C: guardian: class, snapshot / confirm / deny
-    C->>T: permission_decision
+    C->>C: guardian: class, rules, snapshot / confirm / deny / card
+    C->>T: permission_decision (allow, deny, or allow with a rewritten input)
     CC-->>T: rest of the answer
     T->>C: think_delta …, think_done {cost, usage, tempo}
     C-->>P: say …, done
@@ -326,8 +358,15 @@ Step by step:
    `tts` sentence by sentence (at most one ahead of what is sounding) and plays it from the
    first chunk. When the first sample of sentence 0 reaches PipeWire, audio sends `sounding`.
 6. **Tools.** Each tool call becomes a `permission_request`; the guardian decides, takes a
-   snapshot before the first change of the turn or asks the person, and logs the decision. Tools
-   of the core and of modules run behind the core's MCP endpoint.
+   snapshot before the first change of the turn or asks the person, and logs the decision. On the
+   wire the answer is `permission_decision` with `allow` true or false; behind it are four
+   verdicts: allow, ask (a `confirm_request` to the surfaces first), deny, and in runs nobody
+   watches *propose* (the call is refused, and a card in the Mappe asks the person later). A
+   search that would cross a secrets folder is allowed with `updated_input`: the same command
+   wrapped in `archyctl shield`; the action log then holds both `input` and `input_rewritten`.
+   After a runway tool the thinker sends `think_tool_result`, so the next call is decided knowing
+   whether foreign text came in. Tools of the core and of modules run behind the core's MCP
+   endpoint.
 7. **Done.** `think_done` carries cost, token usage, the session id and the tempo. The core
    broadcasts `done` and, once the first sound is known, `timed`.
 
@@ -364,16 +403,17 @@ test instance uses that; `XDG_CONFIG_HOME` is never bent, because Claude Code re
 | What | Where |
 |---|---|
 | Settings | `~/.config/archentic/`: `core.toml`, `thinker-claude.toml`, `audio.toml`, `shell.toml`, `lanes.toml`, `guardian.toml`, `persona.toml`, `personas/`, `modules.d/`, one `<module>.toml` per capability. Examples in [`config/`](../config/) and [`services/thinker-claude/thinker-claude.example.toml`](../services/thinker-claude/thinker-claude.example.toml) |
-| Data that stays on the machine | `~/.local/share/archentic/`: `conversation.jsonl`, `action-log.jsonl`, `notices.jsonl`, `limits.jsonl`, `timings.jsonl`, `checks.jsonl`, `state.json`, `session.json`, `thinker-sessions.json`, `thinker-context.json`, `documents/` |
+| Data that stays on the machine | `~/.local/share/archentic/`: `conversation.jsonl`, `action-log.jsonl`, `notices.jsonl`, `limits.jsonl`, `timings.jsonl`, `checks.jsonl`, `state.json`, `session.json`, `thinker-sessions.json`, `thinker-context.json`, `documents/`; from the guardian's rules `guard-observed.jsonl` (what rules only observed), `guard-hook-taint.json` (foreign text per Claude Code session) and `guard-hook-backups/` (the `settings.json` as it was before `archyctl guard install-hook`); from the Mappe `mappe-undo/<card>.json` (how things were before a yes) |
 | The person's readable files ("brain") | `memory/`, `lessons.md`, `requests/`, `dreams/`, `handover/`, `archentic-export/`: in the data folder, or in `brain_dir` if set in `core.toml` (personas then from `brain_dir/personas/`) |
+| The cockpit, if `cockpit_dir` is set | a folder of the person's own with its conventions (`AGENTS.md`, `USER.md`, `STATUS.md`, `journal/`, `inbox/`, `decisions/`, `templates/`, …). archentic uses in it: `memory/archy/<topic>.md` (memory), `memory/archy/dreaming/` (nightly reports), `journal/<year>/<date>.md` (journal entries, the handover of a fresh session), `proposals/` (the Mappe's cards), `personas/<id>.md`, and the generated `skills/waechter/SKILL.md` plus a marked section of `AGENTS.md`. Requests, lessons and the Markdown export stay in the data folder (or `brain_dir`) |
 | Cache (rebuildable) | `~/.cache/archentic/<name>/`, e.g. stage thumbnails in `core/thumbs/` |
 | Runtime | `$XDG_RUNTIME_DIR/archentic/core.sock` |
 | Logs | the systemd journal only: `journalctl --user -u archentic-core` (one `key=value` line per important event) |
 | Units | `~/.config/systemd/user/`, installed from [`systemd/`](../systemd/) by [`scripts/install.sh`](../scripts/install.sh) |
 
-API keys for additional MCP servers go into a separate `chmod 600` file in the settings folder that
-a small header helper reads; it is deliberately not loaded into any environment, so the commands
-Agent Archy runs cannot see it.
+API keys for additional MCP servers go into a separate `chmod 600` file in the settings folder
+(`secrets.env`) that a small header helper of the thinker reads, and the core itself for runway; it
+is deliberately not loaded into any environment, so the commands Agent Archy runs cannot see it.
 
 ## The protocol crate
 
@@ -390,12 +430,12 @@ The event types, grouped by direction:
 
 | Direction | Events |
 |---|---|
-| any client → core | `hello`, `status_request` |
-| surface → core | `ask`, `talk`, `listen_file`, `cancel`, `confirm_answer`, `stage_choose`, `stage_nav`, `stage_dismiss`, `persona_switch`, `dream_start`, `session_command` |
-| core → clients | `welcome`, `understood`, `working`, `say`, `done`, `error`, `status`, `action_logged`, `listen`, `speak`, `timed`, `confirm_request`, `confirm_resolved`, `stage`, `notice`, `dream_reply`, `session_reply` |
+| any client → core | `hello` (with optional `capabilities`), `status_request` |
+| surface → core | `ask`, `talk`, `listen_file`, `cancel`, `confirm_answer`, `stage_choose`, `stage_nav`, `stage_dismiss`, `mappe_answer`, `mappe_undo`, `mappe_command`, `persona_switch`, `dream_start`, `session_command` |
+| core → clients | `welcome`, `understood`, `working`, `say`, `done`, `error`, `status`, `action_logged`, `listen`, `speak`, `timed`, `confirm_request`, `confirm_resolved`, `stage`, `mappe_reply`, `notice`, `dream_reply`, `session_reply` |
 | audio → core | `audio_state`, `sounding` |
 | core → thinker | `think`, `interrupt`, `permission_decision`, `tools_changed` |
-| thinker → core | `think_delta`, `think_tool`, `permission_request`, `think_done`, `think_error` |
+| thinker → core | `think_delta`, `think_tool`, `think_tool_result`, `permission_request`, `think_done`, `think_error` |
 
 From these Rust types, `cargo run -p archentic-protocol --bin protocol-gen` generates
 
@@ -403,6 +443,10 @@ From these Rust types, `cargo run -p archentic-protocol --bin protocol-gen` gene
   for modules in other languages, and
 - the TypeScript types in [`web/src/protocol/`](../web/src/protocol/), used as JSDoc types by
   the stage page.
+
+The three `mappe_*` events come from surfaces only; the core does not accept them from the thinker.
+`status` also reports the cockpit (reachable, last write) and runway (host, connected, last call)
+when they are configured.
 
 The protocol version is `0`; clients reconnect every 2 s when the core is away and announce
 themselves with `hello` again.
@@ -418,10 +462,12 @@ themselves with `hello` again.
 | 8893 | `vision` (MCP) | 8993 |
 | 8894 | `files` (MCP) | 8994 |
 | 8895 | `documents` (MCP) | 8995 |
+| — | runway (a remote server, set in `core.toml`) | 8996: a fake runway with invented tasks ([`checks/lib/fake_runway.py`](../checks/lib/fake_runway.py)) |
 
 New modules take the next free port from 8891 on; the test instance uses the production port plus
 100. Anything that should be reachable from other devices is published separately (for example
-with `tailscale serve`), never by the module itself.
+with `tailscale serve`), never by the module itself. The author does that for the two senses
+only; the core and its stage page are not published.
 
 ## The test instance
 
@@ -438,10 +484,11 @@ touch the person's conversation, memory or settings
 | Settings | `~/.config/archentic/` | `~/.config/archentic-test/` (templates in [`config/test/`](../config/test/)) |
 | Data | `~/.local/share/archentic/` | `~/.local/share/archentic-test/` |
 | Cache | `~/.cache/archentic/` | `~/.cache/archentic-test/` |
-| Brain | the person's | made-up data from [`checks/fixtures/brain/`](../checks/fixtures/brain/) |
+| Brain and cockpit | the person's | made-up data from [`checks/fixtures/brain/`](../checks/fixtures/brain/), copied fresh at every reset |
+| runway | the person's server | `archentic-test-runway.service`: a fake on `127.0.0.1:8996`, seeded from [`checks/fixtures/runway.json`](../checks/fixtures/runway.json), no key |
 | Snapshots | yes | off (`snapshots = false`) |
 | Audio | PipeWire, talk key | `--no-pipewire`: only injected WAV files (`listen_file`) |
-| Shell, dream | yes | no |
+| Shell, dream and morning timers | yes | no |
 
 `archyctl check` resets the test instance to a clean state before a run (keeping only the
 result archives, `checks.jsonl` and `tempo-bench.jsonl`), starts it if needed and stops it afterwards. The guardian's
@@ -463,9 +510,11 @@ fixed floor protects the production folders from a test instance's background ru
 
 ## Planned
 
-archentic is pre-alpha and built step by step. Not there yet, among other things: a phone and
-browser surface beyond the stage page, a second thinker for another model provider, mail and
-other outside capabilities, deadlines instead of confirmations for final actions, an append-only
-backup on a second machine, and replacing notifications, launcher, bar, lock screen and login.
+archentic is pre-alpha and built step by step. Not there yet, among other things: a second
+thinker for another model provider, mail and other outside capabilities, deadlines instead of
+confirmations for final actions, an append-only backup on a second machine, and replacing
+notifications, launcher, bar, lock screen and login. A phone surface was on the roadmap and has
+been struck: access from a phone is to become a separate app in a project of its own, and nothing
+for it is built here; the stage page is served on `127.0.0.1` only.
 Agent Archy speaks German today; other languages, English first, are planned. See the roadmap in
 [`PLAN.en.md`](project/PLAN.en.md) and the material in [project/](project/).

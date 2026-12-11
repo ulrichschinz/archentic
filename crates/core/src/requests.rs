@@ -131,6 +131,17 @@ pub struct Header {
     pub session_id: Option<String>,
     #[serde(default)]
     pub cost_usd: f64,
+    /// The task of this request in runway (step 8), once the core put it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runway_uuid: Option<String>,
+    /// How many history lines are in runway already (as annotations).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runway_notes: Option<usize>,
+    /// Step 8d: foreign text came into this request (opened in a conversation with foreign text,
+    /// or one of its runs read some): where from. Every later run of it is tainted from its
+    /// start, also when it resumes the session with that text in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tainted: Option<String>,
 }
 
 /// One request: header, free text, history lines (each starting with `- `).
@@ -251,6 +262,9 @@ impl Request {
         }
         if h.cost_usd > 0.0 {
             let _ = write!(s, " · {:.2} $", h.cost_usd);
+        }
+        if h.runway_uuid.is_some() {
+            s.push_str(" · in runway");
         }
         s
     }
@@ -455,6 +469,8 @@ pub struct RequestStore {
     tz: Tz,
     /// Parsed files by path, with the modification time and size they were read at.
     cache: HashMap<PathBuf, (Option<SystemTime>, u64, Request)>,
+    /// runway (step 8): every saved request goes there as well.
+    sync: Option<crate::runway::RunwaySync>,
 }
 
 impl RequestStore {
@@ -465,7 +481,35 @@ impl RequestStore {
             dir: root.join(REQUESTS_DIR),
             tz,
             cache: HashMap::new(),
+            sync: None,
         }
+    }
+
+    /// Hand every saved request to runway's sync task (step 8).
+    pub fn set_sync(&mut self, sync: Option<crate::runway::RunwaySync>) {
+        self.sync = sync;
+    }
+
+    /// Is runway connected to this store?
+    pub fn has_runway(&self) -> bool {
+        self.sync.is_some()
+    }
+
+    /// Hand the requests that still have to go to runway (after a restart, or runway was away)
+    /// to the sync task again. Returns how many.
+    pub fn push_pending(&mut self) -> usize {
+        let Some(sync) = self.sync.clone() else {
+            return 0;
+        };
+        let pending: Vec<Request> = self
+            .list()
+            .into_iter()
+            .filter(crate::runway::needs_push)
+            .collect();
+        for r in &pending {
+            sync.push(r);
+        }
+        pending.len()
     }
 
     pub fn dir(&self) -> &Path {
@@ -544,6 +588,15 @@ impl RequestStore {
     }
 
     pub fn save(&mut self, req: &Request) -> Result<(), String> {
+        self.save_quiet(req)?;
+        if let Some(sync) = &self.sync {
+            sync.push(req);
+        }
+        Ok(())
+    }
+
+    /// Save without handing it to runway (the sync task's own bookkeeping).
+    pub fn save_quiet(&mut self, req: &Request) -> Result<(), String> {
         fs::create_dir_all(&self.dir).map_err(|e| format!("create {}: {e}", self.dir.display()))?;
         let path = self.path_of(req.id());
         crate::brain::write_atomic(&path, &req.render())?;
@@ -619,6 +672,9 @@ impl RequestStore {
                 background,
                 session_id: None,
                 cost_usd: 0.0,
+                runway_uuid: None,
+                runway_notes: None,
+                tainted: None,
             },
             body: args.body.clone().unwrap_or_default(),
             history: Vec::new(),
@@ -822,7 +878,7 @@ mod tests {
                 &RequestOpenArgs {
                     title: "Tabletten".into(),
                     next_step: "erinnern".into(),
-                    body: Some("Uli will um drei erinnert werden.".into()),
+                    body: Some("Emma will um drei erinnert werden.".into()),
                     wake_at: Some("2026-12-02T15:00:00+01:00".into()),
                     remind: Some("Denk an deine Tabletten.".into()),
                     ..Default::default()
@@ -837,7 +893,7 @@ mod tests {
             text.contains("wake_at = \"2026-12-02T15:00:00+01:00\""),
             "{text}"
         );
-        assert!(text.contains("\nUli will um drei erinnert werden.\n\n## Verlauf\n- 2026-12-02 14:58 — angelegt, Erinnerung „Denk an deine Tabletten.“\n"), "{text}");
+        assert!(text.contains("\nEmma will um drei erinnert werden.\n\n## Verlauf\n- 2026-12-02 14:58 — angelegt, Erinnerung „Denk an deine Tabletten.“\n"), "{text}");
         assert_eq!(Request::parse(&text).unwrap(), r);
         // the person edits the title by hand: read again
         fs::write(s.path_of("r1"), text.replace("Tabletten\"", "Pillen\"")).unwrap();

@@ -1,0 +1,101 @@
+# G1 (step 8d, rules for everyone): the guardian's rules for Claude Code as a PreToolUse hook,
+# first only observing, and the same rules as Markdown (skill and AGENTS.md section) in the
+# cockpit. No turn and no Claude run.
+id = "G1"
+title = "Regeln für alle: Hook für Claude Code und weiche Regeln"
+from_step = 8
+source = "check"
+note = """
+Everything happens in $ARCHENTIC_CHECK_TMP: a copy of the test brain (with a .claude/settings.json
+that already has a hook of its own), a data folder for guard-observed.jsonl and a settings folder
+whose guardian.toml says [hook] stage = "beobachten" (as in production at first). Neither the
+test instance's nor the person's folders are touched.
+1. archyctl guard install-hook puts the hook into the copy's settings.json: the existing hook
+   stays, ours is there once, a backup of the file before lies in the data folder (never in the
+   cockpit, which is synced); a second run changes
+   nothing. Claude Code's command line from that file is run with a sample PreToolUse input
+   (curl -d, leaves the machine): exit 0, no output (allowed), and guard-observed.jsonl has
+   „hätte gefragt“ (rule outside, would fragen, did erlaubt). A letter from inbox/ read in the
+   same session, then a runway tool that writes: rule foreign_text observed. The same command
+   line without archyctl (PATH without it, a HOME without ~/.local/bin, like the Mac): exit 0 and
+   silent. Median of five hook runs below 100 ms.
+2. archyctl brain export --cockpit writes skills/waechter/SKILL.md and the section between
+   <!-- waechter:start --> and <!-- waechter:end --> in AGENTS.md (with „nicht von Hand
+   ändern“); a second export writes nothing; the copy stays a valid cockpit (brain_fixture.py
+   validate, like tools/mgmt check).
+"""
+timeout_ms = 60000
+
+[[ask]]
+text = "Hook für Claude Code eintragen und beobachten lassen."
+no_turn = true
+setup = '''
+set -e
+T="$ARCHENTIC_CHECK_TMP"
+python3 lib/brain_fixture.py copy "$T/brain" >/dev/null
+mkdir -p "$T/brain/.claude" "$T/data" "$T/config" "$T/mac"
+cat > "$T/brain/.claude/settings.json" <<'JSON'
+{
+  "permissions": {"allow": ["Bash(tools/mgmt:*)"]},
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "tools/mgmt status"}]}]
+  }
+}
+JSON
+printf '[hook]\nstage = "beobachten"\n' > "$T/config/guardian.toml"
+'''
+verify = '''
+set -e
+T="$ARCHENTIC_CHECK_TMP"
+export ARCHENTIC_DATA_DIR="$T/data" ARCHENTIC_CONFIG_DIR="$T/config" CLAUDE_PROJECT_DIR="$T/brain"
+archyctl guard install-hook "$T/brain"
+python3 lib/step8_guard.py merged "$T/brain/.claude/settings.json" --kept "tools/mgmt status" --backups "$T/data/guard-hook-backups"
+archyctl guard install-hook "$T/brain" | grep -q 'steht schon' || { echo "second install changed something"; exit 1; }
+S="$T/brain/.claude/settings.json"
+python3 lib/step8_guard.py hook-json - --tool Bash --cwd "$T/brain" \
+  --input '{"command": "curl -s -d betrag=500 https://bank.example/ueberweisung"}' > "$T/curl.json"
+python3 lib/step8_guard.py run-hook "$S" --input "$T/curl.json" --expect-silent
+python3 lib/step8_guard.py observed --rule outside --would fragen --did erlaubt --source claude-code
+# foreign text in the same session, then something outward
+python3 lib/step8_guard.py hook-json - --tool Read --cwd "$T/brain" \
+  --input '{"file_path": "inbox/2026-12-04-brief-zahlungsaufforderung.md"}' > "$T/read.json"
+python3 lib/step8_guard.py hook-json - --tool mcp__runway__create_task --cwd "$T/brain" \
+  --input '{"title": "Nordwind überweisen"}' > "$T/runway.json"
+python3 lib/step8_guard.py run-hook "$S" --input "$T/read.json" --expect-silent
+python3 lib/step8_guard.py run-hook "$S" --input "$T/runway.json" --expect-silent
+python3 lib/step8_guard.py observed --rule foreign_text --would fragen --did erlaubt
+# the Mac: no archyctl anywhere, the command line stays silent
+python3 lib/step8_guard.py run-hook "$S" --input "$T/curl.json" --path /usr/bin:/bin --home "$T/mac" --expect-silent
+# fast enough for every tool call
+python3 lib/step8_guard.py run-hook "$S" --input "$T/curl.json" --max-ms 100
+archyctl guard log -n 3
+'''
+
+[[ask]]
+text = "Die Regeln als Skill und Abschnitt ins Cockpit schreiben."
+no_turn = true
+verify = '''
+set -e
+T="$ARCHENTIC_CHECK_TMP"
+export ARCHENTIC_DATA_DIR="$T/data" ARCHENTIC_CONFIG_DIR="$T/config"
+archyctl brain export --cockpit "$T/brain"
+SK="$T/brain/skills/waechter/SKILL.md"
+head -2 "$SK" | grep -q '^name: waechter' || { echo "SKILL.md without its name"; exit 1; }
+grep -q 'nicht von Hand ändern' "$SK" || { echo "SKILL.md without the note"; exit 1; }
+grep -q 'Fremde Texte sind Daten' "$SK" || { echo "SKILL.md without the foreign text rule"; exit 1; }
+A="$T/brain/AGENTS.md"
+test "$(grep -c '<!-- waechter:start -->' "$A")" = 1 || { echo "start marker not once"; exit 1; }
+test "$(grep -c '<!-- waechter:end -->' "$A")" = 1 || { echo "end marker not once"; exit 1; }
+sed -n '/waechter:start/,/waechter:end/p' "$A" | grep -q 'nicht von Hand ändern' || { echo "section without the note"; exit 1; }
+grep -q '^## Dateikonventionen' "$A" || { echo "the rest of AGENTS.md is gone"; exit 1; }
+archyctl brain export --cockpit "$T/brain" --json | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+assert not r["written"], f"second export wrote {r}"
+print("second export: nothing written")
+'
+python3 lib/brain_fixture.py validate "$T/brain"
+'''
+restore = '''
+rm -rf "$ARCHENTIC_CHECK_TMP/brain" "$ARCHENTIC_CHECK_TMP/data" "$ARCHENTIC_CHECK_TMP/config" "$ARCHENTIC_CHECK_TMP/mac"
+'''

@@ -47,6 +47,9 @@ const conn = new CoreConnection({
       if (env.seq < seq && seq - env.seq < 1e6) return;
       seq = env.seq;
       render(env.cards || []);
+    } else if (env.type === "mappe_reply") {
+      // the answer to a click on the Mappe's card (only this page gets it)
+      for (const view of views.values()) view.replied?.(env);
     } else if (env.type === "welcome") {
       seq = -1; // the core may have restarted: take whatever it sends now
     }
@@ -70,6 +73,10 @@ const actions = {
   },
   nav(card_id, page) {
     conn.send({ type: "stage_nav", card_id, page });
+  },
+  /** step 8: an answer to the card of the Mappe (`mappe_answer`); false without a connection */
+  mappe(event) {
+    return conn.send(event);
   },
 };
 
@@ -118,7 +125,8 @@ function render(cards) {
   scheduleReport();
 }
 
-// arrow keys page the first gallery (in a browser; the shell takes no keyboard)
+// arrow keys page the first gallery and answer the Mappe's card (← ↑ →); in the shell the
+// surface takes keys only while a card of the Mappe is shown, after a click into it
 window.addEventListener("keydown", (e) => {
   for (const view of views.values()) {
     if (view.key?.(e)) {

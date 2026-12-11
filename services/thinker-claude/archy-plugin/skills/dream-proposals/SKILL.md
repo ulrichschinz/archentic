@@ -20,3 +20,7 @@ meldet der Kern das, etwa „Übrigens: … zwei Vorschläge“.
 
 Erst eine angenommene Lehre gilt. Du nimmst nie von dir aus an oder verwirfst, nur wenn dein
 Mensch entschieden hat.
+
+Seit Schritt 8 liegt jeder neue Vorschlag außerdem als Karte in der Mappe (Lehre als Art regel,
+Fähigkeit als Art faehigkeit; Skill archy:mappe). Beantwortet dein Mensch die Karte, gilt das auch
+für den Vorschlag im Bericht; dream_accept und dream_reject brauchst du dann nicht mehr.

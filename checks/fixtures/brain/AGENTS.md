@@ -46,6 +46,7 @@ Kontakte, Termine, Wissen und das Journal.
 
 ## Verzeichniskarte
 
+<!-- dirs:start -->
 ```
 company/        Stammdaten der Holzwerkstatt
 projects/       ein Ordner je Projekt: YYYY-MM-DD-slug/ mit PROJECT.md + LOG.md
@@ -53,9 +54,14 @@ decisions/      eine Datei je Entscheidung: YYYY-MM-DD-slug.md
 contacts/       organizations/ und people/
 meetings/       Terminnotizen: YYYY/YYYY-MM-DD-slug.md
 journal/        eine Datei pro Tag: YYYY/YYYY-MM-DD.md
-inbox/          unverarbeitete Eingänge: YYYY-MM-DD-slug.md
+inbox/          unverarbeitete Eingänge: YYYY-MM-DD-slug.md; archive/
 knowledge/      dauerhaftes Wissen: Anleitungen, Erkenntnisse
+memory/         Arbeitsgedächtnis der Agenten: archy/ (Agent Archy: Notizen, Rückblicke)
+templates/      Vorlagen für die Dokumenttypen
+personas/       Personas für alle Agenten: <id>.md (type: persona), eine mit default: true
+proposals/      die Mappe: Karten, die Agenten vorlegen und Max entscheidet: YYYY-MM-DD-slug.md (type: proposal)
 ```
+<!-- dirs:end -->
 
 ## Wo kommt was hin?
 
@@ -68,8 +74,14 @@ knowledge/      dauerhaftes Wissen: Anleitungen, Erkenntnisse
 | Person | `contacts/people/` (`data_class: pii`) |
 | Termin | `meetings/` |
 | Anleitung, Erkenntnis | `knowledge/` |
-| Was an einem Tag geschah | `journal/` |
+| Was an einem Tag geschah | `journal/` (Überschrift `## HH:MM — Thema (Agent)`, Zeile `- **Lagebild:** …`) |
+| Persona (Name, Stimme, Ton eines Agenten) | `personas/` (`type: persona`) |
+| Etwas, das Max entscheiden soll (Ja, Nein, Anders) | `proposals/` (`type: proposal`) |
 | Veränderung des Gesamtbilds | `STATUS.md` |
+| Vorgabe von Max zur Arbeitsweise der Agenten | `USER.md`, mit Datum und Anlass |
+| Arbeitsnotiz eines Agenten (Hinweis, keine Tatsache) | `memory/<agent>/` |
+
+Vorlagen für neue Dokumente liegen in `templates/` (`journal.md`, `brief.md`, `note.md`).
 
 ## Dateikonventionen
 

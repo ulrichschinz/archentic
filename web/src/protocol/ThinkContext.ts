@@ -39,4 +39,10 @@ persona?: PersonaInfo | null, persona_rev: number,
  * German: the newest handover note of the old session and the last exchanges word for
  * word. The thinker puts it into the first turn of the new session.
  */
-handover?: string | null, };
+handover?: string | null, 
+/**
+ * Step 8: the person's profile and rules for the way agents work (`USER.md` of the
+ * cockpit, front matter left out, at most 8000 characters). Only in the conversation (lane
+ * `main`, it is `pii`); same rule as `memory`, with `user_rev`.
+ */
+user?: string | null, user_rev: number, };
