@@ -231,7 +231,8 @@ pub struct ProposalView {
     pub total: u32,
     /// Who laid it down (`archy`, `claude-code`, …).
     pub agent: String,
-    /// `klaeren`, `entscheidung`, `durchsehen`, `eingang`, `regel`, `faehigkeit`, `freigabe`.
+    /// `klaeren`, `entscheidung`, `durchsehen`, `eingang`, `regel`, `faehigkeit`, `freigabe`,
+    /// `sicherheit`.
     pub kind: String,
     /// `internal`, or `external` when it came from a foreign text (only filing and runway).
     pub origin: String,

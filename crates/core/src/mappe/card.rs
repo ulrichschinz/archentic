@@ -118,8 +118,8 @@ impl Status {
 }
 
 /// The kinds of cards (the first four from the morning run, `regel`/`faehigkeit` from the
-/// dream, `freigabe` from the guardian's `propose`).
-pub const KINDS: [&str; 7] = [
+/// dream, `freigabe` from the guardian's `propose`, `sicherheit` from the nightly security look).
+pub const KINDS: [&str; 8] = [
     "klaeren",
     "entscheidung",
     "durchsehen",
@@ -127,6 +127,7 @@ pub const KINDS: [&str; 7] = [
     "regel",
     "faehigkeit",
     "freigabe",
+    "sicherheit",
 ];
 
 /// German name of a kind.
@@ -139,6 +140,7 @@ pub fn kind_german(kind: &str) -> &str {
         "regel" => "Regel",
         "faehigkeit" => "Fähigkeit",
         "freigabe" => "Freigabe",
+        "sicherheit" => "Sicherheit",
         other => other,
     }
 }

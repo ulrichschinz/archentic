@@ -3,6 +3,9 @@
 # Started by archentic-dream.timer; `archyctl dream` asks the core, which runs it only when
 # something happened since the last dream. Manually: systemctl --user start archentic-dream
 # or `archyctl dream --now`.
+# Before the dream: the nightly security look (`archyctl guard device --cards`, fixed code, no
+# model): each finding becomes a card of kind `sicherheit` in the Mappe, all fine = silence. The
+# minus: if it fails, the dream still runs.
 [Unit]
 Description=archentic nightly dream (archyctl dream)
 Documentation=file://@REPO@/docs/project/contracts/step7-contract.md
@@ -13,7 +16,9 @@ StartLimitBurst=5
 
 [Service]
 Type=oneshot
+ExecStart=-%h/.local/bin/archyctl guard device --cards
 ExecStart=%h/.local/bin/archyctl dream
 Restart=on-failure
 RestartSec=60
-TimeoutStartSec=120
+# 120 s for the dream, up to 60 s more for the security look (checkupdates)
+TimeoutStartSec=180

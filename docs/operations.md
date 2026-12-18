@@ -202,7 +202,7 @@ flowchart LR
     T --> stt["stt.service<br/><sub>:8881</sub>"]
     T --> tts["tts.service<br/><sub>:8880</sub>"]
     gs["graphical-session.target"] --> shell["archentic-shell<br/><sub>strip + stage</sub>"]
-    timers["timers.target"] --> dt["archentic-dream.timer<br/><sub>03:00</sub>"] --> ds["archentic-dream.service<br/><sub>archyctl dream</sub>"]
+    timers["timers.target"] --> dt["archentic-dream.timer<br/><sub>03:00</sub>"] --> ds["archentic-dream.service<br/><sub>archyctl guard device --cards<br/>archyctl dream</sub>"]
     timers --> mt["archentic-morning.timer<br/><sub>06:30</sub>"] --> ms["archentic-morning.service<br/><sub>archyctl mappe morning</sub>"]
 ```
 
@@ -219,7 +219,7 @@ flowchart LR
 | `stt.service` | whisper.cpp server, OpenAI-compatible | `127.0.0.1:8881` |
 | `tts.service` | Qwen3-TTS server, OpenAI-compatible (not shipped, see above) | `127.0.0.1:8880` |
 | `archentic-shell.service` | the strip at the bottom of the screen and the stage in the middle; `WantedBy=graphical-session.target` | connects to the core |
-| `archentic-dream.timer` / `.service` | the nightly look back at 03:00 (`archyctl dream`); a missed night is caught up after the next start | |
+| `archentic-dream.timer` / `.service` | the nightly look back at 03:00 (`archyctl dream`), before it the security look (`archyctl guard device --cards`, whose failure does not stop the dream); a missed night is caught up after the next start | |
 | `archentic-morning.timer` / `.service` | the morning run of the Mappe at 06:30 (`archyctl mappe morning`): a background run lays down cards; a missed morning is caught up after the next start. Another time: `systemctl --user edit archentic-morning.timer` (an empty `OnCalendar=`, then the new one) | |
 | `archentic-test.target`, `archentic-test-*.service` | the [test instance](#the-test-instance), never enabled; includes `archentic-test-runway.service`, a fake task-list server with invented tasks | `127.0.0.1:8990`, `8992`–`8996` |
 
@@ -355,6 +355,7 @@ denies `mappe answer` and `mappe undo` in her own shell.
 | `guard log` | what the rules only observed (`guard-observed.jsonl`): per rule how often, then the last ones | `archyctl guard log` |
 | `guard install-hook [COCKPIT]` | put the Claude Code hook into `<COCKPIT>/.claude/settings.json`: keeps every other setting and hook, replaces an older entry of this hook, backs the file up first. `--print` only prints the snippet | `archyctl guard install-hook --print` |
 | `guard review` | the security review: what went wrong or was close in the action log (denied, asked, said no, failed, restored, `sudo`) and what the rules observed, as candidate rules. `--since 7d`; `--cards` lays each finding seen at least `--min` times (default 3) into the Mappe as a card of kind `regel`, once per finding | `archyctl guard review --cards` |
+| `guard device` | the nightly security look: updates, a pending restart, the firewall, open ports, Tailscale (Funnel, versions), modes of key files; fixed code, changes nothing, exit 0. `--json`; `--cards` lays each finding into the Mappe as a card of kind `sicherheit`, once per state (the dream timer does this every night) | `archyctl guard device` |
 | `guard --hook claude-code` | the hook itself: reads Claude Code's `PreToolUse` JSON from stdin, classifies the call with the guardian's tables (no running core needed), always exits 0. Not meant to be run by hand | |
 | `shield -- '<command>'` | run a search in the guardian's sandbox: secrets folders and `secrets.env` empty, file system read-only, no disks, no network, a cleared environment. The guardian rewrites Agent Archy's searches to this; you can use it yourself. Exit code of the command, 126 if the sandbox could not be set up (then nothing ran). Everything after `shield` is run, so there is no `--help` | `archyctl shield -- 'rg -l invoice ~'` |
 

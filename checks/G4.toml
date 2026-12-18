@@ -1,0 +1,80 @@
+# G4 (security on the personal device, proposal 5): the nightly security look. Fixed code, no
+# model and no turn: `archyctl guard device` looks at updates, a pending restart, the firewall,
+# open ports, Tailscale and the modes of key files. The machine's real state varies, so only the
+# structure is checked, and that the same state never gets a second card.
+id = "G4"
+title = "Nächtlicher Sicherheitsblick: Funde als Karten, jeder Zustand einmal"
+from_step = 8
+source = "check"
+note = """
+1. archyctl guard device --json against the test instance's settings: exit 0, „enabled“ is a
+   bool, every finding has id (one of the known checks), fingerprint, a German title ending in a
+   question mark, context, if_yes, source = device-check/<id>/<fingerprint>, and a task (title,
+   next_step) only where a Ja starts something; key files never get a task. The text form
+   (without --json) exits 0 too.
+2. --cards into a scratch data folder without cockpit ($ARCHENTIC_CHECK_TMP/data/proposals):
+   one card of kind sicherheit per finding (agent archy, origin internal, data_class internal,
+   action task.start or none); a second run lays no new card. With an empty machine state (all
+   fine) both runs lay nothing, which passes as well.
+"""
+timeout_ms = 150000
+
+[[ask]]
+text = "Den Sicherheitsblick als JSON ausgeben."
+no_turn = true
+verify = '''
+set -e
+T="$ARCHENTIC_CHECK_TMP"
+archyctl guard device > "$T/device.txt"
+grep -q '^Sicherheitsblick\|abgeschaltet' "$T/device.txt" || { echo "no text output"; cat "$T/device.txt"; exit 1; }
+archyctl guard device --json > "$T/device.json"
+python3 - "$T/device.json" <<'PY'
+import json, re, sys
+r = json.load(open(sys.argv[1]))
+assert isinstance(r["enabled"], bool), r
+ids = {"updates", "restart", "firewall", "open-ports", "funnel", "tailscale-version", "key-file"}
+for f in r["findings"]:
+    assert f["id"] in ids, f
+    for k in ("fingerprint", "title", "context", "if_yes", "source"):
+        assert isinstance(f.get(k), str) and f[k].strip(), (k, f)
+    assert f["title"].rstrip().endswith("?"), f["title"]
+    assert f["source"] == f"device-check/{f['id']}/{f['fingerprint']}", f
+    t = f.get("task")
+    if t is not None:
+        assert t["title"].strip() and t["next_step"].strip(), t
+    assert not (f["id"] == "key-file" and t), "a key file never gets a task"
+    assert f["id"] != "restart" or t is None, "a restart is the person's"
+print(f"{len(r['findings'])} findings: {sorted(f['id'] for f in r['findings'])}")
+PY
+'''
+
+[[ask]]
+text = "Die Funde als Karten in die Mappe legen, zweimal."
+no_turn = true
+verify = '''
+set -e
+T="$ARCHENTIC_CHECK_TMP"
+mkdir -p "$T/data"
+export ARCHENTIC_DATA_DIR="$T/data" ARCHENTIC_COCKPIT_DIR="" ARCHENTIC_BRAIN_DIR=""
+archyctl guard device --cards --json > "$T/first.json"
+archyctl guard device --cards --json > "$T/second.json"
+python3 - "$T/first.json" "$T/second.json" "$T/data/proposals" <<'PY'
+import json, pathlib, sys
+first = json.load(open(sys.argv[1]))
+second = json.load(open(sys.argv[2]))
+assert len(first["cards"]) == len(first["findings"]), first
+assert second["cards"] == [], f"second run laid {second['cards']}"
+d = pathlib.Path(sys.argv[3])
+for cid in first["cards"]:
+    text = (d / f"{cid}.md").read_text()
+    head = text.split("\n---", 1)[0]
+    for line in ("kind: sicherheit", "agent: archy", "origin: internal", "data_class: internal"):
+        assert line in head, (cid, line, head)
+    assert "source: \"device-check/" in head, head
+    assert "Sicherheitsblick" in text, cid
+print(f"{len(first['cards'])} cards, second run: none")
+PY
+'''
+restore = '''
+rm -rf "$ARCHENTIC_CHECK_TMP/data" "$ARCHENTIC_CHECK_TMP"/device.* "$ARCHENTIC_CHECK_TMP"/first.json "$ARCHENTIC_CHECK_TMP"/second.json
+'''

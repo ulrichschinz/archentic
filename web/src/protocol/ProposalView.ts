@@ -22,7 +22,8 @@ total: number,
  */
 agent: string, 
 /**
- * `klaeren`, `entscheidung`, `durchsehen`, `eingang`, `regel`, `faehigkeit`, `freigabe`.
+ * `klaeren`, `entscheidung`, `durchsehen`, `eingang`, `regel`, `faehigkeit`, `freigabe`,
+ * `sicherheit`.
  */
 kind: string, 
 /**

@@ -1,6 +1,6 @@
 # Implementation plan: archentic
 
-_English version of `PLAN.md` (the German file is the working copy; keep both in sync). Created 2026-12-01 · Status: **steps 1 to 4 done (stage 1 complete); steps 5 (without backup), 6, 7 and addendum 7b built and tested by Uli (2026-12-05); interludes level 0 and tempo done (2026-12-04). Step 8 (one brain, one folder, one rulebook) re-planned and built on 2026-12-05, addendum 8e (polish after Uli's card test) built on 2026-12-07, both tested by Uli (2026-12-10). Addendum 8f (searches with shielding, wish r6) built, test by Uli pending; step 9 (phone) struck on 2026-12-11: Uli is building a separate app for it in another project. Step 10 (Emma test) postponed: for now Uli tests himself, the login stays with the subscription; the security concept ("Archy as a personal device") is under discussion. All decisions are confirmed; the only open point is the machine for the backup (step 5)**_
+_English version of `PLAN.md` (the German file is the working copy; keep both in sync). Created 2026-12-01 · Status: **steps 1 to 4 done (stage 1 complete); steps 5 (without backup), 6, 7 and addendum 7b built and tested by Uli (2026-12-05); interludes level 0 and tempo done (2026-12-04). Step 8 (one brain, one folder, one rulebook) re-planned and built on 2026-12-05, addendum 8e (polish after Uli's card test) built on 2026-12-07, both tested by Uli (2026-12-10). Addendum 8f (searches with shielding, wish r6) built, test by Uli pending; step 9 (phone) struck on 2026-12-11: Uli is building a separate app for it in another project. Step 10 (Emma test) postponed: for now Uli tests himself, the login stays with the subscription; the security concept ("Archy as a personal device") is under discussion. Step 9b (Archy to install: ISO and backup) planned on 2026-12-17, part 0 (interim backup to the second disk) built. All decisions are confirmed; open is the backup target outside `machine` (step 9b, part F)**_
 
 All code, identifiers, service names, commands, file names and code comments are in English
 (decision 13). What Agent Archy says to the person stays in the person's language, German for now.
@@ -31,6 +31,9 @@ The spoken test requests below are therefore quoted in German.
 | test instance | Test-Instanz | a second, separate set of services used only for checks |
 | level (of the cockpit concept) | Stufe | the steps of `docs/plans/cockpit-konzept.md`, not of this plan |
 | skill | Skill | an instruction Agent Archy loads only when she needs it |
+| inventory | Inventur | the nightly list of what differs on the system from a fresh ISO (step 9b) |
+| backup list | Backup-Liste | the places that are backed up; grows only with the person's yes (step 9b) |
+| setup assistant | Assistent (Einrichtung) | a guided setup (voice, model, login, backup), at first start and any time later (step 9b) |
 
 ## Goal
 
@@ -471,6 +474,8 @@ the key. This is where it shows whether it feels like a conversation.
 - [ ] A backup that cannot be deleted from `machine` (append-only) on a second machine. Snapshots
       alone are not enough: they are on the same disk, and whoever has root can delete them. Tool:
       restic. Which machine is decided by Uli when the time comes
+      — **interim since 2026-12-17:** restic hourly to the second disk `/dev/sda1` (still the same
+      machine); the real backup is now part of step 9b
 - [x] Modules Claude Code does not bring: `desktop` (windows and workspaces through Hyprland,
       `theme`, font size) and Agent Archy's own settings (voice, speaking rate). Modules register
       through their manifest and are picked up without restarting the core
@@ -961,6 +966,36 @@ for it here. The plan worked out on 2026-12-10 (own port via `tailscale serve`, 
 desk, no `pii` cards, phone page, four open questions) is in the git history (commit cfe93c1) and
 can serve the app as a template. Dropped here along with it: the stage over Tailscale, Archy's
 figure on the stage page for the phone, and request U4 from `EMMA-TEST.md`.
+
+### Step 9b — Archy to install: ISO and backup (planned 2026-12-17, part 0 built)
+
+In detail (German): `docs/plans/iso-und-backup.md`. Uli on 2026-12-17: the program comes from the ISO
+and is not backed up. Only what lives afterwards is backed up, and only what is on a list, not the
+whole home folder. Encrypted (also safe against quantum computers) the backup may go anywhere; every
+service must be restorable from it. On first start, setup assistants set up voice, model and login,
+and Archy can call the same assistants again at any time in conversation. The basic equipment is a
+local voice that runs in any VM; a cloud voice (ElevenLabs and others) can be chosen. The ISO is
+built only once Uli releases it.
+
+- [x] **Part 0:** interim backup to `/dev/sda1` (restic, hourly, only the list
+      `/etc/archentic-backup/paths`), built 2026-12-17
+- [ ] **Part A:** inventory: every night the list of what differs from a fresh ISO
+- [ ] **Part B:** backup list in Archy's settings, "What do you back up?", nightly question about new
+      folders (card), check in the security look, a test restore once a month
+- [ ] **Part C:** Archy as the Arch package `archentic` (program into the system, no fixed paths)
+- [ ] **Part D:** setup assistants (module `setup`): you, model, voice and ears, backup; voice
+      replaceable; local basic voice without a graphics card
+- [ ] **Part E:** ISO with archiso, installer archinstall with our template, first start with the assistants
+      (base system, installer and assistant decided 2026-12-17: `docs/plans/iso-grundsystem.md`)
+- [ ] **Part F:** backup target outside `machine`; restore
+
+**Confirmed (Uli, 2026-12-17):** a cloud voice is allowed, as an amendment to decision 1: the local
+voice stays the default, the cloud voice is a choice, and the assistant says that everything Archy
+says then goes to the provider.
+
+**Done when:** in a fresh VM Archy runs after the assistants. Then a test: let her do something,
+backup, delete the VM, reinstall, restore; Archy still knows what she knew, every service runs, and
+she reports what is missing.
 
 ### Step 10 — Emma test with a real person (postponed, Uli 2026-12-11)
 

@@ -9,6 +9,7 @@ pub mod brain_export;
 pub mod clock;
 pub mod cockpit;
 pub mod config;
+pub mod device_check;
 pub mod dream;
 pub mod guard_hook;
 pub mod guardian;

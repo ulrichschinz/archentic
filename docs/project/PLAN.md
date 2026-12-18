@@ -1,6 +1,6 @@
 # Umsetzungsplan: archentic
 
-_Erstellt: 2026-12-01 · zweite Fassung vom selben Tag (größerer Anspruch, Module und Dienste von Anfang an, Fundament in Rust) · Status: **Schritte 1 bis 4 erledigt (Etappe 1 fertig); Schritte 5 (ohne Backup), 6, 7 und Nachtrag 7b gebaut und von Uli getestet (2026-12-05); Zwischenschritte Stufe 0 und Tempo erledigt (2026-12-04). Schritt 8 (ein Brain, eine Mappe, ein Regelwerk) am 2026-12-05 neu geplant und gebaut, Nachtrag 8e (Feinschliff nach Ulis Kartentest) am 2026-12-07 gebaut, beide von Uli getestet (2026-12-10). Nachtrag 8f (Suchen mit Abschirmung, Wunsch r6) gebaut, Test durch Uli steht aus; Schritt 9 (Telefon) am 2026-12-11 gestrichen: Uli baut dafür eine eigene App in einem anderen Projekt. Schritt 10 (Emma-Test) zurückgestellt: Uli testet vorerst selbst, die Anmeldung bleibt beim Abo; das Sicherheitskonzept („Archy als persönliches Gerät“) ist in Diskussion. Alle Grundentscheidungen sind bestätigt; offen ist nur der Rechner für das Backup (Schritt 5)**_
+_Erstellt: 2026-12-01 · zweite Fassung vom selben Tag (größerer Anspruch, Module und Dienste von Anfang an, Fundament in Rust) · Status: **Schritte 1 bis 4 erledigt (Etappe 1 fertig); Schritte 5 (ohne Backup), 6, 7 und Nachtrag 7b gebaut und von Uli getestet (2026-12-05); Zwischenschritte Stufe 0 und Tempo erledigt (2026-12-04). Schritt 8 (ein Brain, eine Mappe, ein Regelwerk) am 2026-12-05 neu geplant und gebaut, Nachtrag 8e (Feinschliff nach Ulis Kartentest) am 2026-12-07 gebaut, beide von Uli getestet (2026-12-10). Nachtrag 8f (Suchen mit Abschirmung, Wunsch r6) gebaut, Test durch Uli steht aus; Schritt 9 (Telefon) am 2026-12-11 gestrichen: Uli baut dafür eine eigene App in einem anderen Projekt. Schritt 10 (Emma-Test) zurückgestellt: Uli testet vorerst selbst, die Anmeldung bleibt beim Abo; das Sicherheitskonzept („Archy als persönliches Gerät“) ist in Diskussion. Schritt 9b (Archy zum Installieren: ISO und Backup) am 2026-12-17 geplant, Teil 0 (Zwischen-Backup auf die zweite Platte) gebaut. Alle Grundentscheidungen sind bestätigt; offen ist das Backup-Ziel außerhalb von `machine` (Schritt 9b, Teil F)**_
 _Fortschritt: Checkboxen abhaken, Datum und Testergebnis unter dem Schritt eintragen._
 
 ## Ziel
@@ -204,6 +204,9 @@ Leitlinien und im Ziel; 15 und 16 in Schritt 8.
      Welcher Denker, welches Modell, welche Anmeldung, das steht in einer Einstellungsdatei
    - **Fähigkeiten** (eigene Werkzeuge) entstehen als MCP-Server, den jeder Denker nutzen kann
    - **Wächter-Regeln** sind Code im Kern, nicht im Prompt
+   - **Ergänzt 2026-12-17 (Uli, Schritt 9b):** Eine Stimme aus der Cloud (ElevenLabs u. a.) ist als
+     Wahl erlaubt; die lokale Stimme bleibt Standard, der Assistent weist darauf hin, dass dann
+     alles, was Archy sagt, zum Anbieter geht. Die Ohren bleiben lokal
    - Anmeldung vorerst über Ulis Claude-Abo (nur für ihn selbst). Spätestens vor Schritt 10 ein
      API-Schlüssel oder ein anderer Anbieter, denn Produkte für andere dürfen laut Anthropic keinen
      claude.ai-Login nutzen
@@ -483,6 +486,8 @@ Loslassen kommt. Hier entscheidet sich, ob sich das Ganze nach Gespräch anfühl
 - [ ] Backup, das sich von `machine` aus nicht löschen lässt (append-only) auf einem zweiten
       Rechner. Snapshots allein reichen nicht: Sie liegen auf derselben Platte, und wer Root hat,
       kann sie löschen. Werkzeug: restic. Welcher Rechner, entscheidet Uli, wenn es so weit ist
+      — **Zwischenlösung seit 2026-12-17:** restic stündlich auf die zweite Platte `/dev/sda1`
+      (noch derselbe Rechner); das richtige Backup ist jetzt Teil von Schritt 9b
 - [x] Module, die Claude Code nicht mitbringt: `desktop` (Fenster und Arbeitsflächen über Hyprland,
       `theme`, Schriftgröße) und die eigenen Einstellungen (Stimme, Sprechtempo). Module melden sich
       über ihre Beschreibungsdatei an und werden ohne Neustart des Kerns erkannt
@@ -1005,6 +1010,36 @@ vom Schreibtisch, keine `pii`-Karten, Telefonseite, vier offene Fragen) steht in
 (Commit cfe93c1) und kann der App als Vorlage dienen. Mit ihm entfallen hier: die Bühne über
 Tailscale, Archys Figur auf der Bühnen-Seite fürs Telefon und das Anliegen U4 aus `EMMA-TEST.md`.
 
+### Schritt 9b — Archy zum Installieren: ISO und Backup (geplant 2026-12-17, Teil 0 gebaut)
+
+Ausführlich in `docs/plans/iso-und-backup.md`. Uli am 2026-12-17: Das Programm kommt vom ISO und wird
+nicht gesichert. Gesichert wird nur, was danach lebt, und nur, was auf einer Liste steht, nicht der
+ganze Home-Ordner. Verschlüsselt (auch gegen Quantenrechner sicher) darf das Backup überall hin; aus
+ihm müssen sich alle Dienste wiederherstellen lassen. Beim ersten Start richten Assistenten Stimme,
+Modell und Anmeldung ein, und Archy kann dieselben Assistenten jederzeit im Gespräch wieder
+aufrufen. Grundausstattung ist eine lokale Stimme, die auf jeder VM läuft; eine Cloud-Stimme
+(ElevenLabs u. a.) ist wählbar. Das ISO wird erst gebaut, wenn Uli es freigibt.
+
+- [x] **Teil 0:** Zwischen-Backup auf `/dev/sda1` (restic, stündlich, nur die Liste
+      `/etc/archentic-backup/paths`), gebaut 2026-12-17
+- [ ] **Teil A:** Inventur: jede Nacht die Liste, was am System anders ist als beim frischen ISO
+- [ ] **Teil B:** Backup-Liste in Archys Einstellungen, „Was sicherst du?“, nächtliche Frage nach
+      neuen Ordnern (Karte), Prüfung im Sicherheitsblick, Probe-Rückholung einmal im Monat
+- [ ] **Teil C:** Archy als Arch-Paket `archentic` (Programm ins System, keine festen Pfade)
+- [ ] **Teil D:** Assistenten (Modul `setup`): Du, Modell, Stimme und Ohren, Backup; Stimme
+      austauschbar; lokale Grundstimme ohne Grafikkarte
+- [ ] **Teil E:** ISO mit archiso, Installer archinstall mit unserer Vorlage, erster Start mit den Assistenten
+      (Grundsystem, Installer und Assistent entschieden 2026-12-17: `docs/plans/iso-grundsystem.md`)
+- [ ] **Teil F:** Backup-Ziel außerhalb von `machine`; Wiederherstellen
+
+**Bestätigt (Uli, 2026-12-17):** Eine Cloud-Stimme ist erlaubt, als Ergänzung zu Grundentscheidung 1:
+Die lokale Stimme bleibt Standard, die Cloud-Stimme ist eine Wahl, und der Assistent sagt dazu, dass
+dann alles, was Archy sagt, zum Anbieter geht.
+
+**Fertig, wenn:** In einer frischen VM läuft Archy nach den Assistenten. Danach Probe: etwas erledigen
+lassen, Backup, VM löschen, neu installieren, wiederherstellen; Archy weiß noch, was sie wusste, alle
+Dienste laufen, und sie meldet, was fehlt.
+
 ### Schritt 10 — Emma-Test mit einem echten Menschen (zurückgestellt, Uli 2026-12-11)
 
 Uli am 2026-12-11: Vorerst bleibt er selbst die Testperson. Er arbeitet mit Archy, meldet Fehler und
@@ -1029,7 +1064,7 @@ kommt „irgendwann“ danach.
 
 **Ziel dazu (Uli, 2026-12-11): Archy als ISO.** Am Ende soll es ein ISO geben, das sich installieren
 lässt, zum Beispiel in einer VM, und nach zwei, drei Einrichtungsschritten läuft Archy in der Grund-
-und Startversion. Kurz- bis mittelfristig; noch nicht als Schritt eingeplant. Passt zum
+und Startversion. Seit 2026-12-17 als Schritt 9b eingeplant (oben, mit dem Backup). Passt zum
 Sicherheitsbild „Archy als persönliches Gerät“ (`docs/plans/sicherheit-persoenliches-geraet.md`).
 
 Hier wird aus dem Gesprächspartner die Bedienoberfläche des Rechners. Die Schritte sind bewusst

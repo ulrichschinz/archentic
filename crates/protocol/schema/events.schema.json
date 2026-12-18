@@ -1832,7 +1832,7 @@
           "minimum": 0
         },
         "kind": {
-          "description": "`klaeren`, `entscheidung`, `durchsehen`, `eingang`, `regel`, `faehigkeit`, `freigabe`.",
+          "description": "`klaeren`, `entscheidung`, `durchsehen`, `eingang`, `regel`, `faehigkeit`, `freigabe`,\n`sicherheit`.",
           "type": "string"
         },
         "origin": {

@@ -7,6 +7,8 @@
 //! - `archyctl guard log`: what the rules observed (`guard-observed.jsonl`).
 //! - `archyctl guard install-hook <cockpit>`: put the hook into `<cockpit>/.claude/settings.json`.
 //! - `archyctl guard review`: the security review over `action-log.jsonl`.
+//! - `archyctl guard device`: the nightly security look at the device
+//!   ([`archentic_core::device_check`]); `--cards` lays the findings into the Mappe.
 
 use std::{
     collections::BTreeMap,
@@ -18,7 +20,7 @@ use std::{
 
 use anyhow::{Result, bail};
 use archentic_core::{
-    guard_hook, guardian, review,
+    device_check, guard_hook, guardian, review,
     rules::{self, Observed, RULES, Stages},
 };
 
@@ -296,6 +298,64 @@ pub fn review_cards(since: Option<String>, min: usize, json: bool) -> Result<Exi
         println!("{} Karten in der Mappe:", cards.len());
         for c in &cards {
             println!("  {} — {}", c.id, c.title);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `archyctl guard device [--cards]`: the nightly security look. Exit code 0 whatever it finds.
+pub fn device(cards: bool, json: bool) -> Result<ExitCode> {
+    let config = crate::mappe::config().device_check;
+    let enabled = config.enabled;
+    let keys = device_check::KeyPlaces::from_guardian(&guardian::Env::current());
+    let now = chrono::Utc::now();
+    let env = device_check::Env {
+        probe: &device_check::SystemProbe,
+        keys,
+        config,
+        now,
+    };
+    let findings = device_check::check(&env);
+    let laid = if cards {
+        let store = crate::mappe::store();
+        Some(device_check::lay_cards(&store, &findings, now).map_err(anyhow::Error::msg)?)
+    } else {
+        None
+    };
+    if json {
+        let list: Vec<serde_json::Value> = findings
+            .iter()
+            .map(|f| {
+                let mut v = serde_json::to_value(f).unwrap_or_default();
+                v["source"] = f.source().into();
+                v
+            })
+            .collect();
+        let mut v = serde_json::json!({
+            "enabled": enabled,
+            "findings": list,
+        });
+        if let Some(laid) = &laid {
+            v["cards"] = laid.iter().map(|c| c.id.clone()).collect::<Vec<_>>().into();
+        }
+        println!("{v}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !enabled {
+        println!("Der Sicherheitsblick ist abgeschaltet ([device_check] enabled = false).");
+        return Ok(ExitCode::SUCCESS);
+    }
+    print!("{}", device_check::text(&findings));
+    if let Some(laid) = laid {
+        if laid.is_empty() {
+            if !findings.is_empty() {
+                println!("\nKeine neuen Karten: jeder Fund hatte schon eine.");
+            }
+        } else {
+            println!("\n{} Karten in der Mappe:", laid.len());
+            for c in &laid {
+                println!("  {} — {}", c.id, c.title);
+            }
         }
     }
     Ok(ExitCode::SUCCESS)

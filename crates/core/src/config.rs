@@ -83,6 +83,9 @@ pub struct FileConfig {
     /// in the cockpit's `AGENTS.md`) name the person, e.g. `"Max"`. Empty or missing = „dein
     /// Mensch“ ([`crate::rules::Person`]).
     pub person_name: Option<String>,
+    /// The nightly security look (`archyctl guard device`): `enabled`, `update_days`,
+    /// `allow_ports` ([`crate::device_check::DeviceCheckFile`]).
+    pub device_check: Option<crate::device_check::DeviceCheckFile>,
 }
 
 /// Effective settings of the core.
@@ -127,6 +130,8 @@ pub struct Config {
     pub mappe: crate::mappe::MappeConfig,
     /// How the generated rule texts name the person (see [`FileConfig::person_name`]).
     pub person: crate::rules::Person,
+    /// The nightly security look (see [`FileConfig::device_check`]).
+    pub device_check: crate::device_check::DeviceCheckConfig,
 }
 
 /// Values given on the command line (they win over the file).
@@ -256,6 +261,7 @@ impl Config {
             runway: None,
             mappe: crate::mappe::MappeConfig::default(),
             person: crate::rules::Person::default(),
+            device_check: crate::device_check::DeviceCheckConfig::default(),
         }
     }
 
@@ -386,6 +392,10 @@ impl Config {
         }
         if let Some(name) = &fc.person_name {
             c.person = crate::rules::Person::named(name);
+        }
+        if let Some(d) = fc.device_check {
+            c.device_check =
+                crate::device_check::DeviceCheckConfig::from_file(d).map_err(anyhow::Error::msg)?;
         }
         if let Some(r) = fc.runway {
             c.runway = crate::runway::RunwayConfig::from_file(r, &c.config_dir)?;

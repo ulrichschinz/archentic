@@ -13,6 +13,7 @@ export const KINDS = {
   regel: "Regel",
   faehigkeit: "Fähigkeit",
   freigabe: "Freigabe",
+  sicherheit: "Sicherheit",
 };
 
 /** The reasons for „Nein“ the contract names (optional). */

@@ -137,6 +137,7 @@ action log and connects everything. Every key is optional. Source:
 | `mappe_expiry_days` | `7` | Step 8: an unanswered card expires after this many days unless it names its own `expires` (1 to 90). |
 | `person_name` | empty | Step 8e: how the generated rule texts (`skills/waechter/SKILL.md`, the guardian section in the cockpit's `AGENTS.md`) name the person, e.g. `"Max"`. Empty = "dein Mensch" (*"your person"*). The code itself names nobody. |
 | `[runway]` | none | Step 8: the person's task list, see [below](#runway-the-task-list). Missing: requests and reminders are local files only. |
+| `[device_check]` | on | The nightly security look, see [below](#device_check-the-nightly-security-look). |
 
 Example:
 
@@ -151,6 +152,24 @@ person_name = "Max"
 `addr`, `socket`, `data_dir`, `cache_dir`, `modules_dir`, `brain_dir` and `cockpit_dir` can also
 be given on the command line of `archentic-core` or through environment variables, which win over
 the file (see [Environment variables](#environment-variables)).
+
+### `[device_check]`: the nightly security look
+
+`archyctl guard device` (run every night before the dream with `--cards`, see
+[security](security.md#the-nightly-security-look)) looks at the device with fixed code. Every key
+is optional. Source: [`crates/core/src/device_check.rs`](../crates/core/src/device_check.rs).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | `false`: the look finds nothing and lays no card. |
+| `update_days` | `7` | A finding when the last full system upgrade (`pacman.log`) is more than this many days ago (1 to 365). |
+| `allow_ports` | `[546, 5353, 41641]` | Ports that are fine on every network even without a firewall (DHCPv6 client, mDNS, Tailscale). A list given here replaces the default. |
+
+```toml
+[device_check]
+update_days = 14
+allow_ports = [546, 5353, 41641, 22000]
+```
 
 ### `[runway]`: the task list
 

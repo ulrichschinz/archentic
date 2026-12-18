@@ -362,6 +362,15 @@ enum GuardCmd {
         #[arg(long, default_value_t = 3)]
         min: usize,
     },
+    /// The nightly security look: updates, a pending restart, the firewall, open ports, Tailscale
+    /// (Funnel, versions) and the modes of key files, with fixed code (no model). Prints the
+    /// findings, changes nothing. Off with [device_check] enabled = false in core.toml.
+    Device {
+        /// Lay each finding into the Mappe as a card of kind `sicherheit` (once per state, never
+        /// again after it had a card).
+        #[arg(long)]
+        cards: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -703,6 +712,7 @@ async fn run(cli: Cli, instance: Instance) -> ExitCode {
                     guard::show_review(since, json)
                 }
             }
+            Some(GuardCmd::Device { cards }) => guard::device(cards, json),
         },
         Cmd::Check {
             ids,

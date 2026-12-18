@@ -763,6 +763,38 @@ examples. Each finding is a candidate rule.
 down once as a card of kind `regel` in the Mappe: Ja means it stays as it is, Anders says what
 should change. The review proposes; it changes no rule by itself.
 
+## The nightly security look
+
+Agent Archy also looks after the device she runs on. `archyctl guard device`
+([`device_check.rs`](../crates/core/src/device_check.rs)) runs every night before the dream
+(`archentic-dream.service`, `--cards`) with fixed code: no model, no cost, nothing changed. It
+looks at
+
+- **updates:** the last full system upgrade in `/var/log/pacman.log`; more than `update_days`
+  (default 7) ago is a finding, with the number of waiting updates if `checkupdates` is there;
+- **a pending restart:** the running kernel has no folder in `/usr/lib/modules` any more;
+- **the firewall:** `nftables` not active (if it is enabled but the running kernel lacks its
+  modules, the card says it starts after the restart); a `Type=oneshot` unit without
+  `RemainAfterExit` (as Arch ships it) reads `inactive` once the rules are loaded, so a clean
+  exit during this boot counts as running;
+- **open doors**, only when the firewall does not run: listening sockets (`ss -tulnH`) on all
+  networks or on an address outside loopback and the tailnet (`100.64.0.0/10`,
+  `fd7a:115c:a1e0::/48`, `tailscale0`); `allow_ports` are fine, UDP in the ephemeral range counts
+  as a client;
+- **Tailscale:** something shared to the whole internet with Funnel; the program and the running
+  daemon in different versions;
+- **key files:** the mode of the secrets folders and files the guardian knows and of
+  `~/.ssh/id_*`, read with `metadata` only, never opened: group or others may read is a finding
+  with the exact `chmod` command.
+
+Each finding becomes one card of kind `sicherheit` in the Mappe (agent `archy`, origin
+`internal`, source `device-check/<check>/<fingerprint>`). The fingerprint depends on the state
+only, so the same state never gets a second card, a changed state gets a new one. All fine:
+silence. On Ja some cards start a request (`task.start`: install the updates, switch the firewall
+on, take a Funnel share back, restart `tailscaled`); a pending restart, open doors and key files
+start nothing, the person acts. Switched off with `[device_check] enabled = false`
+([configuration](configuration.md#device_check-the-nightly-security-look)).
+
 ## Budgets and limits
 
 Money is limited per lane ([`config.rs`](../crates/core/src/config.rs),
