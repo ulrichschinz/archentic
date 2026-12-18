@@ -6,7 +6,7 @@ lets a person talk to **Agent Archy** instead of operating programs. Read these 
 | Question | File |
 |---|---|
 | What is the goal? | `docs/project/VISION.md` (German) |
-| What is built in which order, where are we? | `docs/project/PLAN.en.md` (English), `docs/project/PLAN.md` (German working copy); contracts per step in `docs/project/contracts/` |
+| What is built in which order, where are we? | `docs/project/PLAN.en.md` (English roadmap, as of 2026-12-18; the working plan is kept by the maintainer outside this repo, see `docs/project/README.md`); contracts per step in `docs/project/contracts/` |
 | How do we test whether it works? | `docs/project/EMMA-TEST.md`, `checks/` |
 | What must a module bring? | `docs/MODULES.md` (contract, German), `docs/extending.md` (walk-through) |
 | What does the code do today? | `docs/` (start with `docs/README.md`) |
@@ -27,3 +27,5 @@ lets a person talk to **Agent Archy** instead of operating programs. Read these 
    Install and start: `scripts/install.sh --start`.
 7. Code, comments and generated texts name no person. How the person is called comes from
    `person_name` in `core.toml`; test data is invented (`checks/fixtures/`).
+8. Nothing personal in this repo: no names, home paths, tailnet names or addresses. Before the first
+   commit link the check: `ln -s ../../scripts/check-private.sh .git/hooks/pre-commit`.

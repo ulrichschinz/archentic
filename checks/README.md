@@ -571,7 +571,7 @@ customer, projects, decisions, a journal day, an inbox item, knowledge notes), l
 person's cockpit: every file has flat YAML frontmatter with `type`, `title`, `data_class`
 (`public | internal | confidential | pii`) and `status` where the type has one; links are relative.
 When the test instance is reset it gets a fresh copy as its `cockpit_dir` (step 8; before step 8
-its `brain_dir`) (`docs/plans/test-brain.md`):
+its `brain_dir`) (`docs/project/contracts/test-brain.md`):
 
 ```sh
 python3 lib/brain_fixture.py copy ~/.local/share/archentic-test/brain   # replace with a fresh copy

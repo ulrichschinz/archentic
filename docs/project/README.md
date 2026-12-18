@@ -5,6 +5,11 @@ built, and the working agreements each part was built against. They are kept as 
 so most of them are in **German**; the roadmap also exists in English. For a description of what
 the code does *today*, read the [documentation](../README.md) instead.
 
+**Since 2026-12-18** the plan is no longer kept in this repository. The maintainer plans in a private
+workspace; this folder shows the roadmap and decisions as of that day. What stays here and keeps
+growing: the contracts for new steps (`contracts/`), the test requests (`EMMA-TEST.md`) and the
+technical documentation one folder up.
+
 | File | What it is |
 |---|---|
 | [VISION.md](VISION.md) (German) | The picture we are aiming at: a new interface for the whole computer, the principles behind it, and the places where the picture still wobbles |
@@ -25,6 +30,7 @@ the code does *today*, read the [documentation](../README.md) instead.
 | [step7b-contract.md](contracts/step7b-contract.md) | Addendum 7b: parallel background runs, visible limits, lanes, fresh sessions, the shared brain export |
 | [stufe0-contract.md](contracts/stufe0-contract.md) | Interlude "level 0": a test instance separate from the real conversation, with invented test data |
 | [tempo-contract.md](contracts/tempo-contract.md) | Interlude "tempo": measuring speed, one sentence before any tool, a lean setup, instructions as skills |
+| [test-brain.md](contracts/test-brain.md) | The invented cockpit of the test instance (`checks/fixtures/brain/`): what is in it and the rule that every person, company and number in it is made up |
 
 Step 8 (the shared cockpit, the Mappe, one set of rules for all agents) and its addenda 8e and 8f
 have no contract here: that one was written against the author's own folder of notes and stays

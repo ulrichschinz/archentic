@@ -4,6 +4,7 @@ the skill archy:cockpit.
 
     uv run python -m unittest discover -s tests -v
 """
+import os
 import re
 import sys
 import unittest
@@ -16,8 +17,9 @@ import thinker  # noqa: E402
 
 def private_names() -> str | None:
     """The regex of private strings that must not appear in what is shipped: CODE_FORBIDDEN in
-    scripts/export-public.private (not part of the public repo; without the file: None)."""
-    private = Path(__file__).resolve().parents[3] / "scripts" / "export-public.private"
+    the maintainer's private pattern file (see scripts/check-private.sh; without it: None)."""
+    private = Path(os.environ.get("ARCHENTIC_PRIVATE_PATTERNS")
+                   or Path.home() / ".config/archentic-dev/private-patterns.sh")
     try:
         found = re.search(r"^CODE_FORBIDDEN='([^']+)'", private.read_text(), re.M)
     except OSError:

@@ -3,7 +3,7 @@
 
 The test instance gets a fresh copy of it as its `cockpit_dir` (step 8) whenever it is reset
 (`~/.local/share/archentic-test/brain/`), so checks never read or write the person's real brain.
-Every person, company, number and event in it is invented (docs/plans/test-brain.md).
+Every person, company, number and event in it is invented (docs/project/contracts/test-brain.md).
 
     brain_fixture.py validate [DIR]              check DIR (default: the fixture): every .md has
                                                  YAML frontmatter with type, title and a valid
