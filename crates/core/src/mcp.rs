@@ -45,6 +45,7 @@ use crate::{
     snapshot::{self, Layout, SnapshotInfo},
     stage::{ShowArgs, StageOp, UpdateArgs},
     store::Store,
+    trains::{self, TrainArgs, Trains},
 };
 
 /// Told to the model when a background or dream run wants to change the lane rules.
@@ -151,6 +152,8 @@ pub struct CoreMcp {
     skills: Option<Arc<Skills>>,
     /// runway, the person's task list (step 8): „Was ist noch offen?“ comes from there.
     runway: Option<Arc<crate::runway::Runway>>,
+    /// Train connections; without it `train_connections` is not offered.
+    trains: Option<Arc<Trains>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -186,6 +189,7 @@ impl CoreMcp {
             cockpit: None,
             skills: None,
             runway: None,
+            trains: None,
             tool_router: Self::tool_router(),
         }
     }
@@ -199,6 +203,12 @@ impl CoreMcp {
     /// The person's shared skills: `skills_list` and `skill_read`.
     pub fn with_skills(mut self, skills: Option<Arc<Skills>>) -> Self {
         self.skills = skills;
+        self
+    }
+
+    /// The timetable service: `train_connections`.
+    pub fn with_trains(mut self, trains: Option<Arc<Trains>>) -> Self {
+        self.trains = trains;
         self
     }
 
@@ -912,6 +922,29 @@ impl CoreMcp {
         result
     }
 
+    /// Train connections from the timetable service.
+    #[tool(description = "Train connections; use this for trains, not a web search.")]
+    async fn train_connections(
+        &self,
+        Parameters(args): Parameters<TrainArgs>,
+    ) -> Result<String, String> {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let tz = clock::parse_tz(&self.timezone).unwrap_or(chrono_tz::Europe::Berlin);
+        let result = match &self.trains {
+            Some(t) => t.connections(&args, tz).await.map(|text| {
+                // a lane run has no stage
+                if self.call_lane() == protocol::Lane::Main && text.contains("\n2. ") {
+                    text + trains::SHOW_HINT
+                } else {
+                    text
+                }
+            }),
+            None => Err("train connections are switched off ([trains] in core.toml)".into()),
+        };
+        self.record_result(trains::TOOL, input, &result);
+        result
+    }
+
     // ---- step 8: the person's cockpit ----
 
     /// Read one file (or a folder) of the cockpit, or look at a picture of its inbox (the dream
@@ -1527,6 +1560,9 @@ impl ServerHandler for CoreMcp {
         if self.skills.is_none() {
             tools.retain(|t| !matches!(t.name.as_ref(), "skills_list" | "skill_read"));
         }
+        if self.trains.is_none() {
+            tools.retain(|t| t.name != trains::TOOL);
+        }
         if let Some(modules) = &self.modules {
             tools.extend(
                 modules
@@ -1609,7 +1645,7 @@ impl ServerHandler for CoreMcp {
              fresh session or keep the conversation (`handover_write` only when the core asks \
              for the handover note), `brain_…` to read the person's cockpit and to write into \
              it by its conventions (journal, notes, inbox, rules in USER.md), `mappe_…` for the cards of the Mappe (only the person \
-             answers them), `skills_list` and `skill_read` for the person's shared skills. Tools named \
+             answers them), `skills_list` and `skill_read` for the person's shared skills, `train_connections` for trains. Tools named \
              `<module>_<tool>` come from \
              capability modules (e.g. `desktop_…`); the list changes when modules come or go.",
         )
@@ -1695,6 +1731,7 @@ pub fn service(
     cockpit: Option<Arc<Cockpit>>,
     skills: Option<Arc<Skills>>,
     runway: Option<Arc<crate::runway::Runway>>,
+    trains: Option<Arc<Trains>>,
     shutdown: CancellationToken,
 ) -> StreamableHttpService<CoreMcp, LocalSessionManager> {
     StreamableHttpService::new(
@@ -1710,7 +1747,8 @@ pub fn service(
             .with_personal(memory.clone(), personas.clone())
             .with_cockpit(cockpit.clone())
             .with_skills(skills.clone())
-            .with_runway(runway.clone()))
+            .with_runway(runway.clone())
+            .with_trains(trains.clone()))
         },
         Arc::new(LocalSessionManager::default()),
         StreamableHttpServerConfig::default().with_cancellation_token(shutdown),

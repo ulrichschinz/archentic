@@ -281,6 +281,11 @@ name = "skill_read"
 description = "The text of one shared skill, or of a file it refers to, keeping to the data classes"
 risk = "read"
 
+[[tool]]
+name = "train_connections"
+description = "Train connections between two stations from the timetable service (switch: [trains] in core.toml)"
+risk = "read"
+
 [paths]
 config = "~/.config/archentic-test/core.toml"
 data = "~/.local/share/archentic-test/"

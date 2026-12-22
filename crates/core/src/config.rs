@@ -92,6 +92,8 @@ pub struct FileConfig {
     /// The nightly security look (`archyctl guard device`): `enabled`, `update_days`,
     /// `allow_ports` ([`crate::device_check::DeviceCheckFile`]).
     pub device_check: Option<crate::device_check::DeviceCheckFile>,
+    /// Train connections ([`crate::trains`]): `enabled`, `url`.
+    pub trains: Option<crate::trains::TrainsFile>,
 }
 
 /// Effective settings of the core.
@@ -140,6 +142,8 @@ pub struct Config {
     pub person: crate::rules::Person,
     /// The nightly security look (see [`FileConfig::device_check`]).
     pub device_check: crate::device_check::DeviceCheckConfig,
+    /// Train connections (see [`FileConfig::trains`]).
+    pub trains: crate::trains::TrainsConfig,
 }
 
 /// Values given on the command line (they win over the file).
@@ -271,6 +275,7 @@ impl Config {
             mappe: crate::mappe::MappeConfig::default(),
             person: crate::rules::Person::default(),
             device_check: crate::device_check::DeviceCheckConfig::default(),
+            trains: crate::trains::TrainsConfig::default(),
         }
     }
 
@@ -411,6 +416,9 @@ impl Config {
         if let Some(d) = fc.device_check {
             c.device_check =
                 crate::device_check::DeviceCheckConfig::from_file(d).map_err(anyhow::Error::msg)?;
+        }
+        if let Some(t) = fc.trains {
+            c.trains = crate::trains::TrainsConfig::from_file(t).map_err(anyhow::Error::msg)?;
         }
         if let Some(r) = fc.runway {
             c.runway = crate::runway::RunwayConfig::from_file(r, &c.config_dir)?;

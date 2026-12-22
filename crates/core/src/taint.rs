@@ -222,6 +222,9 @@ pub fn foreign_source(tool: &str, input: &Value, cwd: Option<&Path>, home: &str)
         if name.starts_with("vision_") {
             return Some("Kamera".into());
         }
+        if name == crate::trains::TOOL {
+            return Some("Zugauskunft".into());
+        }
         let p = s("path");
         if !p.is_empty() && is_foreign_path(p, cwd, home) {
             return Some(format!("{name} {}", short(p, 100)));
@@ -508,6 +511,9 @@ mod tests {
             foreign_source("WebFetch", &json!({"url": "https://x.example"}), None, HOME).is_some()
         );
         assert!(foreign_source("WebSearch", &json!({"query": "zug"}), None, HOME).is_some());
+        assert!(
+            foreign_source("mcp__archentic__train_connections", &json!({}), None, HOME).is_some()
+        );
         assert!(foreign_source("mcp__archentic__vision_look", &json!({}), None, HOME).is_some());
         assert!(
             foreign_source(

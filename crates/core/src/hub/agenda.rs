@@ -116,7 +116,7 @@ pub const UNATTENDED_CORE_TOOLS: [&str; 2] = ["brain_journal_append", "brain_fil
 pub const DREAM_READ_TOOLS: [&str; 5] = ["Read", "Grep", "Glob", "LS", "NotebookRead"];
 /// Core tools a background run may use: its request, reading, a calm notice. Not memory,
 /// personas, the dream's proposals, notices of others or the stage.
-pub const BACKGROUND_CORE_TOOLS: [&str; 22] = [
+pub const BACKGROUND_CORE_TOOLS: [&str; 23] = [
     "mappe_list",
     "mappe_show",
     "mappe_propose",
@@ -139,6 +139,7 @@ pub const BACKGROUND_CORE_TOOLS: [&str; 22] = [
     "brain_status",
     "skills_list",
     "skill_read",
+    "train_connections",
 ];
 /// A background run may put its own request off by at least this much (no run every minute).
 const BACKGROUND_MIN_WAKE: chrono::Duration = chrono::Duration::minutes(30);
@@ -769,6 +770,9 @@ pub fn lane_policy(
                 "neue Hintergrund-Aufträge und dringende Meldungen gibt es dort nicht",
                 Some(BACKGROUND_NO_MORE),
             ));
+        }
+        if name == crate::trains::TOOL && !rules.web {
+            return Some(off("web", "the web is switched off", None));
         }
         let listed = rules.core_tools.iter().any(|t| t == name);
         let known = risk::CORE_TOOLS.contains(&name);

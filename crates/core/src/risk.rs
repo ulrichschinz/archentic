@@ -129,7 +129,7 @@ impl Class {
 }
 
 /// Tools of the core's own MCP server (`mcp__archentic__…`) and their class.
-pub const CORE_TOOLS: [&str; 51] = [
+pub const CORE_TOOLS: [&str; 52] = [
     "now",
     "action_log",
     "limits",
@@ -181,6 +181,7 @@ pub const CORE_TOOLS: [&str; 51] = [
     "mappe_revise",
     "skills_list",
     "skill_read",
+    "train_connections",
 ];
 /// Step 8: the core's tools that read the person's cockpit (`read`).
 pub const COCKPIT_READ_TOOLS: [&str; 4] =
@@ -323,6 +324,10 @@ pub fn classify_tool(tool: &str, input: &Value, declared: Option<&str>) -> Class
             "skills_list" | "skill_read" => Class::read(format!(
                 "read: core tool {name} reads the person's shared skills"
             )),
+            // station names and a time go to the timetable service, like a web search
+            crate::trains::TOOL => {
+                Class::read(format!("read: core tool {name} looks trains up on the web"))
+            }
             n if COCKPIT_READ_TOOLS.contains(&n) => {
                 Class::read(format!("read: core tool {name} reads the cockpit"))
             }

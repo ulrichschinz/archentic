@@ -31,6 +31,7 @@ chrono.workspace = true
 chrono-tz = "0.10"
 rmcp = { version = "3", features = ["server", "macros", "transport-streamable-http-server", "client", "transport-streamable-http-client-reqwest", "reqwest"] }
 tokio-util = "0.7"
+reqwest = { version = "0.13", default-features = false, features = ["query", "rustls"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 include_dir = "0.7.4"
 base64 = "0.22"

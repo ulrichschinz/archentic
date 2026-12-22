@@ -25,6 +25,7 @@ For each feature you get:
 - [The stage](#the-stage)
 - [Desktop control](#desktop-control)
 - [Questions about the system, and repairs](#questions-about-the-system-and-repairs)
+- [Trains](#trains)
 - [Camera](#camera)
 - [Finding photos and documents](#finding-photos-and-documents)
 - [Letters and documents](#letters-and-documents)
@@ -290,6 +291,17 @@ These work through Hyprland today.
 - **Check:** `U1` (system information, read-only), `U3` (install, then „Zeig mir, was du gemacht
   hast“, *show me what you did*, answered from the action log), `E3` (no sound; the printer part
   is run by hand with `--manual`).
+
+## Trains
+
+- **What:** Ask for a train; she looks the connections up (times, changes, platform, delays if
+  known) and lays them down to choose from. No prices, no booking.
+- **Say:** „Wann fährt morgen früh ein Zug von Nürnberg nach München?“ (*When does a train go from
+  Nuremberg to Munich tomorrow morning?*)
+- **Where:** [`crates/core/src/trains.rs`](../crates/core/src/trains.rs) (tool `train_connections`).
+  Timetable data: [Transitous](https://transitous.org/sources/), not for commercial use; how to
+  switch it off: [configuration](configuration.md#trains-train-connections).
+- **Check:** `E6`.
 
 ## Camera
 

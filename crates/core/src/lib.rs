@@ -37,6 +37,7 @@ pub mod speech;
 pub mod stage;
 pub mod store;
 pub mod taint;
+pub mod trains;
 pub mod transport;
 pub mod waechter;
 pub mod working;
@@ -306,6 +307,11 @@ impl Server {
                 token.child_token(),
             ));
         }
+        let trains = if config.trains.enabled {
+            Some(std::sync::Arc::new(trains::Trains::new(&config.trains)?))
+        } else {
+            None
+        };
         let mcp = mcp::service(
             handle.clone(),
             store,
@@ -317,6 +323,7 @@ impl Server {
             cockpit,
             skills,
             runway,
+            trains,
             token.child_token(),
         );
         // the stage (step 6): its page, its files, and a look at its documents every 500 ms

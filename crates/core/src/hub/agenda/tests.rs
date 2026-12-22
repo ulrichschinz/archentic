@@ -3080,3 +3080,18 @@ async fn a_journal_entry_of_a_background_run_is_marked_in_the_action_log() {
         .unwrap();
     assert!(entry.contains("unattended lane"), "{entry}");
 }
+
+#[test]
+fn trains_need_the_web_in_a_lane() {
+    let offers = |lane, text: &str| {
+        let (config, _) = lanes::parse(text).unwrap();
+        lane_offers_tool(lane, crate::trains::TOOL, None, &config)
+    };
+    assert!(offers(Lane::Main, ""));
+    assert!(offers(Lane::Background, ""));
+    assert!(!offers(Lane::Background, "[background]\nweb = false\n"));
+    assert!(!offers(Lane::Dream, ""));
+    let listed = "[dream]\ncore_tools = [\"train_connections\"]\n";
+    assert!(!offers(Lane::Dream, listed));
+    assert!(offers(Lane::Dream, &format!("{listed}web = true\n")));
+}

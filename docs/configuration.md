@@ -139,6 +139,7 @@ action log and connects everything. Every key is optional. Source:
 | `mappe_expiry_days` | `7` | Step 8: an unanswered card expires after this many days unless it names its own `expires` (1 to 90). |
 | `person_name` | empty | Step 8e: how the generated rule texts (`skills/waechter/SKILL.md`, the guardian section in the cockpit's `AGENTS.md`) name the person, e.g. `"Max"`. Empty = "dein Mensch" (*"your person"*). The code itself names nobody. |
 | `[runway]` | none | Step 8: the person's task list, see [below](#runway-the-task-list). Missing: requests and reminders are local files only. |
+| `[trains]` | on | Train connections from an outside timetable service, **not for commercial use**, see [below](#trains-train-connections). |
 | `[device_check]` | on | The nightly security look, see [below](#device_check-the-nightly-security-look). |
 
 Example:
@@ -177,6 +178,27 @@ the reason in the tool `skills_list`: a missing or relative folder, a folder wit
 `Downloads` or `inbox` (foreign files arrive there), a `SKILL.md` without valid front matter, sync
 conflict copies, links that lead out of the folder, and what the guardian protects. Source:
 [`crates/core/src/skills.rs`](../crates/core/src/skills.rs).
+
+### `[trains]`: train connections
+
+```toml
+[trains]
+enabled = true                          # the default
+url = "https://api.transitous.org"      # the default; any server with the MOTIS API
+```
+
+The tool `train_connections` asks [Transitous](https://transitous.org), a service run by volunteers
+on open timetable data ([sources](https://transitous.org/sources/), station search with data from
+[OpenStreetMap](https://www.openstreetmap.org/copyright)). It gets the two station names, the time
+and, as its [usage policy](https://transitous.org/api/) asks, the name and version of archentic with
+the address of this repository; nothing about you.
+
+> **Transitous does not allow commercial use.** If you use archentic commercially, set
+> `enabled = false` or name a MOTIS server of your own. More than 720 connection requests a day
+> need an arrangement with them.
+
+Both settings take effect at the next start of the core. Background runs use the tool only while
+`web` is on in `lanes.toml`. Source: [`crates/core/src/trains.rs`](../crates/core/src/trains.rs).
 
 ### `[device_check]`: the nightly security look
 

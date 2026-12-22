@@ -274,7 +274,8 @@ mod tests {
              brain_list (read), brain_status (read), brain_journal_append (change), \
              brain_note (change), brain_inbox (change), brain_file (change), \
              brain_user_rule (change), mappe_list (read), mappe_show (read), mappe_open (read), \
-             mappe_propose (read), mappe_revise (read), skills_list (read), skill_read (read)"
+             mappe_propose (read), mappe_revise (read), skills_list (read), skill_read (read), \
+             train_connections (read)"
         );
     }
 
