@@ -1233,6 +1233,13 @@
       "description": "May the thinker use this tool with this input? (`can_use_tool` of the Agent SDK)",
       "type": "object",
       "properties": {
+        "cwd": {
+          "description": "Addendum 8f: the working directory the tool runs in (absolute), as the thinker's\nagent reports it for this very call (a `cd` of an earlier Bash call moves it). For\nrelative paths. The core lets it make a decision stricter, never laxer. Missing:\nnot known (older thinkers).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "input": true,
         "request_id": {
           "type": "string"
@@ -2110,6 +2117,13 @@
           "format": "uint64",
           "default": 0,
           "minimum": 0
+        },
+        "skills": {
+          "description": "The person's shared skills this run may use (from the sources of `core.toml`): where they\ncome from, their addresses and descriptions, in German. Lanes `main` and `background`;\nmissing when there are none. The thinker puts it into a turn only when the text changed\nsince the last turn of that session.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "source": {
           "description": "How the person asked (typed, spoken, test).",

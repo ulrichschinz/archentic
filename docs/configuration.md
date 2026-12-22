@@ -127,13 +127,15 @@ action log and connects everything. Every key is optional. Source:
 | `snapshot_keep_all_hours` | `48` | Agent Archy's own snapshots younger than this are all kept (at least 1). |
 | `snapshot_keep_daily_days` | `14` | After that, the newest snapshot per day is kept for this many days. |
 | `background_budget_usd` | `0.5` | Cost limit of one background run (a request Agent Archy works on by herself), above 0 and at most 20. |
-| `background_daily_usd` | `2.0` | Cost limit of all background runs of one day together, above 0 and at most 100. When it is used up, no new background run starts that day and you get a notice. |
+| `background_daily_usd` | `2.0` | Cost limit of all background runs of one day together, the morning run of the Mappe included, above 0 and at most 100. When it is used up, no new background run starts that day and you get a notice. |
 | `background_parallel` | `3` | How many background runs work at the same time, 1 to 8. More wait for a free place. |
 | `quiet_hours` | `"22:00-07:00"` | `HH:MM-HH:MM` during which Agent Archy does not speak up by herself, except for reminders with a set time. `""` = no quiet hours. |
 | `session_fresh_tokens` | `150000` | From this conversation size (input tokens including cache) on, the main Claude session is due for a fresh start with a handover note. 1 000 to 2 000 000. |
 | `brain_dir` | none | Folder for Agent Archy's readable files that other agents may share: `memory/`, `lessons.md`, `requests/`, `dreams/`, `handover/`, `personas/` and a Markdown export. Empty or missing: these stay in `data_dir` (personas in the settings folder). The core moves nothing by itself; `archyctl brain move <target>` copies the files. Takes effect at the next start of the core. |
 | `cockpit_dir` | none | Step 8: a folder of Markdown files with its own conventions that several agents share (a "cockpit": `AGENTS.md`, `USER.md`, `STATUS.md`, `journal/`, `inbox/`, …). When set, Agent Archy reads and writes it with the `brain_*` tools, her memory lives in `memory/archy/`, the handover of a fresh session is a journal entry, the dream report goes to `memory/archy/dreaming/`, personas live in `personas/<id>.md`, and the cards of the Mappe in `proposals/`. Requests, lessons and the Markdown export stay where `brain_dir` (else `data_dir`) puts them. Empty or missing: no cockpit; cards then go to `proposals/` in the data folder and the cockpit actions of cards are refused. `~` is expanded. |
-| `mappe_morning_budget_usd` | `1.0` | Step 8: cost limit of the morning run that lays down cards (above 0, at most 5). |
+| `use_cockpit_skills` | `true` | Also use the shared skills in `<cockpit_dir>/skills/`. Without a cockpit it has no effect. See [below](#shared-skills). |
+| `extra_skill_dirs` | `[]` | More folders with shared skills, absolute or starting with `~`. Works with and without a cockpit. |
+| `mappe_morning_budget_usd` | `1.0` | Step 8: cost limit of the morning run that lays down cards (above 0, at most 5). It counts towards `background_daily_usd`: if less is left that day, the run gets only that; if background runs hold the rest, it waits for them; if nothing is left (under 0.05 USD), it is left out. You get a notice when it is left out or ends before it is done because of the money. |
 | `mappe_expiry_days` | `7` | Step 8: an unanswered card expires after this many days unless it names its own `expires` (1 to 90). |
 | `person_name` | empty | Step 8e: how the generated rule texts (`skills/waechter/SKILL.md`, the guardian section in the cockpit's `AGENTS.md`) name the person, e.g. `"Max"`. Empty = "dein Mensch" (*"your person"*). The code itself names nobody. |
 | `[runway]` | none | Step 8: the person's task list, see [below](#runway-the-task-list). Missing: requests and reminders are local files only. |
@@ -152,6 +154,29 @@ person_name = "Max"
 `addr`, `socket`, `data_dir`, `cache_dir`, `modules_dir`, `brain_dir` and `cockpit_dir` can also
 be given on the command line of `archentic-core` or through environment variables, which win over
 the file (see [Environment variables](#environment-variables)).
+
+### Shared skills
+
+Instructions of your own that Agent Archy uses from where they lie, next to her built-in ones:
+
+```toml
+cockpit_dir = "~/cockpit"
+use_cockpit_skills = true                              # the default: ~/cockpit/skills/
+extra_skill_dirs = ["~/team/skills", "/srv/skills"]    # the default: none
+```
+
+Each folder holds `<id>/SKILL.md` with front matter that has `name` and `description` (what it is
+for and when to use it; she chooses by it). Only the direct subfolders are looked at. `<id>` may
+have letters, digits, `-`, `_` and `.`. `data_class` counts as in the cockpit; every other key is
+ignored. The two settings take effect at the next start of the core; new, changed and removed
+skills count from the next sentence on, without a restart or a fresh session.
+
+A skill is addressed by its source: `cockpit:<id>`, `extra-1:<id>`, `extra-2:<id>` (in the order of
+the list). The same folder named twice counts once. Skipped, with a warning in the core's log and
+the reason in the tool `skills_list`: a missing or relative folder, a folder with a component like
+`Downloads` or `inbox` (foreign files arrive there), a `SKILL.md` without valid front matter, sync
+conflict copies, links that lead out of the folder, and what the guardian protects. Source:
+[`crates/core/src/skills.rs`](../crates/core/src/skills.rs).
 
 ### `[device_check]`: the nightly security look
 
@@ -258,7 +283,7 @@ Two tables, `[background]` and `[dream]`, with the same keys:
 | `web` | `true` | `false` | WebSearch, WebFetch, and `curl`/`wget` as long as they only read. |
 | `write_files` | `true` | `false` | Write/Edit and simple file commands (`mkdir`, `cp`, `mv`, `touch`, `ln`, `rm`, `rmdir`, `chmod`, `tee`, `unzip`, `gzip`, `gunzip`, `trash-put`). |
 | `commands` | `[]` | `[]` | More shell commands by name (no path, no arguments), e.g. `["pandoc", "magick"]`. |
-| `core_tools` | `[]` | `[]` | More of the core's tools beyond the fixed list of the lane (`BACKGROUND_CORE_TOOLS`, `DREAM_CORE_TOOLS` in [`hub/agenda.rs`](../crates/core/src/hub/agenda.rs); since step 8 both include the reading cockpit tools `brain_read`, `brain_search`, `brain_list`, `brain_status`, the background lane also `mappe_list`, `mappe_show`, `mappe_propose`), e.g. `["memory_add"]`. Tools of capability modules can be named too (e.g. `"desktop_theme_set"`). |
+| `core_tools` | `[]` | `[]` | More of the core's tools beyond the fixed list of the lane (`BACKGROUND_CORE_TOOLS`, `DREAM_CORE_TOOLS` in [`hub/agenda.rs`](../crates/core/src/hub/agenda.rs); since step 8 both include the reading cockpit tools `brain_read`, `brain_search`, `brain_list`, `brain_status`, the background lane also `mappe_list`, `mappe_show`, `mappe_propose`, `skills_list`, `skill_read`), e.g. `["memory_add"]`. Tools of capability modules can be named too (e.g. `"desktop_theme_set"`). |
 | `mcp_read` | `true` | `false` | Tools of other MCP servers that only read (judged by name, see [below](#other-mcp-servers-and-secretsenv)). |
 | `agents` | `true` | `false` | Claude Code's sub-agents. Their tool calls follow the same rules. |
 
@@ -275,7 +300,8 @@ Fixed in the code, whatever this file says:
   `archentic-core`, or programs that run other code (shells, interpreters such as `python` or
   `node`, build tools, `find`, `xargs`, `env`, `ssh`, `rsync` and similar);
 - `core_tools` can never unlock `dream_accept`, `dream_reject`, `persona_switch`,
-  `persona_create`, `persona_update`, `lanes_set` or `request_open` with `background = true`;
+  `persona_create`, `persona_update`, `lanes_set`, `mappe_open`, `mappe_revise`,
+  `brain_user_rule` or `request_open` with `background = true`;
 - the dream never accepts or rejects its own proposals and never writes lessons.
 
 Invalid entries are skipped with a warning in `journalctl --user -u archentic-core`. Every denial
@@ -359,7 +385,7 @@ The file is looked up at `$ARCHENTIC_THINKER_CONFIG`, else `thinker-claude.toml`
 | `prompt_mode` | `"append"` | `"append"`: Claude Code's own system prompt (tool guidance) plus Agent Archy's. `"replace"`: only Agent Archy's. |
 | `gate_all_tools` | `true` | Send every tool call to the core's guardian, also those Claude Code would approve by itself. |
 | `location` | `""` | Where you live, free text, for questions like "Wie wird das Wetter morgen?" (*"What's the weather tomorrow?"*). Empty: she works out the approximate location herself. |
-| `permission_timeout_s` | `90.0` | Seconds to wait for the guardian's decision before denying. (The example file shows `60.0`.) |
+| `permission_timeout_s` | `90.0` | Seconds to wait for the guardian's decision before denying. |
 | `background_parallel` | `8` | The thinker's own upper bound of background runs at once; the core decides how many it actually sends (`background_parallel` in `core.toml`). |
 | `reconnect_s` | `2.0` | Seconds between attempts to reach the core. |
 | `plugin_dir` | `""` | Agent Archy's skills: a local Claude Code plugin named `archy` (skills appear as `archy:<name>`). Empty: [`archy-plugin/`](../services/thinker-claude/archy-plugin/) next to `thinker.py`. `"off"`: no skills. The folder needs `.claude-plugin/plugin.json`. Works with any `setting_sources`, also `[]`. |

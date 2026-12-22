@@ -206,6 +206,38 @@ async fn cockpit_end_to_end() {
     .await;
     assert!(err, "{s}");
 
+    // a picture in the inbox: shown in the conversation and in the background, not in the dream
+    let inbox = cockpit.join("inbox");
+    image::RgbImage::from_pixel(40, 30, image::Rgb([200, 120, 40]))
+        .save(inbox.join("foto.png"))
+        .unwrap();
+    std::fs::write(
+        inbox.join("foto.md"),
+        "Ein Regal für die Küche: foto.png, falsch.png.",
+    )
+    .unwrap();
+    std::fs::write(inbox.join("falsch.png"), "nur Text").unwrap();
+    for (c, shown) in [
+        (&main, true),
+        (&bg, true),
+        (&client(addr, "dream").await, false),
+    ] {
+        let args = json!({"path": "inbox/foto.png"});
+        let r = c
+            .call_tool(
+                CallToolRequestParams::new("brain_read")
+                    .with_arguments(args.as_object().cloned().unwrap()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.is_error == Some(true), !shown, "{r:?}");
+        let pictures: Vec<_> = r.content.iter().filter_map(|c| c.as_image()).collect();
+        assert_eq!(pictures.len(), usize::from(shown));
+        assert!(pictures.iter().all(|p| p.mime_type == "image/jpeg"));
+    }
+    let (err, s) = call(&bg, "brain_read", json!({"path": "inbox/falsch.png"})).await;
+    assert!(err && s.contains("no picture"), "{s}");
+
     // 8b: writing by the conventions
     let (err, s) = call(
         &main,

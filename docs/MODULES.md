@@ -135,7 +135,7 @@ erreicht den Kern als `permission_request` und wird dort entschieden.
 Die Manifeste der vorhandenen Dienste liegen in `config/modules.d/` (`core.toml`,
 `thinker-claude.toml`, `audio.toml`, `shell.toml`, `stt.toml`, `tts.toml`, `desktop.toml`,
 `vision.toml`, `files.toml`, `documents.toml`). So sieht der Kern aus, gekürzt (das echte Manifest
-nennt alle 49 Werkzeuge des Kerns, von `now` bis `mappe_revise`):
+nennt alle 51 Werkzeuge des Kerns, von `now` bis `skill_read`):
 
 ```toml
 manifest = 0

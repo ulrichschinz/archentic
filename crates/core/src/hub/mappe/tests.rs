@@ -235,6 +235,7 @@ async fn background_gets_a_card_instead_of_a_no_and_yes_runs_it() {
                 turn_id: Some(turn.clone()),
                 tool: "mcp__runway__add_task".into(),
                 input: input.clone(),
+                cwd: None,
             },
         );
     }
@@ -371,6 +372,7 @@ async fn the_thinker_cannot_answer_or_write_cards() {
             turn_id: Some(turn),
             tool: "Write".into(),
             input: json!({"file_path": file, "content": "status: approved"}),
+            cwd: None,
         },
     );
     let ev = drain(&mut thinker);
@@ -674,6 +676,142 @@ async fn the_morning_run_and_its_one_line() {
     assert_eq!(lines, 1);
 }
 
+/// Start the morning run as the timer does; the core's reply.
+fn morning(f: &mut F, cli: &mut mpsc::UnboundedReceiver<Envelope>) -> (bool, String) {
+    drain(cli);
+    let action = MappeAction::Morning;
+    send(f, 2, Event::MappeCommand { action });
+    drain(cli)
+        .into_iter()
+        .find_map(|e| match e {
+            Event::MappeReply { ok, message, .. } => Some((ok, message)),
+            _ => None,
+        })
+        .expect("a reply")
+}
+
+/// The background runs handed to the thinker: turn id and budget.
+fn runs(rx: &mut mpsc::UnboundedReceiver<Envelope>) -> Vec<(String, Option<f64>)> {
+    drain(rx)
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Think {
+                turn_id,
+                budget_usd,
+                lane: Lane::Background,
+                ..
+            } => Some((turn_id, budget_usd)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ended(turn_id: String, usd: f64, cancelled: bool) -> Event {
+    Event::ThinkDone {
+        turn_id,
+        cost_usd: Some(usd),
+        usage: Usage::default(),
+        session_id: None,
+        cancelled,
+        tempo: None,
+    }
+}
+
+fn limit_notices(f: &F) -> Vec<String> {
+    let all = f.hub.agenda.notices.pending();
+    all.iter()
+        .map(|n| n.text.clone())
+        .filter(|t| t.starts_with("Grenze erreicht"))
+        .collect()
+}
+
+/// The morning run is paid from the background money of the day, and the person hears it when
+/// that does not suffice.
+#[tokio::test]
+async fn the_morning_run_counts_for_the_money_of_the_day() {
+    let mut f = fixture();
+    let mut thinker = connect(&mut f, 1, Role::Thinker, "thinker-claude");
+    let mut cli = connect(&mut f, 2, Role::Surface, "archyctl");
+    f.hub.agenda.config.background_daily_usd = 1.5;
+
+    // enough money: its whole budget, and its cost counts
+    let (ok, m) = morning(&mut f, &mut cli);
+    assert!(ok && m.contains("gestartet"), "{m}");
+    let r = runs(&mut thinker);
+    assert_eq!(r[0].1, Some(1.0));
+    send(&mut f, 1, ended(r[0].0.clone(), 0.9, false));
+    assert_eq!(f.hub.agenda.spent_today(), 0.9);
+    assert!(limit_notices(&f).is_empty());
+
+    // less is left: it gets that, and says so when it was not enough
+    assert!(morning(&mut f, &mut cli).0);
+    let r = runs(&mut thinker);
+    assert!((r[0].1.unwrap() - 0.6).abs() < 0.011, "{r:?}");
+    send(&mut f, 1, ended(r[0].0.clone(), 0.6, true));
+    let n = limit_notices(&f);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(n[0].contains("Morgenlauf") && n[0].contains("nicht fertig"));
+
+    // nothing is left: no run, but a reply (no failure, or the timer's service would try again)
+    // and one notice, also when it is started twice
+    for _ in 0..2 {
+        let (ok, m) = morning(&mut f, &mut cli);
+        assert!(ok && m.contains("fällt heute aus"), "{m}");
+        assert!(runs(&mut thinker).is_empty());
+        assert_eq!(f.hub.mappe.morning, None);
+    }
+    let n = limit_notices(&f);
+    assert_eq!(n.len(), 2, "{n:?}");
+    assert!(n[1].contains("fällt heute aus"), "{n:?}");
+}
+
+/// Its own budget used up is told as well.
+#[tokio::test]
+async fn a_morning_run_out_of_its_own_budget_is_told() {
+    let mut f = fixture();
+    let mut thinker = connect(&mut f, 1, Role::Thinker, "thinker-claude");
+    let mut cli = connect(&mut f, 2, Role::Surface, "archyctl");
+    morning(&mut f, &mut cli);
+    let r = runs(&mut thinker);
+    send(&mut f, 1, ended(r[0].0.clone(), 1.0, true));
+    let n = limit_notices(&f);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(n[0].contains("mit seinem Geld (1.00 $) nicht"), "{n:?}");
+}
+
+/// Running runs hold the rest of the day: the morning run waits for them and then starts.
+#[tokio::test]
+async fn the_morning_run_waits_for_money_held_by_running_runs() {
+    let mut f = fixture();
+    let mut thinker = connect(&mut f, 1, Role::Thinker, "thinker-claude");
+    let mut cli = connect(&mut f, 2, Role::Surface, "archyctl");
+    f.hub.agenda.config.background_daily_usd = 0.5;
+    let args = crate::requests::RequestOpenArgs {
+        title: "Regal".into(),
+        next_step: "suchen".into(),
+        background: Some(true),
+        ..Default::default()
+    };
+    f.hub
+        .on_agenda_op(AgendaOp::RequestOpen(args), Some(Lane::Main))
+        .unwrap();
+    let request = runs(&mut thinker);
+    assert_eq!(request[0].1, Some(0.5));
+    let (ok, m) = morning(&mut f, &mut cli);
+    assert!(ok && m.contains("wartet"), "{m}");
+    assert!(runs(&mut thinker).is_empty());
+    // no second one behind it
+    assert!(!morning(&mut f, &mut cli).0);
+    send(&mut f, 1, ended(request[0].0.clone(), 0.1, false));
+    let r = runs(&mut thinker);
+    assert_eq!(r.len(), 1);
+    assert_eq!(f.hub.mappe.morning.as_deref(), Some(r[0].0.as_str()));
+
+    // the same, but nothing is left when its turn comes: told, not silently dropped
+    send(&mut f, 1, ended(r[0].0.clone(), 0.4, false));
+    assert!(morning(&mut f, &mut cli).1.contains("fällt heute aus"));
+}
+
 fn thinks_with_ids(events: Vec<Event>) -> String {
     events
         .into_iter()
@@ -814,6 +952,7 @@ async fn conversation_cards_after_foreign_text_are_external() {
     f.hub.note_foreign(
         "mcp__archentic__brain_read",
         &json!({"path": "inbox/2026-12-03-anfrage-kuechenregal.md"}),
+        None,
         Some(&turn),
     );
     assert!(f.hub.run_is_tainted(crate::taint::MAIN));

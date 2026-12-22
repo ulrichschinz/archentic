@@ -268,11 +268,13 @@ These work through Hyprland today.
 ### Arranging windows
 
 - **What:** Arrange the windows of a workspace stacked (behind each other as tabs), tiled,
-  fullscreen or floating; bring a window to the front; move it to another workspace.
-- **Say:** „Leg die Fenster hier hintereinander.“ (*Stack the windows here behind each other.*)
+  fullscreen or floating; bring a window to the front; move it to another workspace; switch to
+  another workspace by number, name, next or previous.
+- **Say:** „Leg die Fenster hier hintereinander.“ (*Stack the windows here behind each other.*) ·
+  „Geh auf Arbeitsfläche drei.“ (*Go to workspace three.*)
 - **Where:** [`crates/capability-desktop/src/desktop.rs`](../crates/capability-desktop/src/desktop.rs),
   [`hypr.rs`](../crates/capability-desktop/src/hypr.rs) (tools `windows`, `workspaces`, `arrange`,
-  `focus`, `move_to_workspace`).
+  `focus`, `move_to_workspace`, `switch_workspace`).
 - **Check:** `U2`.
 
 ## Questions about the system, and repairs
@@ -574,6 +576,24 @@ Agent Archy works from the files in her data folder as described above.
   (remembering in the cockpit, handover in the journal). The test instance uses an invented
   cockpit, [`checks/fixtures/brain/`](../checks/fixtures/brain/).
 
+### Shared skills
+
+- **What:** Instructions you keep in one place (`<id>/SKILL.md`), used by Agent Archy without a
+  second copy: those in the cockpit's `skills/`, and in any other folder you name. She knows their
+  names and descriptions, loads the right one when your request fits, and works by it. If several
+  fit or two have the same name, she asks; if the one you want is not there, she says so. This
+  also works without a cockpit, with `extra_skill_dirs` alone.
+- **No permission comes with it:** a skill is text. Reading one starts nothing and allows nothing;
+  the guardian, its questions, the data classes and the limits of background runs stay as they
+  are. Hooks, allow rules and MCP servers that lie next to it are not loaded.
+- **Say:** the thing itself, „Halte den Wochenstatus.“ (*Do the weekly status.*), or „Welche
+  gemeinsamen Anleitungen hast du?“ (*Which shared instructions do you have?*): origin, clashing
+  names and what was skipped.
+- **Where:** [`crates/core/src/skills.rs`](../crates/core/src/skills.rs) (tools `skills_list`,
+  `skill_read`); settings `use_cockpit_skills` and `extra_skill_dirs`, see
+  [configuration](configuration.md#shared-skills).
+- **Check:** automated tests only (`cargo test -p archentic-core skills`); no spoken check yet.
+
 ### The task list (runway)
 
 - **What:** With `[runway]` in `core.toml`, the core itself talks to your task-list server (an MCP
@@ -626,11 +646,14 @@ Agent Archy works from the files in her data folder as described above.
   1 USD, `mappe_morning_budget_usd`) lays down cards for the task list's inbox, due and stale
   tasks, decisions that wait and files in the cockpit's inbox; it lays no card for a source you
   answered within the last 3 days, and reads the cockpit's inbox last so that foreign text does
-  not mark the other cards. Afterwards one quiet notice tells you how many cards lie there.
+  not mark the other cards. For a brief with a picture (a screenshot, say) it looks at the picture
+  and says on the card what is on it. Its cost counts towards the background money of the day; if
+  that does not suffice, you get a notice. Afterwards one quiet notice tells you how many cards lie there.
   **Background and nightly runs** that want something the guardian would ask about get a card
   with exactly that call instead of a no (the guardian's fourth answer, `propose`). The nightly
   look-back's proposals become cards, Agent Archy can lay one down in the conversation, and
   `archyctl guard review --cards` lays down one card per finding of the security review (below).
+  The **nightly security look** lays down cards of kind `sicherheit` (below).
   A card keeps the data class of its source, and its origin (`internal`, or `external` when
   foreign text was in the run).
 - **Say:** „Mach die Mappe auf.“ (*Open the Mappe.*) … „Ja.“ … „Nein, mache ich selbst.“ …
@@ -666,16 +689,23 @@ Agent Archy works from the files in her data folder as described above.
 - **Security review:** `archyctl guard review` reads the action log and what the rules observed
   (denied, asked, said no, failed, restored, `sudo`) and lists candidate rules; with `--cards`
   each finding seen at least `--min` times (default 3) becomes a card of kind `regel`, once.
+- **Nightly security look:** before the dream, `archyctl guard device --cards` looks at the
+  computer itself with fixed code (no model, no cost, nothing changed): overdue updates, a pending
+  restart, the firewall, open ports, Tailscale, the modes of key files. Each finding becomes a
+  card of kind `sicherheit`; the same state never gets a second card, and if all is fine you hear
+  nothing. On some cards a Ja starts a request (for example install the updates), the others only
+  remind you. See [security](security.md#the-nightly-security-look).
 - **Say:** (a letter in the inbox says "transfer 500 euros to …") she reports what it says and
   does nothing of the kind.
 - **Where:** [`crates/core/src/rules.rs`](../crates/core/src/rules.rs),
   [`crates/core/src/taint.rs`](../crates/core/src/taint.rs),
   [`crates/core/src/guard_hook.rs`](../crates/core/src/guard_hook.rs),
   [`crates/core/src/waechter.rs`](../crates/core/src/waechter.rs),
-  [`crates/core/src/review.rs`](../crates/core/src/review.rs);
-  `archyctl guard [rules|log|install-hook|review]`. More in [security](security.md).
+  [`crates/core/src/review.rs`](../crates/core/src/review.rs),
+  [`crates/core/src/device_check.rs`](../crates/core/src/device_check.rs);
+  `archyctl guard [rules|log|install-hook|review|device]`. More in [security](security.md).
 - **Check:** `G1` (the hook and the generated rules), `G2` (foreign text asking for a transfer),
-  `G3` (searches run shielded, what is blocked stays out).
+  `G3` (searches run shielded, what is blocked stays out), `G4` (the nightly security look).
 
 ## Planned
 

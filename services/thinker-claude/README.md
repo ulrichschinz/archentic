@@ -207,7 +207,7 @@ really tried; with the normal prompt Agent Archy refuses on her own before askin
 `can_use_tool` needs the streaming-input mode of the SDK; `ClaudeSDKClient` always uses it, so
 nothing extra is needed. The SDK sets `permission_prompt_tool_name="stdio"` by itself.
 
-If the core does not answer within `permission_timeout_s` (60 s) or is not connected, the tool is
+If the core does not answer within `permission_timeout_s` (90 s) or is not connected, the tool is
 denied. A denial's `message` is shown to the model; the system prompt tells Agent Archy not to look
 for a way around it.
 
@@ -316,6 +316,12 @@ and a fresh session grew by about 3 400 tokens with it.
 The core puts the same files into the Markdown export (`archentic-export/skills/`, built into the
 core binary, `crates/core/src/brain_export.rs`); the core is rebuilt when a skill changes
 (`crates/core/build.rs`).
+
+The person's own **shared skills** (the cockpit's `skills/`, `extra_skill_dirs` in `core.toml`) are
+not part of the plugin. The core sends their overview as `context.skills`; the thinker puts it into
+a turn as a `<skills>` block when it is new to the session or changed, and Archy loads one with
+`mcp__archentic__skill_read`. Nothing of those folders is given to Claude Code, whose skill front
+matter can carry hooks and allow rules.
 
 ## Costs and latency (measured 2026-12-01, `claude-opus-5-5`, subscription login)
 

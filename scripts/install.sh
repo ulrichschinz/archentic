@@ -38,6 +38,7 @@
 #      create ~/.config/archentic-test/ with scripts/make-test-config.sh (only what is missing;
 #      its manifests are refreshed) and copy the test brain checks/fixtures/brain/ to
 #      ~/.local/share/archentic-test/brain/ if it is not there
+#   6c. check that bubblewrap works (the guardian's search shield needs it); only a warning
 #   7. with --start: restart archentic.target (restarts core, thinker, audio and the modules,
 #      starts stt/tts if needed) and, inside a graphical session, archentic-shell.service
 set -euo pipefail
@@ -109,7 +110,7 @@ for arg in "$@"; do
     case "$arg" in
         --start) start=1 ;;
         --no-build) build=0 ;;
-        -h|--help) sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "install.sh: unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -304,6 +305,14 @@ if [[ ${#TEST_UNITS[@]} -gt 0 ]]; then
         command cp -a "$REPO/checks/fixtures/brain" "$TEST_DATA_DIR/brain"
     fi
     log "test instance: ${TEST_UNITS[*]} installed, not enabled (start: systemctl --user start archentic-test.target)"
+fi
+
+# The guardian's search shield (step 8f) runs searches in bubblewrap. Without it everything else
+# works, so this only warns; the core tries it once at its start.
+if ! command -v bwrap >/dev/null 2>&1; then
+    echo "warning: bwrap missing (Arch package bubblewrap), content searches over a folder with a secrets folder are denied instead of shielded; install it, then restart archentic-core" >&2
+elif ! bwrap --ro-bind / / --unshare-all /bin/true >/dev/null 2>&1; then
+    echo "warning: bwrap does not work here (are unprivileged user namespaces allowed?), content searches over a folder with a secrets folder are denied instead of shielded" >&2
 fi
 
 if [[ $start -eq 1 ]]; then

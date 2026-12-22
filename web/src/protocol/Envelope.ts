@@ -242,7 +242,14 @@ message?: string | null,
  * announced [`CAPABILITY_UPDATED_INPUT`]): a Bash search rewritten to
  * `<home>/.local/bin/archyctl shield -- '<command>'`; every other field unchanged.
  */
-updated_input?: unknown, } | { "type": "think_delta", turn_id: string, text: string, } | { "type": "think_tool", turn_id: string, tool: string, input: unknown, } | { "type": "think_tool_result", turn_id: string, tool: string, result: string, } | { "type": "permission_request", request_id: string, turn_id?: string | null, tool: string, input: unknown, } | { "type": "think_done", turn_id: string, cost_usd?: number | null, usage: Usage, session_id?: string | null, cancelled: boolean, 
+updated_input?: unknown, } | { "type": "think_delta", turn_id: string, text: string, } | { "type": "think_tool", turn_id: string, tool: string, input: unknown, } | { "type": "think_tool_result", turn_id: string, tool: string, result: string, } | { "type": "permission_request", request_id: string, turn_id?: string | null, tool: string, input: unknown, 
+/**
+ * Addendum 8f: the working directory the tool runs in (absolute), as the thinker's
+ * agent reports it for this very call (a `cd` of an earlier Bash call moves it). For
+ * relative paths. The core lets it make a decision stricter, never laxer. Missing:
+ * not known (older thinkers).
+ */
+cwd?: string | null, } | { "type": "think_done", turn_id: string, cost_usd?: number | null, usage: Usage, session_id?: string | null, cancelled: boolean, 
 /**
  * What came before the first word (Tempo, part A). Missing from older thinkers.
  */

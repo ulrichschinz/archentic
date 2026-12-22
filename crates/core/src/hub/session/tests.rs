@@ -211,6 +211,7 @@ fn permission(f: &mut F, id: &str, turn: &str, tool: &str) {
             turn_id: Some(turn.into()),
             tool: tool.into(),
             input: json!({}),
+            cwd: None,
         },
     );
 }

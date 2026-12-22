@@ -43,8 +43,9 @@ gate_all_tools = true
 # Archy finds the approximate location of the computer herself (e.g. from its IP address).
 location = ""
 
-# Seconds to wait for the core's permission_decision before denying.
-permission_timeout_s = 60.0
+# Seconds to wait for the core's permission_decision before denying. Longer than the core's own
+# confirmation (60 s) plus snapshots (5 s), so the core decides first.
+permission_timeout_s = 90.0
 
 # Most background runs worked on at the same time. The core decides how many it sends
 # (background_parallel in core.toml, 1 to 8); this is only the thinker's own upper bound.

@@ -55,6 +55,13 @@ pub struct MoveArgs {
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SwitchWorkspaceArgs {
+    /// Workspace number (1–99, may be empty), the name of an existing workspace, or `next` /
+    /// `previous`: the neighbour by number among the existing ones, on any screen.
+    pub workspace: WorkspaceArg,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ThemeSetArgs {
     /// Theme name as the person said it; case, umlauts, spaces and small slips do not matter
     /// ("Sol", "Space Jet", "Fragmenträumer").
@@ -138,6 +145,19 @@ impl DesktopMcp {
             self.desktop
                 .move_to_workspace(&a.window, &a.workspace)
                 .await,
+        )
+    }
+
+    #[tool(
+        description = "Switch to another workspace: the person sees it and works there. No window moves; the answer names the workspace they came from."
+    )]
+    async fn switch_workspace(
+        &self,
+        Parameters(a): Parameters<SwitchWorkspaceArgs>,
+    ) -> Result<String, String> {
+        logged(
+            "switch_workspace",
+            self.desktop.switch_workspace(&a.workspace).await,
         )
     }
 

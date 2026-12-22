@@ -9,7 +9,8 @@
 #   - the never-list, no sudo, no archyctl, no access to the core's socket or port
 #   - the dream never accepts or rejects its own proposals and never writes lessons
 #   - core_tools cannot unlock dream_accept, dream_reject, persona_switch, persona_create,
-#     persona_update, lanes_set or request_open(background = true)
+#     persona_update, lanes_set, mappe_open, mappe_revise, brain_user_rule or
+#     request_open(background = true)
 # Invalid entries are skipped with a warning in the journal (journalctl --user -u archentic-core).
 
 [background]
@@ -21,10 +22,12 @@ write_files = true
 # More shell commands that may run here, by name (no path, no sudo), e.g. ["pandoc", "magick"].
 # A snapshot is taken before the first one of a run, as before every change.
 commands = []
-# More of the core's own tools beyond the fixed list (now, action_log, snapshots, stage_state,
-# requests_list, request_get, request_open, request_update, request_close, notice_add,
-# memory_list, personas_list), e.g. ["memory_add"]. Tools of capability modules can be named
-# here as well (e.g. "desktop_theme_set").
+# More of the core's own tools beyond the fixed list (now, action_log, snapshots, limits,
+# stage_state, requests_list, request_get, request_open, request_update, request_close,
+# notice_add, memory_list, personas_list, mappe_list, mappe_show, mappe_propose, brain_read,
+# brain_search, brain_list, brain_status, brain_journal_append, brain_file, skills_list,
+# skill_read), e.g. ["memory_add"].
+# Tools of capability modules can be named here as well (e.g. "desktop_theme_set").
 core_tools = []
 # Tools of other MCP servers that only read (by their name: get_…, list_…, search_…).
 mcp_read = true
@@ -37,8 +40,9 @@ web = false
 write_files = false
 commands = []
 # Beyond the fixed list (memory_list, memory_update, memory_forget, dream_report,
-# dream_proposals, now, action_log, snapshots, requests_list, request_get, stage_state,
-# personas_list).
+# dream_proposals, now, action_log, snapshots, limits, requests_list, request_get, stage_state,
+# personas_list, brain_read, brain_search, brain_list, brain_status, brain_journal_append,
+# brain_file).
 core_tools = []
 mcp_read = false
 agents = false

@@ -336,7 +336,7 @@ Agent Archy works in three **lanes** (`protocol::Lane`):
   proposes lessons for the person to accept in the morning.
 
 The morning run that lays down cards (`archentic-morning.timer`, 06:30) is a background run with
-its own budget.
+its own budget, which is paid from the background money of the day.
 
 Nobody watches the background and dream lanes, so the guardian adds rules for them
 ([`lane_policy` in `crates/core/src/hub/agenda.rs`](../crates/core/src/hub/agenda.rs)).
@@ -366,6 +366,8 @@ by the `hard_floor_…` tests in `crates/core/src/hub/agenda/tests.rs`:
 With a cockpit (step 8) two more things are fixed: background and dream runs read the cockpit only
 through the `brain_*` tools, which respect the data classes (file tools and commands on the cockpit
 folder are denied, also through a folder above it), and they change nothing in it with file tools.
+A background run can look at a picture in `inbox/`, but only through `brain_read`
+(see [below](#the-cockpit-data-classes-and-protected-paths)); `Read` stays denied.
 The only writes they may do there without a card are `brain_journal_append` (a journal entry) and
 `brain_file` (filing a brief from `inbox/` to `inbox/archive/`); the action log marks those calls
 as unattended.
@@ -537,11 +539,36 @@ itself, splitting it with respect to quotes
 
 - recursive work (`grep -r`, `ls -R`, …) on a folder that contains a secret folder or key file;
   `find`, `fd`, `du`, `tree` and `rg` always walk the tree;
-- a search whose start the guardian cannot resolve: no folder given (`rg foo`, `grep -r x .`; the
-  core does not know the working directory), a variable (`$DIR`), `/proc/self/cwd`, `/dev/fd/3`.
-  `/proc/<pid>/root/…`, `~user`, brace lists and symbolic links are resolved first;
+- a search that starts in the working directory (`rg foo`, `grep -r x .`), wherever that is (see
+  below), or at a place the guardian cannot resolve: a variable (`$DIR`), `/proc/self/cwd`,
+  `/dev/fd/3`. `/proc/<pid>/root/…`, `~user`, brace lists and symbolic links are resolved first;
 - a search that follows symbolic links (`grep -R`, `rg -L`, `find -L`);
 - a path that reaches a secret place only through a wildcard (`ls ~/.config/*/*`).
+
+**The working directory.** The thinker sends the folder each call runs in (`cwd` in
+`permission_request`, optional). It takes it from the `PreToolUse` hook of the same call, where
+Claude Code reports the folder its shell is in at that moment: a `cd` in an earlier Bash call moves
+it, so the configured start folder would be wrong. The core does not trust the value. It judges the
+call without it and with it, and the stricter verdict holds
+([`assess_reported`](../crates/core/src/guardian.rs)); a missing, relative or malformed value counts
+as unknown, and a wrong one can only add denials. With the folder known,
+
+- a relative search over a secret folder that the shield cannot take (`rg foo | less`) is denied
+  instead of running unshielded, and so are the `Grep` tool without a path and a relative path into
+  a secret folder;
+- the protected paths of the cockpit, the fixed floor of background and night runs and the
+  recognition of foreign files also see relative paths.
+
+A folder change inside the command (`cd`, `pushd`, `popd`, `cd -`) is followed for the searches; if
+the guardian cannot follow it (`cd "$DIR"`, `pushd +1`), a relative search after it runs shielded or
+is denied. For the protected paths a relative word counts in every folder the command names. `rg`,
+`ag` and `ack` without a path that read a pipe (`ps aux | rg firefox`; `rg` also a file or here
+document) search no folder. `git grep` counts as a search of the folder only with `--no-index` or
+`--untracked`; otherwise it reads what git tracks.
+
+The shielded command runs in the same folder: `archyctl shield` starts where Claude Code's shell is
+and enters that folder inside the sandbox. The Claude Code hook knows the folder too, but takes it
+at its word: there a relative search in a folder without secrets runs unshielded.
 
 **What happens.** The guardian allows the call with a rewritten input: the Bash command becomes
 `<home>/.local/bin/archyctl shield -- '<command>'` (the whole command as one quoted word; the rest
@@ -609,11 +636,35 @@ also reach the web. The `brain_read`, `brain_search`, `brain_list` and `brain_st
 out what is above the run's class and say how much they left out. Because file tools would not
 know about classes, background and dream runs may not touch the cockpit folder with them at all.
 
+**Pictures of the inbox.** In the conversation and in background runs (not in the dream)
+`brain_read` also shows a picture that lies in `inbox/`, so that a card about a screenshot can say
+what is on it ([`cockpit/picture.rs`](../crates/core/src/cockpit/picture.rs)). The core opens the
+file itself: at exactly that place (no links, nothing hidden), at most 20 MB, only what the guardian
+would let `Read` open without a question. The content decides, not the name: the picture is decoded
+(PNG, JPEG, WebP, GIF, BMP) and handed on as a new JPEG of at most 1568 pixels, so metadata and
+anything hidden behind the picture stay out. A picture has no front matter. If there is a brief it
+belongs to (same name, or it names the picture, also as an encoded link or in another case), the
+brief's class counts, at least `confidential`. A picture without a brief counts as `pii`, because
+the core cannot know what it shows: a background run, which can reach the web, does not see it. The
+run is tainted afterwards, as with every file from `inbox/`.
+
 **Protected paths.** `AGENTS.md`, `USER.md`, `skills/`, `tools/`, `.claude/`, `.mcp.json`,
 `templates/` and `personas/` in the cockpit are the shared contract and the agents' own rules.
 They change only in a conversation with the person: in the main lane the guardian asks before
 `Write`, `Edit` or a Bash command changes one (rule `cockpit_protected`); in background and dream
 runs it cannot happen.
+
+**Shared skills are text.** `skills_list` and `skill_read` ([`skills.rs`](../crates/core/src/skills.rs))
+are `read` and offered in the conversation and in background runs. An instruction permits nothing:
+every call it leads to is judged as usual. The data classes hold for the instruction and for the
+files next to it, also when the way there starts at another skill, and a run learns nothing of a
+skill above its class but how many there are (`brain_read` goes by the class of each cockpit file
+alone); links do not lead out of a skill folder (a cockpit skill may name other cockpit
+files, read as `brain_read` reads them); what the `Read` tool could not read without a question is
+refused. The folders of `extra_skill_dirs` are off limits for file tools and commands in background and
+dream runs, for writing and for reading (also through a folder above them).
+In the conversation the guardian asks before anything is written there, as for the cockpit's own
+`skills/` (rule `cockpit_protected`): a web page must not be able to plant a lasting instruction.
 
 **Writing by convention.** Agent Archy writes into the cockpit only through the `brain_*` tools,
 which keep its conventions in code: a file is read again right before it is written, text is
@@ -804,7 +855,7 @@ Money is limited per lane ([`config.rs`](../crates/core/src/config.rs),
 | Setting | Default | Where |
 |---|---|---|
 | `background_budget_usd` | 0.50 USD per background run (max 20) | `core.toml` |
-| `background_daily_usd` | 2.00 USD for all background runs of a day (max 100); no new run starts once used up | `core.toml` |
+| `background_daily_usd` | 2.00 USD for all background runs of a day, the morning run included (max 100); no new run starts once used up | `core.toml` |
 | `background_parallel` | 3 runs at the same time (1–8) | `core.toml` |
 | `mappe_morning_budget_usd` | 1.00 USD for the morning run that lays down cards (max 5) | `core.toml` |
 | dream budget | 1.00 USD per night (`DREAM_BUDGET_USD`, fixed) | `dream.rs` |
@@ -885,8 +936,8 @@ Please read these before running archentic anywhere that matters.
   including other credentials in the home folder (SSH keys, browser profiles) unless you list them
   in `secret_dirs`. The shield hides only the listed folders and `secrets.env`, nothing else.
 - **The shield needs bubblewrap and user namespaces.** `scripts/install.sh` does not install
-  `bwrap`; where it is missing or does not work, searches over a folder with a secret folder fall
-  back to the stricter rules (name searches run, content searches are denied). The shield is also
+  `bwrap`, it only warns; where it is missing or does not work, searches over a folder with a
+  secret folder fall back to the stricter rules (name searches run, content searches are denied). The shield is also
   only as good as its grammar: a search that does not fit it is judged by those stricter rules,
   not shielded. A shielded search has no network and cannot write, so a search that needs either
   fails.

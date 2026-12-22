@@ -103,6 +103,13 @@ fn searches_see_no_secrets() {
     // the trailer survives an inner 2>/dev/null and comes after the command's own output
     let out = shield(&h.home, &h.home, "grep -r psk-XYZ ~ 2>/dev/null");
     assert!(text(&out.stderr).trim_end().ends_with("durchsucht."));
+    // a relative search runs in the caller's folder and covers nothing else
+    std::fs::create_dir(h.home.join("proj/here")).unwrap();
+    std::fs::write(h.home.join("proj/here/a.txt"), "psk-XYZ here\n").unwrap();
+    let out = shield(&h.home, &h.home.join("proj/here"), "grep -r psk-XYZ .");
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("psk-XYZ here"), "{stdout}");
+    assert!(!stdout.contains("normal"), "{stdout}");
     // a search far from any mask gets no trailer
     let far = h.home.join("proj/sub");
     std::fs::create_dir(&far).unwrap();

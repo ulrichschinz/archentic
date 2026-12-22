@@ -453,12 +453,15 @@ pub struct RuleHit {
 #[derive(Debug, Clone, Default)]
 pub struct Context<'a> {
     pub home: &'a str,
-    /// The working directory of the caller (Claude Code hook), for relative paths.
+    /// The working directory of the call, if known (from the Claude Code hook or the thinker),
+    /// for relative paths.
     pub cwd: Option<&'a Path>,
     /// The cockpit (`cockpit_dir`, until then `brain_dir`).
     pub cockpit: Option<&'a Path>,
     /// archentic's settings folders (production and, for a test instance, its own).
     pub config_dirs: Vec<PathBuf>,
+    /// The folders of `extra_skill_dirs`: protected like the cockpit's own `skills/`.
+    pub skill_dirs: &'a [PathBuf],
     /// Foreign content in this run.
     pub taint: Option<&'a Taint>,
 }
@@ -491,19 +494,71 @@ fn written_paths(ctx: &Context, tool: &str, input: &Value, a: &Assessment) -> Ve
         }
     } else if tool == "Bash" && a.base >= Risk::Change {
         let cmd = input.get("command").and_then(Value::as_str).unwrap_or("");
-        for w in risk::command_words(cmd) {
-            // only words that look like paths; a relative one needs a known cwd
-            let looks = w.contains('/') || w.contains('.') || ctx.cwd.is_some();
+        let words = risk::command_words(cmd);
+        let places = working_places(ctx, &words);
+        for w in words {
+            // only words that look like paths; a relative one needs a known folder
+            let looks = w.contains('/') || w.contains('.') || !places.is_empty();
             if !looks || w.starts_with('-') {
                 continue;
             }
             let w = w.split_once('=').map(|(_, v)| v.to_string()).unwrap_or(w);
-            if let Some(abs) = taint::absolute_path(&w, ctx.cwd, ctx.home) {
-                out.push(abs);
+            if places.is_empty() {
+                out.extend(taint::absolute_path(&w, None, ctx.home));
+            }
+            for place in &places {
+                out.extend(taint::absolute_path(&w, Some(place), ctx.home));
             }
         }
     }
+    out.dedup();
     out
+}
+
+/// The folders a command may work in: where it starts (if known) and every folder it changes to
+/// (`cd`, `pushd`, `git -C`, `--directory=`). Which part runs where is not asked: a relative
+/// word counts in each of them, so it errs on the side of a question.
+fn working_places(ctx: &Context, words: &[String]) -> Vec<PathBuf> {
+    let mut places: Vec<PathBuf> = ctx.cwd.map(Path::to_path_buf).into_iter().collect();
+    let mut here = ctx.cwd.map(Path::to_path_buf);
+    let mut add = |dir: &str, here: &mut Option<PathBuf>| {
+        let from_start = taint::absolute_path(dir, ctx.cwd, ctx.home);
+        let from_here = taint::absolute_path(dir, here.as_deref(), ctx.home);
+        for p in [&from_here, &from_start].into_iter().flatten() {
+            if !places.contains(p) {
+                places.push(p.clone());
+            }
+        }
+        if from_here.is_some() {
+            *here = from_here;
+        }
+    };
+    for (i, w) in words.iter().enumerate() {
+        let rest = &words[i + 1..];
+        match w.as_str() {
+            "cd" | "chdir" | "pushd" => {
+                // without a folder it goes home
+                add("~", &mut here.clone());
+                if let Some(dir) = rest.iter().find(|w| !w.starts_with(['-', '+'])) {
+                    add(dir, &mut here);
+                }
+            }
+            "-C" | "--directory" | "--chdir" => {
+                if let Some(dir) = rest.first() {
+                    add(dir, &mut here.clone());
+                }
+            }
+            _ => {
+                if let Some((_, dir)) = w
+                    .split_once('=')
+                    .filter(|(k, _)| matches!(*k, "--directory" | "--chdir"))
+                {
+                    add(dir, &mut here.clone());
+                }
+            }
+        }
+    }
+    places
 }
 
 /// A protected place of the cockpit this path is in (`AGENTS.md`, `skills/` …).
@@ -550,6 +605,29 @@ pub fn extra_hits(ctx: &Context, tool: &str, input: &Value, a: &Assessment) -> V
             reason: format!("changes {} in the cockpit ({place})", p.display()),
             question: Some(format!(
                 "Darf ich „{place}“ im Cockpit ändern? Das ist ein geschützter Pfad."
+            )),
+        });
+    }
+    // the person's other skill folders: what is written there is an instruction for later
+    else if let Some((p, dir)) = written.iter().find_map(|p| {
+        let real = PathBuf::from(guardian::follow_links(&p.to_string_lossy()));
+        let dir = ctx
+            .skill_dirs
+            .iter()
+            .find(|d| p.starts_with(d) || real.starts_with(d))?;
+        Some((p, dir))
+    }) {
+        hits.push(RuleHit {
+            rule: "cockpit_protected",
+            reason: format!(
+                "changes {} in a folder of shared skills ({})",
+                p.display(),
+                dir.display()
+            ),
+            question: Some(format!(
+                "Darf ich im Skill-Ordner „{}“ etwas ändern? Was dort steht, gilt mir später als \
+                 Anleitung.",
+                dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy()
             )),
         });
     }
@@ -809,6 +887,7 @@ mod tests {
             cwd: None,
             cockpit: Some(cockpit),
             config_dirs: vec![PathBuf::from("/home/u/.config/archentic")],
+            skill_dirs: &[],
             taint,
         }
     }
@@ -892,6 +971,94 @@ stage = "hinweisen"
         let input = json!({"command": "cat /home/u/cockpit/AGENTS.md"});
         let a = assess("Bash", input.clone());
         assert!(extra_hits(&c, "Bash", &input, &a).is_empty());
+    }
+
+    #[test]
+    fn writing_into_an_extra_skill_folder_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap().join("skills");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.path().canonicalize().unwrap().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let dirs = [real.clone()];
+        let c = Context {
+            skill_dirs: &dirs,
+            ..ctx(Path::new("/home/u/cockpit"), None)
+        };
+        let hits = |tool: &str, input: Value| {
+            let a = assess(tool, input.clone());
+            let hits = extra_hits(&c, tool, &input, &a);
+            (a, hits)
+        };
+        let new = |d: &Path| d.join("neu/SKILL.md").to_string_lossy().into_owned();
+        for (tool, input) in [
+            ("Write", json!({"file_path": new(&real), "content": "x"})),
+            ("Write", json!({"file_path": new(&link), "content": "x"})),
+            (
+                "Bash",
+                json!({"command": format!("cp x.md {}", new(&real))}),
+            ),
+            (
+                "Bash",
+                json!({"command": format!("cd {} && touch neu.md", real.display())}),
+            ),
+        ] {
+            let (a, h) = hits(tool, input.clone());
+            assert_eq!(h.len(), 1, "{input}");
+            assert_eq!(h[0].rule, "cockpit_protected");
+            let done = apply(a, h, &Stages::default()).assessment;
+            assert!(done.needs_confirmation(), "{input}");
+            assert!(done.question.unwrap().contains("„skills“"));
+        }
+        // reading and the folder next to it are fine
+        for (tool, input) in [
+            ("Bash", json!({"command": format!("cat {}", new(&real))})),
+            (
+                "Write",
+                json!({"file_path": new(&dir.path().join("skills-alt")), "content": "x"}),
+            ),
+        ] {
+            assert!(hits(tool, input.clone()).1.is_empty(), "{input}");
+        }
+    }
+
+    #[test]
+    fn a_folder_change_in_the_command_counts_for_relative_paths() {
+        let cockpit = Path::new("/home/u/cockpit");
+        let home = Path::new("/home/u");
+        let rules = |cwd: Option<&Path>, cmd: &str| -> Vec<&'static str> {
+            let input = json!({ "command": cmd });
+            let a = assess("Bash", input.clone());
+            let c = Context {
+                cwd,
+                ..ctx(cockpit, None)
+            };
+            let hits = extra_hits(&c, "Bash", &input, &a);
+            hits.iter().map(|h| h.rule).collect()
+        };
+        for cmd in [
+            "cd cockpit && echo x >> AGENTS.md",
+            "cd -P -- cockpit; rm -r skills",
+            "pushd cockpit && touch USER.md",
+            "cd /tmp && cd ~/cockpit && touch AGENTS.md",
+            "cd cockpit/journal && touch ../AGENTS.md",
+            "(cd /tmp); touch cockpit/AGENTS.md",
+            "git -C cockpit rm AGENTS.md",
+        ] {
+            assert_eq!(rules(Some(home), cmd), ["cockpit_protected"], "{cmd}");
+        }
+        // an absolute target needs no known start
+        let cmd = "cd ~/cockpit && echo x >> AGENTS.md";
+        assert_eq!(rules(None, cmd), ["cockpit_protected"]);
+        let cmd = "cd .config/archentic && echo x >> guardian.toml";
+        assert_eq!(rules(Some(home), cmd), ["own_rules"]);
+        for fine in [
+            "cd projekt && echo x >> AGENTS.md",
+            "cd cockpit && cat AGENTS.md",
+            "cd cockpit && touch journal/a.md",
+        ] {
+            assert!(rules(Some(home), fine).is_empty(), "{fine}");
+        }
     }
 
     #[test]

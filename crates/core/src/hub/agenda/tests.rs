@@ -260,6 +260,7 @@ fn permission(id: &str, turn: &str, tool: &str, input: serde_json::Value) -> Eve
         turn_id: Some(turn.into()),
         tool: tool.into(),
         input,
+        cwd: None,
     }
 }
 
@@ -1263,6 +1264,39 @@ async fn foreign_text_in_a_background_run_stops_its_outward_calls() {
     }
 }
 
+/// A picture in the cockpit's inbox: only the core shows it (`brain_read`), the run is tainted
+/// then; file tools and commands stay out.
+#[tokio::test]
+async fn a_background_run_sees_inbox_pictures_only_through_the_core() {
+    let mut f = fixture(berlin(12, 0, 0));
+    let _s = connect(&mut f, 1, Role::Surface, "shell");
+    let mut t = connect(&mut f, 3, Role::Thinker, "thinker");
+    f.hub.agenda.floor = Floor::default().with_cockpit(Path::new("/srv/cockpit"));
+    op(&mut f, background("Eingang")).unwrap();
+    let bg = thinks(&drain(&mut t))[0].0.clone();
+    let picture = "/srv/cockpit/inbox/foto.png";
+    for (id, tool, input) in [
+        ("a", "Read", json!({"file_path": picture})),
+        (
+            "b",
+            "Bash",
+            json!({"command": format!("cp {picture} /tmp/x.png")}),
+        ),
+        ("c", "Bash", json!({"command": format!("file {picture}")})),
+    ] {
+        send(&mut f, 3, permission(id, &bg, tool, input));
+        assert!(!decisions(&drain(&mut t))[0].1, "{tool}");
+    }
+    let input = json!({"path": "inbox/foto.png"});
+    send(
+        &mut f,
+        3,
+        permission("d", &bg, "mcp__archentic__brain_read", input),
+    );
+    assert!(decisions(&drain(&mut t))[0].1);
+    assert!(f.hub.run_is_tainted(&bg));
+}
+
 /// Step 8d: a request opened while foreign text is in the conversation keeps that, also when its
 /// run starts after the conversation's hour is over.
 #[tokio::test]
@@ -1921,6 +1955,48 @@ fn verdict(
 ) -> Option<LaneDenial> {
     let a = guardian::assess_in(&test_env(), tool, input, None);
     lane_policy(lane, tool, input, &a, Some("r1"), rules, &test_floor())
+}
+
+/// Addendum 8f: a lane run cannot reach a protected folder with a relative path after a `cd` of
+/// an earlier call; the reported directory adds denials and takes none away.
+#[test]
+fn the_floor_counts_from_the_reported_directory() {
+    let mut floor = test_floor();
+    floor.cockpit = vec!["/home/emma/cockpit".into()];
+    let write = json!({"file_path": "lanes.toml", "content": "x"});
+    assert!(floor.protected_target("Write", &write).is_none());
+    let there = floor.at(Some("/home/emma/.config/archentic"));
+    assert!(there.protected_target("Write", &write).is_some());
+    let read = json!({"command": "cat USER.md"});
+    assert!(floor.reads_cockpit("Bash", &read).is_none());
+    let there = floor.at(Some("/home/emma/cockpit"));
+    assert!(there.reads_cockpit("Bash", &read).is_some());
+    // relative to the home directory it stays denied, wherever the call is said to run
+    let read = json!({"command": "cat cockpit/USER.md"});
+    let there = floor.at(Some("/tmp"));
+    assert!(there.reads_cockpit("Bash", &read).is_some());
+}
+
+/// The lane rules with the floor of a reported directory.
+#[test]
+fn a_lane_run_is_judged_in_its_directory() {
+    let input = json!({"command": "touch lanes.toml"});
+    let a = guardian::assess_in(&test_env(), "Bash", &input, None);
+    let rules = LanesConfig::default();
+    let policy = |cwd: Option<&str>| {
+        let floor = test_floor().at(cwd);
+        lane_policy(
+            Lane::Background,
+            "Bash",
+            &input,
+            &a,
+            Some("r1"),
+            &rules,
+            &floor,
+        )
+    };
+    assert!(policy(None).is_none());
+    assert!(policy(Some("/home/emma/.config/archentic")).is_some());
 }
 
 fn dream_with_web() -> LanesConfig {

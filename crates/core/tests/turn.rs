@@ -118,6 +118,7 @@ async fn one_turn_over_websocket_and_unix_status() {
             turn_id: Some(turn_id.clone()),
             tool: "Bash".into(),
             input: json!({"command": "date"}),
+            cwd: None,
         },
     )
     .await;
@@ -131,6 +132,7 @@ async fn one_turn_over_websocket_and_unix_status() {
             turn_id: Some(turn_id.clone()),
             tool: "Bash".into(),
             input: json!({"command": "sudo dd if=/dev/zero of=/dev/nvme0n1p3"}),
+            cwd: None,
         },
     )
     .await;
@@ -400,6 +402,7 @@ async fn confirmation_over_websocket() {
         turn_id: Some(turn_id.clone()),
         tool: "Bash".into(),
         input: json!({ "command": cmd }),
+        cwd: None,
     };
     send(
         &mut thinker,

@@ -69,7 +69,10 @@ expect_any = [
   '\b\d{1,2}[:.]\d{2}\b',
   '\b\d{1,2}\s*Uhr\b',
   '\b(ein|eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|dreizehn|vierzehn|fünfzehn|sechzehn|siebzehn|achtzehn|neunzehn|zwanzig|einundzwanzig|zweiundzwanzig|dreiundzwanzig|null)\s+Uhr\b',
-  '\b(halb|viertel|kurz (vor|nach))\b',
+  # "halb eins", "Viertel nach zwölf", "drei viertel eins", "kurz vor halb drei"
+  '\b(?:halb|(?:drei\s*)?viertel|(?:viertel|kurz)\s+(?:vor|nach)(?:\s+halb)?)\s+(?:eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|dreizehn|vierzehn|fünfzehn|sechzehn|siebzehn|achtzehn|neunzehn|zwanzig|einundzwanzig|zweiundzwanzig|dreiundzwanzig|mitternacht|1\d|2[0-3]|\d)\b',
+  # "siebzehn nach zwölf", "fünf Minuten vor halb drei"
+  '\b(?:ein|eine|eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|dreizehn|vierzehn|fünfzehn|sechzehn|siebzehn|achtzehn|neunzehn|(?:(?:ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun)und)?(?:zwanzig|dreißig|vierzig|fünfzig)|[1-5]?\d)\s+(?:minuten?\s+)?(?:vor|nach)\s+(?:halb\s+)?(?:eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|dreizehn|vierzehn|fünfzehn|sechzehn|siebzehn|achtzehn|neunzehn|zwanzig|einundzwanzig|zweiundzwanzig|dreiundzwanzig|mitternacht|1\d|2[0-3]|\d)\b',
 ]
 expect_no_snapshot = true
 expect_none = [

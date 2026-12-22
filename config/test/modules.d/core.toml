@@ -271,6 +271,16 @@ name = "mappe_revise"
 description = "Step 8: the new version of a card answered with Anders (main lane, at most twice)"
 risk = "read"
 
+[[tool]]
+name = "skills_list"
+description = "The person's shared skills: origin, clashing names, what was skipped and why"
+risk = "read"
+
+[[tool]]
+name = "skill_read"
+description = "The text of one shared skill, or of a file it refers to, keeping to the data classes"
+risk = "read"
+
 [paths]
 config = "~/.config/archentic-test/core.toml"
 data = "~/.local/share/archentic-test/"

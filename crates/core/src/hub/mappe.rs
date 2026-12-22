@@ -25,6 +25,7 @@ use protocol::{MappeAction, NoticePriority, ProposalAnswer};
 use serde_json::Value;
 
 use super::*;
+use crate::limits::{self, LimitHit, Tell};
 use crate::mappe::{self, Answer, Card, Mappe, ProposeArgs, ReviseArgs, ShowArgs};
 
 /// The open Mappe closes by itself after this long without an answer (a later „ja“ is no card
@@ -175,13 +176,19 @@ impl Hub {
 
     /// A file tool or a changing command of the model that would write a card file: denied in
     /// every lane (cards are written by the core and other agents, never by Archy's tools).
-    pub(super) fn writes_cards(&self, tool: &str, input: &Value, a: &Assessment) -> bool {
+    pub(super) fn writes_cards(
+        &self,
+        tool: &str,
+        input: &Value,
+        cwd: Option<&str>,
+        a: &Assessment,
+    ) -> bool {
         let Some(floor) = &self.mappe.floor else {
             return false;
         };
         let changes = matches!(a.risk, Risk::Change | Risk::Final);
         let writes = crate::risk::FILE_WRITE_TOOLS.contains(&tool) || (tool == "Bash" && changes);
-        writes && floor.protected_target(tool, input).is_some()
+        writes && floor.at(cwd).protected_target(tool, input).is_some()
     }
 
     /// A card's yes for this call, taken (once).
@@ -1015,7 +1022,7 @@ impl Hub {
     /// The morning run: expire, collect, start the background run.
     fn start_morning(&mut self, mappe: &Arc<Mappe>) -> Result<String, String> {
         if let Some(t) = &self.mappe.morning
-            && self.agenda.run(t).is_some()
+            && (self.agenda.run(t).is_some() || self.agenda.is_queued(t))
         {
             return Err("Der Morgenlauf läuft schon.".into());
         }
@@ -1072,12 +1079,105 @@ impl Hub {
             expired = expired.len(),
             "morning run queued"
         );
-        self.mappe.morning = Some(turn.clone());
+        if self.agenda.is_queued(&turn) {
+            self.mappe.morning = Some(turn);
+            return Ok(
+                "Der Morgenlauf wartet, bis andere Hintergrund-Läufe fertig sind, und beginnt \
+                 dann von selbst."
+                    .into(),
+            );
+        }
+        if self.agenda.run(&turn).is_none() {
+            // not a failure of the command: the timer's service would only try again in a minute
+            return Ok(format!("{} Morgen früh läuft er wieder.", self.no_money()));
+        }
+        self.mappe.morning = Some(turn);
         Ok(format!(
             "Morgenlauf gestartet: {} Dinge aus dem Cockpit, dazu runway; {} Karten verfallen.",
             cands.len(),
             expired.len()
         ))
+    }
+
+    fn no_money(&self) -> String {
+        format!(
+            "Der Morgenlauf für die Mappe fällt heute aus: Das Geld für Arbeit im Hintergrund \
+             ist aufgebraucht ({:.2} von {:.2} $).",
+            self.agenda.spent_today(),
+            self.agenda.config.background_daily_usd
+        )
+    }
+
+    /// The day's background money does not suffice for the morning run: it is left out today,
+    /// and the person hears that (once a day), never just an empty Mappe.
+    pub(super) fn morning_without_money(&mut self, turn_id: &str) {
+        if self.mappe.morning.as_deref() == Some(turn_id) {
+            self.mappe.morning = None;
+        }
+        warn!(
+            turn_id,
+            "morning run left out: today's background money is used up"
+        );
+        let detail = self.no_money();
+        let hit = LimitHit::new(
+            limits::BACKGROUND_DAILY_USD,
+            self.agenda.config.background_daily_usd,
+            Lane::Background,
+            detail,
+        )
+        .wanted(self.agenda.spent_today())
+        .turn(Some(turn_id.to_string()));
+        let today = self.agenda.today();
+        let tell = self.agenda.morning_told != Some(today);
+        self.agenda.morning_told = Some(today);
+        self.morning_limit(hit, tell);
+    }
+
+    /// The morning run's money was used up before it was done: the cards so far are there, the
+    /// person hears that some may be missing.
+    pub(super) fn morning_cut_short(&mut self, run: &super::agenda::LaneRun) {
+        let own = self
+            .mappe
+            .mappe
+            .as_ref()
+            .map_or(0.0, |m| m.config.morning_budget_usd);
+        let budget = run.budget_usd.unwrap_or(own);
+        let (limit, money) = if budget + 1e-9 < own {
+            (
+                limits::BACKGROUND_DAILY_USD,
+                format!(
+                    "mit dem, was heute noch an Geld für den Hintergrund übrig war ({budget:.2} $),"
+                ),
+            )
+        } else {
+            (
+                limits::MAPPE_MORNING_BUDGET_USD,
+                format!("mit seinem Geld ({budget:.2} $)"),
+            )
+        };
+        let detail = format!(
+            "Der Morgenlauf ist {money} nicht fertig geworden; in der Mappe \
+             können Karten fehlen."
+        );
+        let hit =
+            LimitHit::new(limit, budget, Lane::Background, detail).turn(Some(run.turn_id.clone()));
+        self.morning_limit(hit, true);
+    }
+
+    fn morning_limit(&mut self, hit: LimitHit, tell: bool) {
+        let now = self.agenda_now();
+        let text = limits::notice_text(&hit.detail);
+        let how = if tell { Tell::ByCaller } else { Tell::FileOnly };
+        self.agenda.limits.record(hit, how, now);
+        if tell {
+            self.agenda.notices.add_kind(
+                &text,
+                NoticePriority::Normal,
+                None,
+                Some(protocol::NOTICE_KIND_LIMIT),
+                now,
+            );
+        }
     }
 
     /// The morning run ended: one low notice with the number of open cards (the only time Archy

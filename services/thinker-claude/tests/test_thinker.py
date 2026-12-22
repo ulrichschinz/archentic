@@ -442,6 +442,46 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
         out = await t.force_ask({}, "id", None)
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
 
+    async def test_permission_request_names_the_folder_of_the_call(self):
+        # addendum 8f: only the PreToolUse hook knows the working directory; matched by tool_use_id
+        t, ws = self.make()
+        t.main.current = thinker.Turn("turn-1", "x", {})
+        hook = t.main.options().hooks["PreToolUse"][0].hooks[0]
+
+        async def request(tool_use_id):
+            ctx = ToolPermissionContext(tool_use_id=tool_use_id)
+            task = asyncio.create_task(t.main.can_use_tool("Bash", {"command": "rg x"}, ctx))
+            await asyncio.sleep(0.01)
+            req = ws.sent[-1]
+            await t.on_message(thinker.envelope("permission_decision", request_id=req["request_id"], allow=True))
+            self.assertIsInstance(await task, PermissionResultAllow)
+            return req
+
+        for tool_use_id, cwd in (("a", "/home/emma"), ("b", "/home/emma/repo")):
+            out = await hook({"cwd": cwd, "tool_name": "Bash"}, tool_use_id, None)
+            self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertEqual((await request("b"))["cwd"], "/home/emma/repo")
+        self.assertEqual((await request("a"))["cwd"], "/home/emma")
+        self.assertEqual(t.main.call_cwds, {})
+        # unknown or odd: the field is left out, never the start folder instead
+        self.assertNotIn("cwd", await request("never-seen"))
+        self.assertNotIn("cwd", await request(None))
+        for odd in ({}, {"cwd": None}, {"cwd": 3}, {"cwd": ""}, None):
+            out = await hook(odd, "c", None)
+            self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
+            self.assertNotIn("cwd", await request("c"))
+        # calls that never ask do not pile up
+        for i in range(thinker.MAX_CALL_CWDS + 10):
+            await hook({"cwd": "/x"}, f"n{i}", None)
+        self.assertEqual(len(t.main.call_cwds), thinker.MAX_CALL_CWDS)
+
+    async def test_the_folder_is_known_without_gate_all_tools(self):
+        t, _ = self.make()
+        t.settings.gate_all_tools = False
+        hook = t.main.options().hooks["PreToolUse"][0].hooks[0]
+        self.assertEqual(await hook({"cwd": "/x"}, "a", None), {})
+        self.assertEqual(t.main.call_cwds, {"a": "/x"})
+
     async def test_runway_results_go_to_the_core(self):
         # step 8e: the core decides by runway's results whether foreign text came in
         t, ws = self.make()

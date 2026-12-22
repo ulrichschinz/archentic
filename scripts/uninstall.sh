@@ -36,15 +36,15 @@ for cap in "${CAPABILITIES[@]}"; do
     UNITS+=("archentic-$cap.service")
 done
 # The test instance (Stufe 0): the target first, so stopping it stops its services too.
-UNITS+=(archentic-test.target archentic-test-core.service archentic-test-thinker-claude.service
-        archentic-test-audio.service)
+UNITS+=(archentic-test.target archentic-test-runway.service archentic-test-core.service
+        archentic-test-thinker-claude.service archentic-test-audio.service)
 for cap in "${CAPABILITIES[@]}"; do
     UNITS+=("archentic-test-$cap.service")
 done
 
 case "${1:-}" in
     "") ;;
-    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "uninstall.sh: unknown option: $1" >&2; exit 2 ;;
 esac
 

@@ -40,6 +40,11 @@ description = "Move a window to another workspace"
 risk = "change"
 
 [[tool]]
+name = "switch_workspace"
+description = "Switch to another workspace by number, name, next or previous"
+risk = "change"
+
+[[tool]]
 name = "themes"
 description = "Desktop themes (wallpaper and colours) and the active one"
 risk = "read"

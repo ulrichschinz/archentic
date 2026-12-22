@@ -129,7 +129,7 @@ impl Class {
 }
 
 /// Tools of the core's own MCP server (`mcp__archentic__…`) and their class.
-pub const CORE_TOOLS: [&str; 49] = [
+pub const CORE_TOOLS: [&str; 51] = [
     "now",
     "action_log",
     "limits",
@@ -179,6 +179,8 @@ pub const CORE_TOOLS: [&str; 49] = [
     "mappe_open",
     "mappe_propose",
     "mappe_revise",
+    "skills_list",
+    "skill_read",
 ];
 /// Step 8: the core's tools that read the person's cockpit (`read`).
 pub const COCKPIT_READ_TOOLS: [&str; 4] =
@@ -317,6 +319,10 @@ pub fn classify_tool(tool: &str, input: &Value, declared: Option<&str>) -> Class
                 "read: core tool {name} changes only Archy's own state (no snapshot)"
             )),
             // step 8: the person's cockpit
+            // text only: what the instruction asks for is judged call by call
+            "skills_list" | "skill_read" => Class::read(format!(
+                "read: core tool {name} reads the person's shared skills"
+            )),
             n if COCKPIT_READ_TOOLS.contains(&n) => {
                 Class::read(format!("read: core tool {name} reads the cockpit"))
             }

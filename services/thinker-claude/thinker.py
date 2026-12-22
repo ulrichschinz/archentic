@@ -153,7 +153,8 @@ PROMPT_TOOLS = """\
 Deine Werkzeuge: Fragen zum System, etwa was gerade den Grafikspeicher belegt, welche Dienste laufen oder wie voll \
 die Platte ist, beantwortest du mit Befehlen, die nur lesen, zum Beispiel nvidia-smi, systemctl status oder df. Den \
 Bildschirm steuerst du mit den Werkzeugen, deren Name mit mcp__archentic__desktop_ beginnt: Fenster anordnen, etwa \
-hintereinanderlegen, das Theme wechseln, die Schrift größer oder kleiner stellen. „Mach die Schrift größer“ meint die \
+hintereinanderlegen, Arbeitsfläche oder Theme wechseln, die Schrift größer oder kleiner stellen. „Mach die Schrift \
+größer“ meint die \
 Schrift überall, in Programmen, im Terminal, im Browser und in deinem eigenen Streifen. Deine eigene Stimme und dein \
 Sprechtempo stellst du mit mcp__archentic__settings ein; „Sprich langsamer“ heißt, den Wert speed etwas kleiner zu \
 setzen. Vor jeder Änderung legt der Wächter Snapshots des Systems an; „Mach das rückgängig“ oder eine vermisste \
@@ -648,6 +649,10 @@ class Settings:
 # rewrites nothing for a thinker that does not say so (crates/protocol, CAPABILITY_UPDATED_INPUT).
 CAPABILITY_UPDATED_INPUT = "updated_input"
 
+# Working directories kept between the PreToolUse hook and can_use_tool of the same call; more than
+# this many at once means calls that never asked, the oldest are dropped.
+MAX_CALL_CWDS = 256
+
 
 def shield_prefix() -> str:
     """What the guardian puts before a shielded command (crates/core/src/shield.rs, `prefix`)."""
@@ -737,6 +742,11 @@ def user_block(user: str) -> str:
     return f"<user>\n{user.strip() or '(leer)'}\n</user>"
 
 
+def skills_block(skills: str) -> str:
+    """The overview of the person's shared skills, put together by the core (crates/core/src/skills.rs)."""
+    return f"<skills>\n{skills.strip()}\n</skills>"
+
+
 def context_blocks(context: dict[str, Any], seen: dict[str, Any] | None) -> tuple[list[str], dict[str, Any]]:
     """The persona and memory blocks for one turn, and what the session has seen afterwards.
 
@@ -782,6 +792,18 @@ def context_blocks(context: dict[str, Any], seen: dict[str, Any] | None) -> tupl
     elif seen.get("user_hash"):
         blocks.append(user_block(""))
         new.update(user_rev=int(context.get("user_rev") or 0), user_hash="")
+
+    # The person's shared skills (names and descriptions; the text comes with skill_read). No rev,
+    # the hash says whether it changed; the block explains itself, so the prompt stays as it is.
+    skills = context.get("skills")
+    if isinstance(skills, str) and skills.strip():
+        h = text_hash(skills)
+        if seen.get("skills_hash") != h:
+            blocks.append(skills_block(skills))
+        new.update(skills_hash=h)
+    elif seen.get("skills_hash"):
+        blocks.append(skills_block("(keine mehr)"))
+        new.update(skills_hash="")
     return blocks, new
 
 
@@ -1264,6 +1286,8 @@ class Session:
         self.reader: asyncio.Task[None] | None = None
         self.client_lock = asyncio.Lock()
         self.current: Turn | None = None
+        # tool_use_id -> the working directory of that call (see pre_tool_use)
+        self.call_cwds: dict[str, str] = {}
         # The session's cost so far as the CLI last reported it (see the class comment). None: a
         # resumed session whose total is not known (from before step 7b); its first turn then has
         # no cost rather than the whole session's.
@@ -1288,9 +1312,8 @@ class Session:
         hooks: dict[str, Any] = {
             # Step 8e: the core decides by runway's results whether foreign text came in
             "PostToolUse": [HookMatcher(matcher=RESULT_TOOLS_MATCHER, hooks=[self.tool_result])],
+            "PreToolUse": [HookMatcher(matcher=None, hooks=[self.pre_tool_use])],
         }
-        if s.gate_all_tools:
-            hooks["PreToolUse"] = [HookMatcher(matcher=None, hooks=[self.thinker.force_ask])]
         return ClaudeAgentOptions(
             model=s.model,
             effort=s.effort or None,
@@ -1529,8 +1552,24 @@ class Session:
 
     # ---- permissions ----------------------------------------------------------------------
 
+    async def pre_tool_use(self, input_data: Any, tool_use_id: str | None, context: Any) -> dict[str, Any]:
+        """PreToolUse hook: remember the working directory of this call (addendum 8f), then let the
+        core decide it (force_ask). Claude Code reports the directory its shell is in at this moment:
+        a `cd` of an earlier Bash call moves it, one that leaves the session's folder is undone. Only
+        hooks get it; can_use_tool, which runs right after for the same tool_use_id, does not."""
+        cwd = input_data.get("cwd") if isinstance(input_data, dict) else None
+        if tool_use_id and isinstance(cwd, str) and cwd:
+            self.call_cwds[tool_use_id] = cwd
+            while len(self.call_cwds) > MAX_CALL_CWDS:
+                del self.call_cwds[next(iter(self.call_cwds))]
+        if self.settings.gate_all_tools:
+            return await self.thinker.force_ask(input_data, tool_use_id, context)
+        return {}
+
     async def can_use_tool(self, tool: str, input_: dict[str, Any], ctx: ToolPermissionContext):
-        return await self.thinker.ask_permission(self.current, tool, input_)
+        # not known: say nothing rather than guess the start folder
+        cwd = self.call_cwds.pop(ctx.tool_use_id or "", None)
+        return await self.thinker.ask_permission(self.current, tool, input_, cwd)
 
     async def tool_result(self, input_data: Any, tool_use_id: str | None, context: Any) -> dict[str, Any]:
         """PostToolUse hook (step 8e): hand the result of a runway tool to the core
@@ -1607,11 +1646,11 @@ class Session:
             # Built after ensure_client: a failed resume means a new session that has seen nothing.
             prompt, turn.new_seen = turn_prompt(turn, self.thinker.store.seen(self.session_id),
                                                 self.settings.location)
-            sent = [b for b in ("persona", "memory", "user") if f"\n<{b}>\n" in prompt]
+            sent = [b for b in ("persona", "memory", "user", "skills") if f"\n<{b}>\n" in prompt]
             if self.lane == "main":
                 # the blocks a turn brings, as far as this turn brings them (Tempo, part A)
                 self.thinker.note_context(turn_blocks={
-                    b: len(m.group(0)) for b in ("persona", "memory", "user", "handover")
+                    b: len(m.group(0)) for b in ("persona", "memory", "user", "skills", "handover")
                     if (m := re.search(rf"<{b}>.*?</{b}>", prompt, re.S))})
             log.info("turn %s (%s lane, session %s): %s", turn.turn_id, self.lane, self.session_id or "new",
                      "with " + " and ".join(sent) if sent else "persona and memory unchanged")
@@ -2082,9 +2121,9 @@ class Thinker:
             "permissionDecisionReason": "archentic guardian decides every tool call",
         }}
 
-    async def ask_permission(self, turn: Turn | None, tool: str, input_: dict[str, Any]):
+    async def ask_permission(self, turn: Turn | None, tool: str, input_: dict[str, Any], cwd: str | None = None):
         """Ask the core's guardian about a tool call of `turn` (the turn of the session that
-        wants the tool, so the core knows the lane by the turn id)."""
+        wants the tool, so the core knows the lane by the turn id). `cwd`: the folder it runs in."""
         if turn is None or turn.cancelled:
             # A turn the CLI started on its own, or one that was cancelled: nobody asked for it.
             log.info("permission for %s denied: no running question", tool)
@@ -2097,7 +2136,9 @@ class Thinker:
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self.pending[request_id] = (turn_id, future)
         try:
-            await self.send("permission_request", request_id=request_id, turn_id=turn_id, tool=tool, input=input_)
+            where = {"cwd": cwd} if cwd else {}
+            await self.send("permission_request", request_id=request_id, turn_id=turn_id, tool=tool, input=input_,
+                            **where)
             decision = await asyncio.wait_for(future, self.settings.permission_timeout_s)
         except asyncio.TimeoutError:
             log.warning("permission %s for %s timed out after %.0f s, denied",

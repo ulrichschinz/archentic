@@ -81,7 +81,7 @@ impl Themes {
         run_env(
             &self.bin,
             &["set", &name],
-            &session_env(),
+            &session_env().await,
             Duration::from_secs(60),
         )
         .await?;

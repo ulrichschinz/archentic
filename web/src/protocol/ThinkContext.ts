@@ -45,4 +45,11 @@ handover?: string | null,
  * cockpit, front matter left out, at most 8000 characters). Only in the conversation (lane
  * `main`, it is `pii`); same rule as `memory`, with `user_rev`.
  */
-user?: string | null, user_rev: number, };
+user?: string | null, user_rev: number, 
+/**
+ * The person's shared skills this run may use (from the sources of `core.toml`): where they
+ * come from, their addresses and descriptions, in German. Lanes `main` and `background`;
+ * missing when there are none. The thinker puts it into a turn only when the text changed
+ * since the last turn of that session.
+ */
+skills?: string | null, };

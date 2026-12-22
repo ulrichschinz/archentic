@@ -71,6 +71,12 @@ pub struct FileConfig {
     /// The Mappe's cards live in its `proposals/` too; without a cockpit they go to
     /// `<data_dir>/proposals/` and the cockpit actions of cards are refused.
     pub cockpit_dir: Option<PathBuf>,
+    /// Shared skills ([`crate::skills`]): also use the instructions in `<cockpit_dir>/skills/`
+    /// (default true; without a cockpit it means nothing).
+    pub use_cockpit_skills: Option<bool>,
+    /// More folders with shared skills (`<id>/SKILL.md`), absolute or starting with `~`
+    /// (default none).
+    pub extra_skill_dirs: Option<Vec<PathBuf>>,
     /// runway, the person's task list (step 8): requests and reminders go there
     /// ([`crate::runway`]). Missing = local request files only.
     pub runway: Option<crate::runway::RunwayFile>,
@@ -124,6 +130,8 @@ pub struct Config {
     pub brain_dir: Option<PathBuf>,
     /// The person's cockpit, `None` = none (see [`FileConfig::cockpit_dir`]).
     pub cockpit_dir: Option<PathBuf>,
+    /// Where shared skills come from (see [`FileConfig::use_cockpit_skills`]).
+    pub skills: crate::skills::SkillsConfig,
     /// runway (step 8), `None` = requests stay local files only.
     pub runway: Option<crate::runway::RunwayConfig>,
     /// The Mappe (step 8): morning budget, expiry.
@@ -258,6 +266,7 @@ impl Config {
             session_fresh_tokens: crate::session::DEFAULT_FRESH_TOKENS,
             brain_dir: None,
             cockpit_dir: None,
+            skills: crate::skills::SkillsConfig::default(),
             runway: None,
             mappe: crate::mappe::MappeConfig::default(),
             person: crate::rules::Person::default(),
@@ -329,6 +338,12 @@ impl Config {
         }
         if let Some(d) = o.cockpit_dir.or(fc.cockpit_dir) {
             c.cockpit_dir = expand_home(&d);
+        }
+        if let Some(on) = fc.use_cockpit_skills {
+            c.skills.use_cockpit = on;
+        }
+        if let Some(dirs) = fc.extra_skill_dirs {
+            c.skills.extra_dirs = dirs.into_iter().map(expand_path).collect();
         }
         if let Some(b) = fc.mappe_morning_budget_usd {
             anyhow::ensure!(
@@ -441,6 +456,22 @@ mod tests {
         );
         assert_eq!(c.data_dir, home.join(".local/share/archentic-test"));
         assert_eq!(c.cache_dir, home.join(".cache/archentic-test/core"));
+    }
+
+    #[test]
+    fn skill_sources() {
+        let c = Config::from_parts(FileConfig::default(), Overrides::default()).unwrap();
+        assert!(c.skills.use_cockpit && c.skills.extra_dirs.is_empty());
+        let fc: FileConfig = toml::from_str(
+            "use_cockpit_skills = false\nextra_skill_dirs = [\"~/team/skills\", \"/srv/skills\"]",
+        )
+        .unwrap();
+        let c = Config::from_parts(fc, Overrides::default()).unwrap();
+        assert!(!c.skills.use_cockpit);
+        assert_eq!(
+            c.skills.extra_dirs,
+            vec![home().join("team/skills"), PathBuf::from("/srv/skills")]
+        );
     }
 
     #[test]

@@ -35,6 +35,9 @@ pub enum WorkspaceArg {
 const CURRENT_WORDS: &[&str] = &[
     "current", "active", "this", "here", "aktuell", "aktuelle", "hier", "diese",
 ];
+/// Folded, as [`fold`] returns them.
+const NEXT_WORDS: &[&str] = &["next", "nachste", "naechste", "weiter"];
+const PREVIOUS_WORDS: &[&str] = &["previous", "prev", "vorherige", "vorige"];
 
 fn monitor_name(monitors: &[Monitor], id: i64) -> String {
     monitors
@@ -227,14 +230,25 @@ pub fn resolve_workspace(
     }
 }
 
-/// A target workspace for moving a window (Lua selector, label). Numbers 1–99 may be empty.
+/// A target workspace for moving a window or switching. Numbers 1–99 may be empty.
 pub fn target_workspace(
     arg: &WorkspaceArg,
     workspaces: &[Workspace],
-) -> Result<(String, String), String> {
+) -> Result<WorkspaceRef, String> {
+    let to_ref = |w: &Workspace| WorkspaceRef {
+        id: w.id,
+        name: w.name.clone(),
+    };
     let by_number = |n: i64| {
         if (1..=99).contains(&n) {
-            Ok((n.to_string(), format!("Arbeitsfläche {n}")))
+            Ok(workspaces
+                .iter()
+                .find(|w| w.id == n)
+                .map(to_ref)
+                .unwrap_or(WorkspaceRef {
+                    id: n,
+                    name: n.to_string(),
+                }))
         } else {
             Err(format!(
                 "Arbeitsfläche {n} geht nicht, bitte eine Zahl von 1 bis 99."
@@ -251,20 +265,74 @@ pub fn target_workspace(
             workspaces
                 .iter()
                 .find(|w| {
-                    fold(&w.name) == f || fold(w.name.strip_prefix("special:").unwrap_or("")) == f
+                    !f.is_empty()
+                        && (fold(&w.name) == f
+                            || fold(w.name.strip_prefix("special:").unwrap_or("")) == f)
                 })
-                .map(|w| {
-                    let r = WorkspaceRef {
-                        id: w.id,
-                        name: w.name.clone(),
-                    };
-                    (hypr::lua_ws(&r), ws_label(&r))
-                })
+                .map(to_ref)
                 .ok_or_else(|| {
                     format!("Eine Arbeitsfläche „{t}“ gibt es nicht; bitte eine Nummer nennen.")
                 })
         }
     }
+}
+
+/// The workspace to switch to: like [`target_workspace`], and also the current one ("hier") and
+/// the next or previous one that exists, by number and across all screens, wrapping around.
+pub fn switch_target(
+    arg: &WorkspaceArg,
+    workspaces: &[Workspace],
+    active: &WorkspaceRef,
+) -> Result<WorkspaceRef, String> {
+    let WorkspaceArg::Text(t) = arg else {
+        return target_workspace(arg, workspaces);
+    };
+    let f = fold(t);
+    let word = f
+        .strip_suffix("arbeitsflache")
+        .or_else(|| f.strip_suffix("workspace"))
+        .unwrap_or(&f);
+    if CURRENT_WORDS.contains(&word) {
+        return Ok(active.clone());
+    }
+    let forward = NEXT_WORDS.contains(&word);
+    if !forward && !PREVIOUS_WORDS.contains(&word) {
+        return target_workspace(arg, workspaces);
+    }
+    // Numbers first, then named workspaces without a usable id.
+    let key = |w: &WorkspaceRef| (w.id <= 0, w.id, w.name.clone());
+    let mut others: Vec<WorkspaceRef> = workspaces
+        .iter()
+        .map(|w| WorkspaceRef {
+            id: w.id,
+            name: w.name.clone(),
+        })
+        .filter(|w| !w.is_special() && w != active)
+        .collect();
+    others.sort_by_key(key);
+    let here = key(active);
+    let found = if forward {
+        others.iter().find(|w| key(w) > here).or(others.first())
+    } else {
+        others
+            .iter()
+            .rev()
+            .find(|w| key(w) < here)
+            .or(others.last())
+    };
+    found.cloned().ok_or_else(|| {
+        "Es gibt gerade nur diese eine Arbeitsfläche; eine neue, leere geht mit ihrer Nummer auf."
+            .into()
+    })
+}
+
+/// What the person sees on the focused screen: the special workspace lying on top, otherwise the
+/// normal one.
+fn visible_workspace(m: &Monitor) -> &WorkspaceRef {
+    m.special_workspace
+        .as_ref()
+        .filter(|s| !s.name.is_empty())
+        .unwrap_or(&m.active_workspace)
 }
 
 fn label_window(c: &Client) -> String {
@@ -436,8 +504,9 @@ impl Desktop {
         let clients = self.hypr.clients().await?;
         let workspaces = self.hypr.workspaces().await?;
         let (c, n) = names::resolve_window(&clients, window)?;
-        let (sel, label) = target_workspace(workspace, &workspaces)?;
-        if sel == c.workspace.id.to_string() || sel == hypr::lua_str(&c.workspace.name) {
+        let target = target_workspace(workspace, &workspaces)?;
+        let (sel, label) = (hypr::lua_ws(&target), ws_label(&target));
+        if sel == hypr::lua_ws(&c.workspace) {
             return Ok(format!("{} ist schon auf {label}.", label_window(c)));
         }
         self.hypr.lua(&hypr::move_lua(&c.address, &sel)).await?;
@@ -446,6 +515,51 @@ impl Desktop {
             label_window(c),
             ws_label(&c.workspace),
             ambiguity(n)
+        ))
+    }
+
+    async fn focused_monitor(&self) -> Result<Monitor, String> {
+        self.hypr
+            .monitors()
+            .await?
+            .into_iter()
+            .find(|m| m.focused)
+            .ok_or_else(|| "Kein Bildschirm hat gerade den Fokus.".into())
+    }
+
+    /// Takes the person to another workspace, and checks that they arrived.
+    pub async fn switch_workspace(&self, workspace: &WorkspaceArg) -> Result<String, String> {
+        let workspaces = self.hypr.workspaces().await?;
+        let before = self.focused_monitor().await?;
+        let seen = visible_workspace(&before);
+        let target = switch_target(workspace, &workspaces, &before.active_workspace)?;
+        let same = |w: &WorkspaceRef| hypr::lua_ws(w) == hypr::lua_ws(&target);
+        let label = ws_label(&target);
+        if same(seen) {
+            return Ok(format!("{label} ist schon zu sehen, nichts geändert."));
+        }
+        // Focusing the active workspace again could jump back to the last one
+        // (binds:workspace_back_and_forth); then only the special one on top has to go.
+        if !same(&before.active_workspace) {
+            self.hypr.lua(&hypr::switch_lua(&target)).await?;
+        }
+        let mut after = self.focused_monitor().await?;
+        if !target.is_special() && visible_workspace(&after).is_special() {
+            self.hypr.lua(hypr::hide_special_lua()).await?;
+            after = self.focused_monitor().await?;
+        }
+        if !same(visible_workspace(&after)) {
+            return Err(format!(
+                "Der Wechsel auf {label} hat nicht geklappt; zu sehen ist {}.",
+                ws_label(visible_workspace(&after))
+            ));
+        }
+        let empty = !workspaces.iter().any(|w| w.name == target.name);
+        Ok(format!(
+            "Jetzt ist {label} zu sehen, auf Bildschirm {} (vorher {}){}.",
+            after.name,
+            ws_label(seen),
+            if empty { "; sie ist noch leer" } else { "" }
         ))
     }
 }
@@ -501,17 +615,56 @@ mod tests {
         );
         assert!(resolve_workspace(Some(&WorkspaceArg::Number(7)), &all, &active).is_err());
         assert_eq!(
-            target_workspace(&WorkspaceArg::Number(7), &all).unwrap().0,
+            hypr::lua_ws(&target_workspace(&WorkspaceArg::Number(7), &all).unwrap()),
             "7"
         );
         assert_eq!(
             target_workspace(&WorkspaceArg::Text("fünf".into()), &all)
                 .unwrap()
-                .0,
+                .name,
             "5"
         );
         assert!(target_workspace(&WorkspaceArg::Number(0), &all).is_err());
         assert!(target_workspace(&WorkspaceArg::Text("Mond".into()), &all).is_err());
+    }
+
+    #[test]
+    fn switch_words() {
+        let mut magic = ws(0);
+        magic.name = "special:magic".into();
+        let mut music = ws(-1337);
+        music.name = "Musik".into();
+        let all = [ws(5), magic, ws(1), music, ws(3)];
+        let to = |t: &str, from: &Workspace| {
+            let from = WorkspaceRef {
+                id: from.id,
+                name: from.name.clone(),
+            };
+            switch_target(&WorkspaceArg::Text(t.into()), &all, &from).map(|w| w.name)
+        };
+        assert_eq!(to("next", &ws(1)).unwrap(), "3");
+        assert_eq!(to("nächste Arbeitsfläche", &ws(3)).unwrap(), "5");
+        assert_eq!(to("Naechste", &ws(5)).unwrap(), "Musik");
+        assert_eq!(to("weiter", &all[3]).unwrap(), "1");
+        assert_eq!(to("previous", &ws(3)).unwrap(), "1");
+        assert_eq!(to("vorherige Arbeitsfläche", &ws(1)).unwrap(), "Musik");
+        // from an empty workspace that is in no list
+        assert_eq!(to("next", &ws(2)).unwrap(), "3");
+        assert_eq!(to("vorige", &ws(4)).unwrap(), "3");
+        assert_eq!(to("hier", &ws(3)).unwrap(), "3");
+        assert_eq!(to("drei", &ws(1)).unwrap(), "3");
+        assert_eq!(to("Arbeitsfläche 7", &ws(1)).unwrap(), "7");
+        assert_eq!(to("magic", &ws(1)).unwrap(), "special:magic");
+        assert_eq!(to("musik", &ws(1)).unwrap(), "Musik");
+        for bad in ["", "?", "Mond", "0"] {
+            assert!(to(bad, &ws(1)).is_err(), "{bad}");
+        }
+        let one = WorkspaceRef {
+            id: 1,
+            name: "1".into(),
+        };
+        let next = WorkspaceArg::Text("next".into());
+        assert!(switch_target(&next, &all[2..3], &one).is_err());
     }
 
     #[test]

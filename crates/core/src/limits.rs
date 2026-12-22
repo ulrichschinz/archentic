@@ -41,6 +41,8 @@ pub const BACKGROUND_DAILY_USD: &str = "background_daily_usd";
 pub const BACKGROUND_PARALLEL: &str = "background_parallel";
 /// The budget of the nightly look back is used up.
 pub const DREAM_BUDGET_USD: &str = "dream_budget_usd";
+/// The budget of the morning run of the Mappe is used up.
+pub const MAPPE_MORNING_BUDGET_USD: &str = "mappe_morning_budget_usd";
 /// A tool is not allowed in the lane (`value` = the tool).
 pub const LANE_TOOL_DENIED: &str = "lane_tool_denied";
 /// Something that leaves the machine or needs the person was wanted in a lane.
@@ -59,11 +61,12 @@ pub const SESSION_TOKENS: &str = "session_tokens";
 pub const BRAIN_CONFLICT: &str = "brain_conflict";
 
 /// Every limit that is recorded (the names are fixed, see docs/project/contracts/step7b-contract.md).
-pub const NAMES: [&str; 12] = [
+pub const NAMES: [&str; 13] = [
     BACKGROUND_BUDGET_USD,
     BACKGROUND_DAILY_USD,
     BACKGROUND_PARALLEL,
     DREAM_BUDGET_USD,
+    MAPPE_MORNING_BUDGET_USD,
     LANE_TOOL_DENIED,
     LANE_OUTSIDE_DENIED,
     BACKGROUND_SELF_WAKE,
@@ -522,6 +525,7 @@ mod tests {
                 BACKGROUND_BUDGET_USD,
                 BACKGROUND_DAILY_USD,
                 DREAM_BUDGET_USD,
+                MAPPE_MORNING_BUDGET_USD,
             ]
             .contains(&n)
             {

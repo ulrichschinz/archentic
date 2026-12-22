@@ -72,7 +72,12 @@ pub const DREAM_DENIED: &str = "Im nächtlichen Lauf sind nur die Gedächtnis-We
 /// Told to the model when a background or dream run reads the cockpit around the brain tools.
 pub const COCKPIT_ONLY_THROUGH_BRAIN: &str = "Das Cockpit liest du hier nur mit brain_read, \
      brain_search, brain_list und brain_status: sie achten auf die Datenklassen. Dateiwerkzeuge \
-     und Befehle bleiben draußen, auch über einen Ordner darüber.";
+     und Befehle bleiben draußen, auch über einen Ordner darüber. Ein Bild aus inbox/ zeigt dir \
+     brain_read in einem Hintergrund-Lauf, im nächtlichen Lauf nicht.";
+/// The same for the folders of `extra_skill_dirs`.
+pub const SKILLS_ONLY_THROUGH_CORE: &str = "Die Ordner mit den gemeinsamen Anleitungen liest du \
+     hier nur mit skills_list und skill_read: sie achten auf die Datenklassen. Dateiwerkzeuge und \
+     Befehle bleiben draußen, auch über einen Ordner darüber. Im nächtlichen Lauf gibt es sie nicht.";
 /// Told to the model when a dream run wants something that leaves the machine or needs a yes.
 pub const DREAM_OUTSIDE: &str = "Im nächtlichen Lauf geht nichts nach außen und niemand kann \
      gefragt werden. Lass es weg und schreib in den Bericht, was gefehlt hat.";
@@ -111,7 +116,7 @@ pub const UNATTENDED_CORE_TOOLS: [&str; 2] = ["brain_journal_append", "brain_fil
 pub const DREAM_READ_TOOLS: [&str; 5] = ["Read", "Grep", "Glob", "LS", "NotebookRead"];
 /// Core tools a background run may use: its request, reading, a calm notice. Not memory,
 /// personas, the dream's proposals, notices of others or the stage.
-pub const BACKGROUND_CORE_TOOLS: [&str; 20] = [
+pub const BACKGROUND_CORE_TOOLS: [&str; 22] = [
     "mappe_list",
     "mappe_show",
     "mappe_propose",
@@ -132,6 +137,8 @@ pub const BACKGROUND_CORE_TOOLS: [&str; 20] = [
     "brain_search",
     "brain_list",
     "brain_status",
+    "skills_list",
+    "skill_read",
 ];
 /// A background run may put its own request off by at least this much (no run every minute).
 const BACKGROUND_MIN_WAKE: chrono::Duration = chrono::Duration::minutes(30);
@@ -231,6 +238,17 @@ struct Grant {
     at: Instant,
 }
 
+/// Today's money for a background run (`background_daily_usd`).
+#[derive(Debug, PartialEq)]
+enum Money {
+    /// It may start and spend this much.
+    Start(f64),
+    /// The running runs hold the rest of the day: wait for them.
+    Wait,
+    /// Used up.
+    Gone,
+}
+
 /// The step 7 state of the hub.
 pub(super) struct Agenda {
     pub requests: RequestStore,
@@ -253,6 +271,8 @@ pub(super) struct Agenda {
     spent: (chrono::NaiveDate, f64),
     /// The day the person was told that today's background money is used up.
     budget_told: Option<chrono::NaiveDate>,
+    /// The day the person was told that the morning run is left out for that reason.
+    pub(super) morning_told: Option<chrono::NaiveDate>,
     data_dir: std::path::PathBuf,
     /// `limits.jsonl` and when each limit was last told (step 7b).
     pub limits: Limits,
@@ -294,6 +314,7 @@ impl Agenda {
             recovered: false,
             spent: read_spent(data_dir, now.with_timezone(&tz).date_naive()),
             budget_told: None,
+            morning_told: None,
             data_dir: data_dir.to_path_buf(),
             limits: Limits::new(data_dir, tz),
             memory_limit_rev: None,
@@ -303,7 +324,7 @@ impl Agenda {
         }
     }
 
-    fn today(&self) -> chrono::NaiveDate {
+    pub(super) fn today(&self) -> chrono::NaiveDate {
         self.clock.now().with_timezone(&self.tz).date_naive()
     }
 
@@ -337,6 +358,31 @@ impl Agenda {
         }
     }
 
+    /// Today's money for a background run that wants `wanted` USD: what is left once the running
+    /// runs have used up theirs. A run starts only with what is left, so parallel runs cannot
+    /// overshoot the day (each run may spend its whole budget before it is counted).
+    fn money_for(&self, wanted: f64) -> Money {
+        let (spent, daily) = (self.spent_today(), self.config.background_daily_usd);
+        if spent >= daily {
+            return Money::Gone;
+        }
+        let committed: f64 = self
+            .background
+            .running
+            .iter()
+            .map(|r| r.budget_usd.unwrap_or(self.config.background_budget_usd))
+            .sum();
+        let left = daily - spent - committed;
+        if committed > 0.0 && left < wanted.min(MIN_RUN_USD) {
+            return Money::Wait;
+        }
+        if left < wanted {
+            info!(left, wanted, "background run gets only what is left today");
+            return Money::Start(((left * 100.0).floor() / 100.0).max(0.01));
+        }
+        Money::Start(wanted)
+    }
+
     fn slot_mut(&mut self, lane: Lane) -> Option<&mut LaneSlot> {
         match lane {
             Lane::Main => None,
@@ -363,6 +409,11 @@ impl Agenda {
             .iter_mut()
             .chain(self.dream.running.iter_mut())
             .find(|r| r.turn_id == turn_id)
+    }
+
+    /// Does a background run with this turn id wait for its start?
+    pub(super) fn is_queued(&self, turn_id: &str) -> bool {
+        self.background.queue.iter().any(|r| r.turn_id == turn_id)
     }
 
     pub(super) fn run(&self, turn_id: &str) -> Option<&LaneRun> {
@@ -678,6 +729,15 @@ pub fn lane_policy(
             Some(COCKPIT_ONLY_THROUGH_BRAIN),
         ));
     }
+    if core.is_none()
+        && let Some((word, dir)) = floor.reads_skills(tool, input)
+    {
+        return Some(fixed(
+            &format!("shared skills are read only through skill_read ({word} → {dir})"),
+            "gemeinsame Anleitungen liest dort nur skill_read",
+            Some(SKILLS_ONLY_THROUGH_CORE),
+        ));
+    }
 
     // ---- the core's own tools and the modules' ----
     if let Some(name) = core {
@@ -960,6 +1020,9 @@ impl Hub {
     /// Step 8: with the cockpit the memory follows the data classes (a background run does not
     /// get the person's `pii` topics, [`crate::guardian::max_data_class`]), and the conversation
     /// gets `USER.md` as `ctx.user`/`ctx.user_rev` (it is `pii`: lane `main` only).
+    ///
+    /// The overview of the person's shared skills (`ctx.skills`, [`crate::skills`]) goes to the
+    /// conversation and to background runs, by the same data classes.
     pub(super) fn fill_think_context(&mut self, ctx: &mut ThinkContext, lane: Lane) {
         *ctx = self.with_personal_context(std::mem::take(ctx));
         if let Some(m) = self.memory.clone()
@@ -978,6 +1041,18 @@ impl Hub {
             && let Some(c) = &self.cockpit
         {
             (ctx.user, ctx.user_rev) = c.user_context();
+        }
+        // the dream has a fixed assignment and no `skill_read`
+        if lane != Lane::Dream
+            && let Some(s) = &self.skills
+        {
+            let web = self
+                .agenda
+                .lanes
+                .current()
+                .rules(lane)
+                .is_some_and(|r| r.web);
+            ctx.skills = s.context(guardian::max_data_class(lane, web));
         }
     }
 
@@ -1164,51 +1239,49 @@ impl Hub {
             if lane != Lane::Background {
                 return Some(run);
             }
+            let wanted = run
+                .budget_usd
+                .unwrap_or(self.agenda.config.background_budget_usd);
             let Some(rid) = run.request_id.clone() else {
-                return Some(run);
-            };
-            let now = self.agenda_now();
-            let tz = self.agenda.tz;
-            match self.agenda.requests.get(&rid) {
-                Ok(mut req) if req.header.state.is_active() || !run.text.is_empty() => {
-                    if self.agenda.spent_today() >= self.agenda.config.background_daily_usd {
-                        self.background_over_budget(&mut req, now);
-                        continue;
+                // the morning run of the Mappe: the same money of the day as the requests
+                match self.agenda.money_for(wanted) {
+                    Money::Start(usd) if usd >= wanted.min(MIN_RUN_USD) => {
+                        run.budget_usd = Some(usd);
+                        return Some(run);
                     }
-                    // what is left of today's money once the running runs have used up theirs:
-                    // a run starts only with what is left, so parallel runs cannot overshoot
-                    // the day (each run may spend its whole budget before it is counted)
-                    let per_run = self.agenda.config.background_budget_usd;
-                    let committed: f64 = self
-                        .agenda
-                        .background
-                        .running
-                        .iter()
-                        .map(|r| r.budget_usd.unwrap_or(per_run))
-                        .sum();
-                    let left = self.agenda.config.background_daily_usd
-                        - self.agenda.spent_today()
-                        - committed;
-                    let wanted = run.budget_usd.unwrap_or(per_run);
-                    if committed > 0.0 && left < wanted.min(MIN_RUN_USD) {
-                        // the running ones hold the rest of the day: wait for them
-                        info!(
-                            request_id = rid,
-                            left,
-                            committed,
-                            "background run waits: the running runs hold today's rest"
-                        );
+                    Money::Wait => {
+                        info!("morning run waits: the running runs hold today's rest");
                         if let Some(slot) = self.agenda.slot_mut(lane) {
                             slot.queue.insert(pos.min(slot.queue.len()), run);
                         }
                         return None;
                     }
-                    if left < wanted {
-                        info!(
-                            request_id = rid,
-                            left, wanted, "background run starts with what is left today"
-                        );
-                        run.budget_usd = Some(((left * 100.0).floor() / 100.0).max(0.01));
+                    Money::Start(_) | Money::Gone => {
+                        self.morning_without_money(&run.turn_id);
+                        continue;
+                    }
+                }
+            };
+            let now = self.agenda_now();
+            let tz = self.agenda.tz;
+            match self.agenda.requests.get(&rid) {
+                Ok(mut req) if req.header.state.is_active() || !run.text.is_empty() => {
+                    match self.agenda.money_for(wanted) {
+                        Money::Gone => {
+                            self.background_over_budget(&mut req, now);
+                            continue;
+                        }
+                        Money::Wait => {
+                            info!(
+                                request_id = rid,
+                                "background run waits: the running runs hold today's rest"
+                            );
+                            if let Some(slot) = self.agenda.slot_mut(lane) {
+                                slot.queue.insert(pos.min(slot.queue.len()), run);
+                            }
+                            return None;
+                        }
+                        Money::Start(usd) => run.budget_usd = Some(usd),
                     }
                     if run.text.is_empty() {
                         run.text = requests::background_prompt(&req);
@@ -1559,7 +1632,9 @@ impl Hub {
                 turn_id: Some(turn_id),
                 tool,
                 input,
+                cwd,
             } => {
+                let cwd = guardian::reported_cwd(cwd);
                 let origin = Origin::Thinker { client, request_id };
                 if self.agenda.run(&turn_id).is_none_or(|r| r.cancel_requested) {
                     let reason = "denied: the lane run is cancelled".to_string();
@@ -1571,12 +1646,19 @@ impl Hub {
                         deferred: true,
                         rewritten: None,
                     };
-                    let auth =
-                        self.add_auth(origin, "permission", tool, input, Some(turn_id), assessment);
+                    let auth = self.add_auth(
+                        origin,
+                        "permission",
+                        tool,
+                        input,
+                        cwd,
+                        Some(turn_id),
+                        assessment,
+                    );
                     self.finish(auth, false, Vec::new(), reason, Some(TURN_CANCELLED.into()));
                     return;
                 }
-                self.authorize_lane(origin, "permission", tool, input, None, turn_id, lane);
+                self.authorize_lane(origin, "permission", tool, input, cwd, None, turn_id, lane);
             }
             Event::ThinkDone {
                 turn_id,
@@ -1625,16 +1707,24 @@ impl Hub {
         kind: &'static str,
         tool: String,
         input: serde_json::Value,
+        cwd: Option<String>,
         declared_risk: Option<&str>,
         turn_id: String,
         lane: Lane,
     ) {
-        let assessment = self.assess(&origin, &tool, &input, declared_risk);
+        let assessment = self.assess(&origin, &tool, &input, cwd.as_deref(), declared_risk);
         // step 8d: rule stages; while foreign content is in this run, what acts outward or is
         // final needs the person, which the floor below turns into a denial, or (8c) a card of
         // the Mappe with `origin: external` (`propose_instead`, only `runway.*` and filing).
-        let assessment =
-            self.apply_rules(&tool, &input, assessment, lane, &turn_id, Some(&turn_id));
+        let assessment = self.apply_rules(
+            &tool,
+            &input,
+            cwd.as_deref(),
+            assessment,
+            lane,
+            &turn_id,
+            Some(&turn_id),
+        );
         let request_id = self.agenda.run(&turn_id).and_then(|r| r.request_id.clone());
         let rules = self.agenda.lanes.current().clone();
         let deny = lane_policy(
@@ -1644,7 +1734,7 @@ impl Hub {
             &assessment,
             request_id.as_deref(),
             &rules,
-            &self.agenda.floor,
+            &self.agenda.floor.at(cwd.as_deref()),
         );
         let name = core_tool_name(&tool).to_string();
         let is_core = tool.starts_with("mcp__archentic__");
@@ -1657,7 +1747,7 @@ impl Hub {
         }
         let never = assessment.risk == Risk::Never;
         let reason = assessment.reason.clone();
-        let writes_cards = self.writes_cards(&tool, &input, &assessment);
+        let writes_cards = self.writes_cards(&tool, &input, cwd.as_deref(), &assessment);
         // step 8, the guardian's fourth answer: what would need the person and fits the list of
         // card actions becomes a card instead of a no
         let proposed = deny
@@ -1673,7 +1763,15 @@ impl Hub {
                     request_id.as_deref(),
                 )
             });
-        let id = self.add_auth(origin, kind, tool, input, Some(turn_id.clone()), assessment);
+        let id = self.add_auth(
+            origin,
+            kind,
+            tool,
+            input,
+            cwd,
+            Some(turn_id.clone()),
+            assessment,
+        );
         if writes_cards {
             self.finish(
                 id,
@@ -1828,6 +1926,7 @@ impl Hub {
             "mcp",
             tool.to_string(),
             input.clone(),
+            None,
             declared_risk,
             turn_id,
             lane,
@@ -1927,6 +2026,9 @@ impl Hub {
         // step 8: the morning run's one line
         self.mappe_morning_done(&run.turn_id);
         let Some(rid) = run.request_id.as_deref() else {
+            if over_budget {
+                self.morning_cut_short(run);
+            }
             return;
         };
         let now = self.agenda_now();

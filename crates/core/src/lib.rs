@@ -31,6 +31,7 @@ pub mod runway;
 pub mod session;
 pub mod settings;
 pub mod shield;
+pub mod skills;
 pub mod snapshot;
 pub mod speech;
 pub mod stage;
@@ -77,6 +78,9 @@ pub fn lane_protected_dirs(
         h.join("bin"),
         h.join(".cargo/bin"),
     ];
+    // instructions the conversation will follow: no unwatched run writes them
+    let skills = config.skills.extra_dirs.iter();
+    dirs.extend(skills.filter(|d| d.is_absolute()).cloned());
     dirs.extend(std::env::split_paths(path_var).filter(|p| p.starts_with(h) && p != h));
     let mut seen = std::collections::HashSet::new();
     dirs.retain(|d| seen.insert(d.clone()));
@@ -150,6 +154,11 @@ impl Server {
             }
             std::sync::Arc::new(cockpit::Cockpit::new(dir, &config.timezone))
         });
+        // the person's shared skills: the cockpit's skills/ and extra_skill_dirs
+        let skills = skills::Skills::new(&config.skills, cockpit.clone()).map(std::sync::Arc::new);
+        if let Some(s) = &skills {
+            s.log_start();
+        }
         let (handle, rx) = hub::channel();
         // step 8: requests and reminders also go to runway (the person's task list); the
         // Mappe's `runway.*` cards use the same connection
@@ -216,6 +225,7 @@ impl Server {
                 lanes::Floor::of(tcp.local_addr()?.port(), &config.socket).protect(&home, &dirs);
             // step 8: nothing changed in the cockpit by file tools, nothing read around the
             // brain tools (they keep to the data classes)
+            let floor = floor.with_skills(config.skills.extra_dirs.iter().map(|d| d.as_path()));
             match brain.cockpit_dir() {
                 Some(c) => floor.with_cockpit(c),
                 None => floor,
@@ -264,7 +274,8 @@ impl Server {
         let hub = match &cockpit {
             Some(c) => hub.with_cockpit(c.clone()),
             None => hub,
-        };
+        }
+        .with_skills(skills.clone());
         let hub = match &runway {
             Some(rw) => {
                 info!(url = rw.config().url, "requests go to runway");
@@ -304,6 +315,7 @@ impl Server {
             memory,
             personas,
             cockpit,
+            skills,
             runway,
             token.child_token(),
         );

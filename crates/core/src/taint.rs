@@ -168,7 +168,7 @@ pub fn absolute_path(p: &str, cwd: Option<&Path>, home: &str) -> Option<PathBuf>
 /// Does this path lead into a folder whose files come from outside ([`FOREIGN_DIRS`])? Relative
 /// paths without a known `cwd` are looked at as written.
 pub fn is_foreign_path(p: &str, cwd: Option<&Path>, home: &str) -> bool {
-    let path = absolute_path(p, cwd, home).unwrap_or_else(|| PathBuf::from(p));
+    let path = absolute_path(p, cwd, home).unwrap_or_else(|| PathBuf::from(p.trim()));
     path.components().any(|c| match c {
         Component::Normal(s) => {
             let s = s.to_string_lossy().to_lowercase();
@@ -179,7 +179,7 @@ pub fn is_foreign_path(p: &str, cwd: Option<&Path>, home: &str) -> bool {
 }
 
 /// Does this call bring foreign content into the run? `Some(source)` names it. `cwd` resolves
-/// relative paths (the Claude Code hook knows it; the core does not).
+/// relative paths (the Claude Code hook gets it from Claude Code, the core from the thinker).
 pub fn foreign_source(tool: &str, input: &Value, cwd: Option<&Path>, home: &str) -> Option<String> {
     let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
     match tool {
@@ -492,6 +492,14 @@ mod tests {
             deferred: false,
             rewritten: None,
         }
+    }
+
+    #[test]
+    fn blanks_around_a_path_hide_nothing() {
+        let input = serde_json::json!({"path": " inbox/a.png"});
+        let source = foreign_source("mcp__archentic__brain_read", &input, None, "/home/emma");
+        assert!(source.is_some());
+        assert!(is_foreign_path("\tinbox ", None, "/home/emma"));
     }
 
     #[test]

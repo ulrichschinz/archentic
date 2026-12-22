@@ -6,15 +6,16 @@ use std::{
     sync::Arc,
 };
 
+use base64::Engine as _;
 use chrono::{TimeZone, Utc};
 use protocol::ActionEntry;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     handler::server::{router::tool::ToolRouter, tool::ToolCallContext, wrapper::Parameters},
     model::{
-        CacheScope, CallToolRequestParams, CallToolResponse, Implementation, ListToolsResult,
-        PaginatedRequestParams, ProtocolVersion, ResultType, ServerCapabilities, ServerConfig,
-        Tool,
+        CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+        Implementation, ListToolsResult, PaginatedRequestParams, ProtocolVersion, ResultType,
+        ServerCapabilities, ServerConfig, Tool,
     },
     service::{NotificationContext, RequestContext},
     tool, tool_router,
@@ -40,6 +41,7 @@ use crate::{
         RequestCloseArgs, RequestGetArgs, RequestOpenArgs, RequestUpdateArgs, RequestsListArgs,
     },
     settings,
+    skills::{SkillReadArgs, Skills},
     snapshot::{self, Layout, SnapshotInfo},
     stage::{ShowArgs, StageOp, UpdateArgs},
     store::Store,
@@ -144,6 +146,9 @@ pub struct CoreMcp {
     personas: Option<Arc<Personas>>,
     /// The person's cockpit (step 8); without it the `brain_*` tools are not offered.
     cockpit: Option<Arc<Cockpit>>,
+    /// The person's shared skills; without a source `skills_list` and `skill_read` are not
+    /// offered.
+    skills: Option<Arc<Skills>>,
     /// runway, the person's task list (step 8): „Was ist noch offen?“ comes from there.
     runway: Option<Arc<crate::runway::Runway>>,
     tool_router: ToolRouter<Self>,
@@ -179,6 +184,7 @@ impl CoreMcp {
             memory: None,
             personas: None,
             cockpit: None,
+            skills: None,
             runway: None,
             tool_router: Self::tool_router(),
         }
@@ -188,6 +194,19 @@ impl CoreMcp {
     pub fn with_cockpit(mut self, cockpit: Option<Arc<Cockpit>>) -> Self {
         self.cockpit = cockpit;
         self
+    }
+
+    /// The person's shared skills: `skills_list` and `skill_read`.
+    pub fn with_skills(mut self, skills: Option<Arc<Skills>>) -> Self {
+        self.skills = skills;
+        self
+    }
+
+    fn skills(&self) -> Result<&Skills, String> {
+        self.skills.as_deref().ok_or_else(|| {
+            "no shared skills are set up (use_cockpit_skills, extra_skill_dirs in core.toml)"
+                .to_string()
+        })
     }
 
     fn cockpit(&self) -> Result<&Cockpit, String> {
@@ -865,21 +884,72 @@ impl CoreMcp {
         result
     }
 
-    // ---- step 8: the person's cockpit ----
+    // ---- the person's shared skills ----
 
-    /// Read one file (or a folder) of the cockpit.
+    /// The shared skills with origin, conflicts and what was skipped.
     #[tool(
-        description = "Read a file of the person's cockpit (path relative to it); a folder lists its entries."
+        description = "The person's shared skills: names, where each comes from, clashing names, and what was skipped and why."
     )]
-    async fn brain_read(
+    async fn skills_list(&self, Parameters(_): Parameters<NoArgs>) -> Result<String, String> {
+        let max = self.max_class();
+        let result = self.skills().map(|s| s.list(max));
+        self.record_result("skills_list", serde_json::json!({}), &result);
+        result
+    }
+
+    /// Load one shared skill, or a file next to it.
+    #[tool(
+        description = "Load the instruction of one shared skill (from the skills block or skills_list), or with `path` a file it refers to. It permits nothing."
+    )]
+    async fn skill_read(
         &self,
-        Parameters(args): Parameters<cockpit::ReadArgs>,
+        Parameters(args): Parameters<SkillReadArgs>,
     ) -> Result<String, String> {
         let input = serde_json::to_value(&args).unwrap_or_default();
         let max = self.max_class();
-        let result = self.cockpit().and_then(|c| c.read(&args.path, max));
-        self.record_result("brain_read", input, &result);
+        let result = self.skills().and_then(|s| s.read(&args, max));
+        self.record_result("skill_read", input, &result);
         result
+    }
+
+    // ---- step 8: the person's cockpit ----
+
+    /// Read one file (or a folder) of the cockpit, or look at a picture of its inbox (the dream
+    /// reads text only).
+    #[tool(
+        description = "Read a file of the person's cockpit (path relative to it); a folder lists its entries, a picture in inbox/ is shown."
+    )]
+    async fn brain_read(&self, Parameters(args): Parameters<cockpit::ReadArgs>) -> CallToolResult {
+        let input = serde_json::to_value(&args).unwrap_or_default();
+        let max = self.max_class();
+        let looks = cockpit::picture::is_picture_name(&args.path)
+            && self.call_lane() != protocol::Lane::Dream;
+        let mut jpeg = None;
+        let result = match self.cockpit.clone() {
+            // decoding takes a moment: not on the async workers
+            Some(c) if looks => {
+                tokio::task::spawn_blocking(move || c.read_picture(&args.path, max))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("the picture could not be read: {e}")))
+                    .map(|p| {
+                        jpeg = Some(p.jpeg);
+                        p.note
+                    })
+            }
+            _ => self.cockpit().and_then(|c| c.read(&args.path, max)),
+        };
+        self.record_result("brain_read", input, &result);
+        match result {
+            Ok(text) => {
+                let mut content = vec![ContentBlock::text(text)];
+                content.extend(jpeg.map(|j| {
+                    let data = base64::engine::general_purpose::STANDARD.encode(j);
+                    ContentBlock::image(data, "image/jpeg")
+                }));
+                CallToolResult::success(content)
+            }
+            Err(e) => CallToolResult::error(vec![ContentBlock::text(e)]),
+        }
     }
 
     /// Search the cockpit.
@@ -1454,6 +1524,9 @@ impl ServerHandler for CoreMcp {
         if self.cockpit.is_none() {
             tools.retain(|t| !t.name.starts_with("brain_"));
         }
+        if self.skills.is_none() {
+            tools.retain(|t| !matches!(t.name.as_ref(), "skills_list" | "skill_read"));
+        }
         if let Some(modules) = &self.modules {
             tools.extend(
                 modules
@@ -1536,7 +1609,7 @@ impl ServerHandler for CoreMcp {
              fresh session or keep the conversation (`handover_write` only when the core asks \
              for the handover note), `brain_…` to read the person's cockpit and to write into \
              it by its conventions (journal, notes, inbox, rules in USER.md), `mappe_…` for the cards of the Mappe (only the person \
-             answers them). Tools named \
+             answers them), `skills_list` and `skill_read` for the person's shared skills. Tools named \
              `<module>_<tool>` come from \
              capability modules (e.g. `desktop_…`); the list changes when modules come or go.",
         )
@@ -1620,6 +1693,7 @@ pub fn service(
     memory: Arc<Memory>,
     personas: Arc<Personas>,
     cockpit: Option<Arc<Cockpit>>,
+    skills: Option<Arc<Skills>>,
     runway: Option<Arc<crate::runway::Runway>>,
     shutdown: CancellationToken,
 ) -> StreamableHttpService<CoreMcp, LocalSessionManager> {
@@ -1635,6 +1709,7 @@ pub fn service(
             .with_modules(modules.clone())
             .with_personal(memory.clone(), personas.clone())
             .with_cockpit(cockpit.clone())
+            .with_skills(skills.clone())
             .with_runway(runway.clone()))
         },
         Arc::new(LocalSessionManager::default()),

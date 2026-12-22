@@ -193,6 +193,8 @@ pub fn decide(input: &HookInput, env: &HookEnv, taint_before: Option<&Taint>) ->
         cwd,
         cockpit,
         config_dirs: env.config_dirs.clone(),
+        // Claude Code does not know archentic's `core.toml`
+        skill_dirs: &[],
         taint: taint_before,
     };
     let hits = rules::all_hits(&ctx, tool, tool_input, &a);

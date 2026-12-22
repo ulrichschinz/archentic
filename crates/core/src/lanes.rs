@@ -497,6 +497,12 @@ pub struct Floor {
     /// the core's `brain_*` tools, which keep to the data classes; Claude Code's file tools and
     /// commands may not read in it (nor in a parent of it with a whole tree).
     pub cockpit: Vec<String>,
+    /// The folders of `extra_skill_dirs` (absolute, links followed): read only through
+    /// `skills_list` and `skill_read` in a lane run, for the same reason.
+    pub skills: Vec<String>,
+    /// The working directory the thinker reported for the call being judged (addendum 8f; see
+    /// [`Floor::at`]). Relative paths count against `home` and against this.
+    pub cwd: Option<String>,
 }
 
 impl Default for Floor {
@@ -507,6 +513,8 @@ impl Default for Floor {
             home: std::env::var("HOME").unwrap_or_else(|_| "/root".into()),
             protected: Vec::new(),
             cockpit: Vec::new(),
+            skills: Vec::new(),
+            cwd: None,
         }
     }
 }
@@ -573,10 +581,49 @@ impl Floor {
         self
     }
 
+    /// The same floor with the folders of the person's shared skills: no lane run reads in them
+    /// around `skill_read`. (Writing: [`Floor::protected`], see `lane_protected_dirs`.)
+    pub fn with_skills<'a>(mut self, dirs: impl IntoIterator<Item = &'a Path>) -> Self {
+        for d in dirs.into_iter().filter(|d| d.is_absolute()) {
+            let d = d.to_string_lossy();
+            for p in [
+                crate::guardian::follow_links(&d),
+                d.trim_end_matches('/').to_string(),
+            ] {
+                if p.len() > 1 && p != self.home && !self.skills.contains(&p) {
+                    self.skills.push(p);
+                }
+            }
+        }
+        self
+    }
+
+    /// The same floor for a call that runs in `cwd`, as far as it is known.
+    pub fn at(&self, cwd: Option<&str>) -> Self {
+        Self {
+            cwd: cwd.map(str::to_string),
+            ..self.clone()
+        }
+    }
+
+    /// Where a relative path of the call may start: the home directory, and the reported
+    /// working directory (it is not trusted, so it only adds denials).
+    fn starts(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.home.as_str()).chain(self.cwd.as_deref())
+    }
+
     /// Does this call read in the cockpit (or a parent of it, with a whole tree)? The word and
     /// the directory.
     pub fn reads_cockpit(&self, tool: &str, input: &serde_json::Value) -> Option<(String, String)> {
-        crate::guardian::reads_into(&self.home, &self.home, tool, input, &self.cockpit)
+        self.starts().find_map(|cwd| {
+            crate::guardian::reads_into(&self.home, cwd, tool, input, &self.cockpit)
+        })
+    }
+
+    /// Does this call read in a folder of shared skills (or a parent, with a whole tree)?
+    pub fn reads_skills(&self, tool: &str, input: &serde_json::Value) -> Option<(String, String)> {
+        self.starts()
+            .find_map(|cwd| crate::guardian::reads_into(&self.home, cwd, tool, input, &self.skills))
     }
 
     /// Does this file-changing call reach into a protected directory? The word and the
@@ -586,7 +633,9 @@ impl Floor {
         tool: &str,
         input: &serde_json::Value,
     ) -> Option<(String, String)> {
-        crate::guardian::reaches_into(&self.home, &self.home, tool, input, &self.protected)
+        self.starts().find_map(|cwd| {
+            crate::guardian::reaches_into(&self.home, cwd, tool, input, &self.protected)
+        })
     }
 
     /// Does this command line or URL name the core's socket or its port on this machine?

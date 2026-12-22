@@ -72,6 +72,10 @@ impl Fake {
 case "$1" in
   -j) cat "$D/hypr/$2.json" ;;
   repl) printf '%s\n----\n' "$2" >> "$D/lua.log"
+        case "$2" in
+          *'hl.dsp.focus({{ workspace'*) if [ -f "$D/hypr/after-switch.json" ]; then cp "$D/hypr/after-switch.json" "$D/hypr/monitors.json"; fi ;;
+          *'toggle_special'*) cp "$D/hypr/after-hide.json" "$D/hypr/monitors.json" ;;
+        esac
         case "$2" in *'tostring(g.size)'*) echo 2 ;; *'groups .. " "'*) echo "1 0 0" ;; *'tostring(n)'*) echo 1 ;; *) echo ok ;; esac ;;
   *) echo "unknown" >&2; exit 1 ;;
 esac"#
@@ -226,6 +230,7 @@ async fn tools_and_windows() {
             "arrange",
             "focus",
             "move_to_workspace",
+            "switch_workspace",
             "text_scale",
             "text_scale_set",
             "theme_set",
@@ -347,6 +352,77 @@ async fn arranging_windows_sends_lua() {
         .call("arrange", json!({"mode": "stacked", "workspace": 7}))
         .await;
     assert!(err, "{text}");
+}
+
+/// `hyprctl -j monitors`: DP-2 with the given workspaces, HDMI-A-1 with workspace 2.
+fn monitors(dp2: i64, special: &str, hdmi_focused: bool) -> String {
+    json!([
+        {"id": 0, "name": "DP-2", "focused": !hdmi_focused,
+         "activeWorkspace": {"id": dp2, "name": dp2.to_string()}, "specialWorkspace": {"name": special}},
+        {"id": 1, "name": "HDMI-A-1", "focused": hdmi_focused,
+         "activeWorkspace": {"id": 2, "name": "2"}, "specialWorkspace": {"name": ""}}
+    ])
+    .to_string()
+}
+
+#[tokio::test]
+async fn switching_workspaces() {
+    let fake = Fake::new("");
+    let r = Running::start(&fake).await;
+    let put = |f: &str, s: String| std::fs::write(fake.path(f), s).unwrap();
+    let switch = |to: serde_json::Value| r.call("switch_workspace", json!({ "workspace": to }));
+
+    // already there, unknown, impossible: nothing is sent to Hyprland
+    let (err, text) = switch(json!(1)).await;
+    assert!(!err && text.contains("schon zu sehen"), "{text}");
+    for bad in [json!("Mond"), json!(0), json!("")] {
+        let (err, text) = switch(bad).await;
+        assert!(err, "{text}");
+    }
+    assert_eq!(fake.read("lua.log"), "");
+
+    // Hyprland answers "ok" but stays: no false success
+    let (err, text) = switch(json!(7)).await;
+    assert!(err && text.contains("nicht geklappt"), "{text}");
+
+    // an empty workspace by number
+    put("hypr/after-switch.json", monitors(7, "", false));
+    let (err, text) = switch(json!("sieben")).await;
+    assert!(!err, "{text}");
+    assert_eq!(
+        text,
+        "Jetzt ist Arbeitsfläche 7 zu sehen, auf Bildschirm DP-2 (vorher Arbeitsfläche 1); sie ist noch leer."
+    );
+    assert!(
+        fake.read("lua.log")
+            .contains("hl.dsp.focus({ workspace = 7 })")
+    );
+
+    // the next one from 1 is on the other screen
+    put("hypr/monitors.json", MONITORS.into());
+    put("hypr/after-switch.json", monitors(1, "", true));
+    let (err, text) = switch(json!("nächste")).await;
+    assert!(!err, "{text}");
+    assert_eq!(
+        text,
+        "Jetzt ist Arbeitsfläche 2 zu sehen, auf Bildschirm HDMI-A-1 (vorher Arbeitsfläche 1)."
+    );
+
+    // workspace 1 is active but covered by a special one: only that one is closed
+    std::fs::remove_file(fake.path("lua.log")).unwrap();
+    put("hypr/monitors.json", monitors(1, "special:magic", false));
+    put("hypr/after-hide.json", monitors(1, "", false));
+    let (err, text) = switch(json!(1)).await;
+    assert!(!err, "{text}");
+    assert!(
+        text.contains("vorher Sonder-Arbeitsfläche „magic“"),
+        "{text}"
+    );
+    let lua = fake.read("lua.log");
+    assert!(
+        lua.contains("toggle_special") && !lua.contains("hl.dsp.focus"),
+        "{lua}"
+    );
 }
 
 #[tokio::test]

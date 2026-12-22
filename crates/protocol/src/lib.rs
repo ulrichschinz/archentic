@@ -197,6 +197,12 @@ pub struct ThinkContext {
     #[serde(default)]
     #[ts(type = "number")]
     pub user_rev: u64,
+    /// The person's shared skills this run may use (from the sources of `core.toml`): where they
+    /// come from, their addresses and descriptions, in German. Lanes `main` and `background`;
+    /// missing when there are none. The thinker puts it into a turn only when the text changed
+    /// since the last turn of that session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<String>,
 }
 
 /// What a stage card shows (step 6).
@@ -1013,6 +1019,12 @@ pub enum Event {
         tool: String,
         #[ts(type = "unknown")]
         input: serde_json::Value,
+        /// Addendum 8f: the working directory the tool runs in (absolute), as the thinker's
+        /// agent reports it for this very call (a `cd` of an earlier Bash call moves it). For
+        /// relative paths. The core lets it make a decision stricter, never laxer. Missing:
+        /// not known (older thinkers).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
     },
     /// The thinker finished the turn.
     ThinkDone {

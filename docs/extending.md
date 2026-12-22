@@ -515,6 +515,9 @@ To add one:
    ([`crates/core/src/brain_export.rs`](../crates/core/src/brain_export.rs);
    [`build.rs`](../crates/core/build.rs) makes cargo notice skill changes).
 
+These are Archy's built-in skills. Your own instructions need no code: put them into a folder named
+in `core.toml`, see [shared skills](configuration.md#shared-skills).
+
 More about the plugin and why skills save context: the
 [thinker README](../services/thinker-claude/README.md), section "Skills".
 

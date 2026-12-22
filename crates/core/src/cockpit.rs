@@ -21,7 +21,8 @@
 //! decided by the guardian ([`crate::guardian::max_data_class`]), not by the prompt: `pii` only
 //! in the conversation (lane `main`) and in a dream without web, never in the background and
 //! never together with the web. A document without a data class counts as `confidential`, one
-//! with an unknown value as `pii`.
+//! with an unknown value as `pii`. Pictures of `inbox/` count as `confidential` too, or as the
+//! brief they belong to if that is higher ([`picture`]).
 //!
 //! **Protected paths** ([`PROTECTED`]: the contract, the profile, skills, tools, Claude Code's
 //! settings, templates, personas): changed only in the conversation with the person. The
@@ -49,6 +50,8 @@ use crate::{
     clock,
     ownfiles::{Fingerprint, Revision, write_atomic},
 };
+
+pub mod picture;
 
 /// Paths of the cockpit that only change in the conversation with the person (relative to the
 /// cockpit; folders without a trailing slash).

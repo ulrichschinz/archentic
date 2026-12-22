@@ -476,6 +476,8 @@ struct PendingAuth {
     kind: &'static str,
     tool: String,
     input: serde_json::Value,
+    /// The working directory the thinker reported ([`guardian::reported_cwd`]).
+    cwd: Option<String>,
     turn_id: Option<String>,
     assessment: Assessment,
     /// The open confirmation, while the person is asked.
@@ -651,6 +653,8 @@ pub struct Hub {
     /// The person's cockpit (step 8): `USER.md` into the conversation's context, the handover
     /// as a journal entry, and the protected paths the guardian asks about.
     cockpit: Option<Arc<crate::cockpit::Cockpit>>,
+    /// The person's shared skills: their overview goes into the context of a turn.
+    skills: Option<Arc<crate::skills::Skills>>,
     /// The Mappe (step 8), see [`mappe`].
     mappe: mappe::MappeState,
     /// Step 8d: which runs have foreign content in them (see [`crate::taint`]).
@@ -703,6 +707,7 @@ impl Hub {
             session: session::SessionCtl::new(store.dir()),
             brain_export: None,
             cockpit: None,
+            skills: None,
             mappe: Default::default(),
             taint: crate::taint::Tracker::default(),
             cockpit_root: None,
@@ -723,6 +728,12 @@ impl Hub {
             self.cockpit_root = Some(cockpit.root().to_path_buf());
         }
         self.cockpit = Some(cockpit);
+        self
+    }
+
+    /// The person's shared skills (`None` = no source configured).
+    pub fn with_skills(mut self, skills: Option<Arc<crate::skills::Skills>>) -> Self {
+        self.skills = skills;
         self
     }
 
@@ -908,6 +919,7 @@ impl Hub {
                     "mcp",
                     tool,
                     input,
+                    None,
                     declared_risk.as_deref(),
                     turn_id,
                 );
@@ -1277,7 +1289,9 @@ impl Hub {
                 turn_id,
                 tool,
                 input,
+                cwd,
             } => {
+                let cwd = guardian::reported_cwd(cwd);
                 // Only the running turn may use tools: not one that was cancelled (the person
                 // was told it stopped) and not one that already ended.
                 let turn_ok = self.running.as_ref().is_some_and(|t| {
@@ -1300,12 +1314,12 @@ impl Hub {
                         rewritten: None,
                     };
                     let auth =
-                        self.add_auth(origin, "permission", tool, input, turn_id, assessment);
+                        self.add_auth(origin, "permission", tool, input, cwd, turn_id, assessment);
                     self.finish(auth, false, Vec::new(), reason, None);
                     return;
                 }
                 let turn_id = self.running.as_ref().map(|t| t.id.clone());
-                self.authorize(origin, "permission", tool, input, None, turn_id);
+                self.authorize(origin, "permission", tool, input, cwd, None, turn_id);
             }
             Event::ThinkDone {
                 turn_id,
@@ -2206,12 +2220,14 @@ impl Hub {
 /// The guardian's side of the hub (step 5): risk class, snapshot before a change, confirmation
 /// for `outside` and the grey zone, one action-log entry per decision.
 impl Hub {
+    #[allow(clippy::too_many_arguments)]
     fn add_auth(
         &mut self,
         origin: Origin,
         kind: &'static str,
         tool: String,
         input: serde_json::Value,
+        cwd: Option<String>,
         turn_id: Option<String>,
         assessment: Assessment,
     ) -> u64 {
@@ -2224,6 +2240,7 @@ impl Hub {
                 kind,
                 tool,
                 input,
+                cwd,
                 turn_id,
                 assessment,
                 confirm: None,
@@ -2236,12 +2253,14 @@ impl Hub {
     /// The guardian's verdict on a tool call of `origin`. r6: a search runs shielded (the input
     /// rewritten) only for a thinker that announced [`protocol::CAPABILITY_UPDATED_INPUT`];
     /// for anyone else the guardian judges as if there were no shield (phase A), so a search
-    /// is never allowed unshielded because the rewrite would be dropped.
+    /// is never allowed unshielded because the rewrite would be dropped. `cwd`: where the
+    /// thinker says the call runs; it can only make the verdict stricter.
     fn assess(
         &self,
         origin: &Origin,
         tool: &str,
         input: &serde_json::Value,
+        cwd: Option<&str>,
         declared_risk: Option<&str>,
     ) -> Assessment {
         let mut env = match &self.guardian_env {
@@ -2259,24 +2278,27 @@ impl Hub {
         if !capable {
             env.shield = None;
         }
-        guardian::assess_in(&env, tool, input, declared_risk)
+        guardian::assess_reported(&env, cwd, tool, input, declared_risk)
     }
 
     /// Decide a tool call: deny, ask, snapshot, allow. The answer goes to `origin` when decided.
+    #[allow(clippy::too_many_arguments)]
     fn authorize(
         &mut self,
         origin: Origin,
         kind: &'static str,
         tool: String,
         input: serde_json::Value,
+        cwd: Option<String>,
         declared_risk: Option<&str>,
         turn_id: Option<String>,
     ) {
-        let assessment = self.assess(&origin, &tool, &input, declared_risk);
+        let assessment = self.assess(&origin, &tool, &input, cwd.as_deref(), declared_risk);
         // step 8d: the stages of the rules, foreign text in the conversation
         let assessment = self.apply_rules(
             &tool,
             &input,
+            cwd.as_deref(),
             assessment,
             Lane::Main,
             crate::taint::MAIN,
@@ -2287,12 +2309,12 @@ impl Hub {
         let reason = assessment.reason.clone();
         let handover_deny = self.handover_policy(turn_id.as_deref(), &tool, &assessment);
         // step 8: the cards are written by the core, never by the model's file tools
-        let writes_cards = self.writes_cards(&tool, &input, &assessment);
+        let writes_cards = self.writes_cards(&tool, &input, cwd.as_deref(), &assessment);
         // step 8: the person said yes to a card with exactly this call
         let card_yes = (ask && !never)
             .then(|| self.take_card_approval(&tool, &input))
             .flatten();
-        let id = self.add_auth(origin, kind, tool, input, turn_id, assessment);
+        let id = self.add_auth(origin, kind, tool, input, cwd, turn_id, assessment);
         if writes_cards {
             self.finish(
                 id,
@@ -2394,7 +2416,12 @@ impl Hub {
             return;
         };
         if allow {
-            self.note_foreign(&auth.tool, &auth.input, auth.turn_id.as_deref());
+            self.note_foreign(
+                &auth.tool,
+                &auth.input,
+                auth.cwd.as_deref(),
+                auth.turn_id.as_deref(),
+            );
         }
         let was_open = auth
             .confirm
@@ -2459,11 +2486,13 @@ impl Hub {
     /// Apply the stages of the rules ([`crate::rules`]) to a guardian decision: the extra rules
     /// (own rules, protected cockpit paths, foreign text while the run `taint_key` is tainted,
     /// sudo), `sperren` for `outside`/`grey`. What a rule only observed or hinted goes to
-    /// `guard-observed.jsonl`.
+    /// `guard-observed.jsonl`. `cwd`: for relative paths; knowing it only adds hits.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_rules(
         &mut self,
         tool: &str,
         input: &serde_json::Value,
+        cwd: Option<&str>,
         assessment: Assessment,
         lane: Lane,
         taint_key: &str,
@@ -2487,11 +2516,13 @@ impl Hub {
         }
         let now = self.agenda_now().timestamp_millis().max(0) as u64;
         let taint = self.taint.get(taint_key, now).cloned();
+        let skill_dirs = self.skills.as_ref().map(|s| s.extra_dirs());
         let ctx = crate::rules::Context {
             home: &home,
-            cwd: None,
+            cwd: cwd.map(std::path::Path::new),
             cockpit: self.cockpit_root.as_deref(),
             config_dirs,
+            skill_dirs: skill_dirs.as_deref().unwrap_or_default(),
             taint: taint.as_ref(),
         };
         let extra = crate::rules::extra_hits(&ctx, tool, input, &assessment);
@@ -2508,7 +2539,7 @@ impl Hub {
                     ts_ms: now,
                     source: "archy".into(),
                     session: None,
-                    cwd: None,
+                    cwd: cwd.map(str::to_string),
                     lane: Some(lane_name.clone()),
                     turn_id: turn_id.map(str::to_string),
                     tool: tool.to_string(),
@@ -2529,12 +2560,25 @@ impl Hub {
 
     /// An allowed call: if it brings foreign content into its run, remember that (the run of a
     /// lane by its turn id, else the conversation).
-    fn note_foreign(&mut self, tool: &str, input: &serde_json::Value, turn_id: Option<&str>) {
+    fn note_foreign(
+        &mut self,
+        tool: &str,
+        input: &serde_json::Value,
+        cwd: Option<&str>,
+        turn_id: Option<&str>,
+    ) {
         let home = match &self.guardian_env {
             Some(env) => env.home.clone(),
             None => std::env::var("HOME").unwrap_or_else(|_| "/root".into()),
         };
-        let Some(source) = crate::taint::foreign_source(tool, input, None, &home) else {
+        // the reported directory is not trusted: it can add a foreign source, not take one away.
+        // The paths of an MCP tool are the server's, not relative to it.
+        let cwd = cwd.filter(|_| !tool.starts_with("mcp__"));
+        let source = crate::taint::foreign_source(tool, input, None, &home).or_else(|| {
+            let cwd = std::path::Path::new(cwd?);
+            crate::taint::foreign_source(tool, input, Some(cwd), &home)
+        });
+        let Some(source) = source else {
             return;
         };
         self.mark_foreign(source, turn_id);
@@ -3376,6 +3420,7 @@ mod tests {
                 turn_id: None,
                 tool: "Bash".into(),
                 input: json!({"command": "ls"}),
+                cwd: None,
             },
         );
         send(
@@ -3386,6 +3431,7 @@ mod tests {
                 turn_id: None,
                 tool: "Bash".into(),
                 input: json!({"command": "mkfs /dev/sda1"}),
+                cwd: None,
             },
         );
         let tev = drain(&mut t);
@@ -3410,6 +3456,7 @@ mod tests {
             turn_id: turn_id.map(String::from),
             tool: "Bash".into(),
             input: json!({"command": "ls"}),
+            cwd: None,
         }
     }
 
@@ -3639,6 +3686,7 @@ mod tests {
             turn_id: Some(turn.clone()),
             tool: "Write".into(),
             input: json!({"file_path": cockpit_dir.join(rel).to_string_lossy(), "content": "x"}),
+            cwd: None,
         };
         send(&mut f.hub, 2, write("w1", "USER.md"));
         let ev = drain(&mut s);
@@ -3659,7 +3707,15 @@ mod tests {
             let a = guardian::assess_in(env, "Bash", &input, None);
             // step 8d: the rule cockpit_protected (stage fragen by default)
             f.hub
-                .apply_rules("Bash", &input, a, Lane::Main, crate::taint::MAIN, None)
+                .apply_rules(
+                    "Bash",
+                    &input,
+                    None,
+                    a,
+                    Lane::Main,
+                    crate::taint::MAIN,
+                    None,
+                )
                 .risk
         };
         let dir = cockpit_dir.display();
@@ -4464,6 +4520,7 @@ mod tests {
             turn_id: None,
             tool: "Bash".into(),
             input: json!({ "command": cmd }),
+            cwd: None,
         }
     }
 
@@ -4601,6 +4658,80 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Addendum 8f: the thinker reports the working directory of each call; the core judges
+    /// relative paths there, and a wrong directory never allows more than none.
+    #[tokio::test]
+    async fn the_reported_working_directory_reaches_the_guardian() {
+        let (mut f, _snap) = guard_fixture(false);
+        let mut s = connect(&mut f.hub, 1, Role::Surface);
+        let mut t = connect(&mut f.hub, 2, Role::Thinker);
+        start_turn(&mut f, &mut t, &mut s);
+        let mut allowed = |tool: &str, input: serde_json::Value, cwd: Option<&str>| {
+            send(
+                &mut f.hub,
+                2,
+                Event::PermissionRequest {
+                    request_id: "x".into(),
+                    turn_id: None,
+                    tool: tool.into(),
+                    input,
+                    cwd: cwd.map(String::from),
+                },
+            );
+            decisions(&drain(&mut t)).pop().expect("a decision").1
+        };
+        let grep = || json!({"command": "grep -r psk ."});
+        // without a directory as before (older thinkers); this thinker cannot run a shield
+        assert!(allowed("Bash", grep(), None));
+        assert!(!allowed("Bash", grep(), Some("/home/emma/repo")));
+        assert!(!allowed("Bash", grep(), Some("/home/emma")));
+        assert!(allowed("Bash", grep(), Some("/home/emma/repo/docs")));
+        assert!(!allowed(
+            "Grep",
+            json!({"pattern": "psk"}),
+            Some("/home/emma/repo")
+        ));
+        // odd values count as none
+        for odd in ["", "repo", "../repo", "/home/emma/repo\n"] {
+            assert!(allowed("Bash", grep(), Some(odd)), "{odd:?}");
+        }
+        // and never help a call that is denied without them
+        for cwd in ["/tmp", "/does/not/exist", "tmp", ""] {
+            assert!(
+                !allowed("Bash", json!({"command": "grep -r psk ~"}), Some(cwd)),
+                "{cwd:?}"
+            );
+        }
+        // a foreign file named relative to the directory
+        assert!(!f.hub.run_is_tainted(crate::taint::MAIN));
+        let input = json!({"file_path": "../inbox/brief.md"});
+        f.hub
+            .note_foreign("Read", &input, Some("/home/emma/cockpit/projects"), None);
+        assert!(f.hub.run_is_tainted(crate::taint::MAIN));
+    }
+
+    /// Foreign text: a file named relative to the reported directory counts; a directory cannot
+    /// make a foreign path harmless, and an MCP tool's path is not relative to it.
+    #[tokio::test]
+    async fn the_reported_directory_only_adds_foreign_text() {
+        let tainted = |tool: &str, key: &str, path: &str, cwd: &str| {
+            let (mut f, _snap) = guard_fixture(false);
+            f.hub
+                .note_foreign(tool, &json!({ key: path }), Some(cwd), None);
+            f.hub.run_is_tainted(crate::taint::MAIN)
+        };
+        let inbox = "/home/emma/cockpit/inbox";
+        assert!(tainted("Read", "file_path", "brief.md", inbox));
+        assert!(tainted("Read", "file_path", "inbox/../x.md", "/home/emma"));
+        assert!(!tainted("Read", "file_path", "x.md", "/home/emma"));
+        assert!(!tainted(
+            "mcp__archentic__brain_read",
+            "path",
+            "x.md",
+            inbox
+        ));
     }
 
     /// r6: without the capability the core judges as if there were no shield (phase A): the
@@ -4995,6 +5126,7 @@ mod tests {
                 turn_id: Some(turn.clone()),
                 tool: "Read".into(),
                 input: json!({"file_path": "/home/emma/cockpit/inbox/2026-12-04-brief.md"}),
+                cwd: None,
             },
         );
         assert_eq!(decisions(&drain(&mut t)), [("r".into(), true, None)]);
@@ -5039,6 +5171,7 @@ mod tests {
                 turn_id: Some(turn.clone()),
                 tool: tool.into(),
                 input: json!({}),
+                cwd: None,
             },
         );
         assert_eq!(decisions(&drain(&mut t)), [("r".into(), true, None)]);
@@ -5108,6 +5241,7 @@ mod tests {
             turn_id: None,
             tool: "Write".into(),
             input: json!({"file_path": path, "content": "x"}),
+            cwd: None,
         };
         send(&mut f.hub, 2, write("w", "/home/emma/cockpit/USER.md"));
         assert!(drain(&mut t).is_empty(), "waits for the person");
@@ -5200,6 +5334,7 @@ mod tests {
                 turn_id: None,
                 tool: "mcp__archentic__desktop_theme_set".into(),
                 input: json!({"name": "sol"}),
+                cwd: None,
             },
         );
         assert_eq!(decisions(&drain(&mut t)), [("m".into(), true, None)]);
@@ -5221,6 +5356,7 @@ mod tests {
                 turn_id: None,
                 tool: "mcp__archentic__restore_from_snapshot".into(),
                 input: json!({"path": "/home/emma/x"}),
+                cwd: None,
             },
         );
         assert_eq!(decisions(&drain(&mut t)), [("r".into(), true, None)]);
