@@ -2,7 +2,7 @@
 name = "thinker-claude"
 version = "0.1.0"
 description = "archentic thinker: Agent Archy's thinking through the Claude Agent SDK (Claude Code as backend)"
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.12"
 dependencies = [
     "claude-agent-sdk>=0.2.189",
     "websockets>=15",

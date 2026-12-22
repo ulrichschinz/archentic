@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Create ~/.config/archentic from the package's templates: only what is missing, nothing of the
+# person's is overwritten. The module manifests belong to the package and are refreshed.
+# Runs before every start of archentic-core (ExecStartPre); same content as scripts/install.sh.
+set -euo pipefail
+
+share="${ARCHENTIC_SHARE:-/usr/share/archentic}"
+dir="${ARCHENTIC_CONFIG_DIR:-$HOME/.config/archentic}"
+mkdir -p "$dir/modules.d" "$dir/personas"
+
+# write stdin to <file> in one step, unless it is there
+create() {
+    [[ -e "$1" || -L "$1" ]] && return 0
+    cat > "$1.new"
+    mv -n -- "$1.new" "$1"
+}
+
+for name in audio shell lanes; do
+    create "$dir/$name.toml" < "$share/config/$name.example.toml"
+done
+for p in "$share"/config/personas/*.toml; do
+    create "$dir/personas/$(basename "$p")" < "$p"
+done
+create "$dir/persona.toml" <<'T'
+# The persona Agent Archy works as (a file in personas/ without .toml); she changes it
+# when the person asks, and it stays.
+active = "archy"
+T
+create "$dir/guardian.toml" <<'T'
+# archentic guardian: directories Agent Archy must never touch (see docs/MODULES.md).
+# ~ and $HOME are expanded. The core reads this file at every decision.
+secret_dirs = []
+T
+for m in "$share"/config/modules.d/*.toml; do
+    install -m644 "$m" "$dir/modules.d/$(basename "$m")"
+done

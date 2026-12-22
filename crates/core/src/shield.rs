@@ -38,15 +38,48 @@ pub const FAILED_EXIT: u8 = 126;
 /// The program that sets up the sandbox.
 pub const BWRAP: &str = "bwrap";
 
-/// Where `archyctl` is installed (`scripts/install.sh`), relative to the home directory.
+/// Where `archyctl` is installed by `scripts/install.sh`, relative to the home directory.
 const ARCHYCTL_IN_HOME: &str = ".local/bin/archyctl";
+/// Where the Arch package puts the programs, and what belongs to them.
+const PACKAGE_BIN: &str = "/usr/bin";
+const PACKAGE_CLAUDE: &str = "/usr/lib/archentic/claude";
+
+/// Does this process run from the Arch package? Then its sister programs do too. The thinker
+/// decides the same way by its own place (`thinker.py`, `shield_prefix`).
+fn from_package() -> bool {
+    static YES: OnceLock<bool> = OnceLock::new();
+    *YES.get_or_init(|| std::env::current_exe().is_ok_and(|p| is_package_program(&p)))
+}
+
+fn is_package_program(exe: &Path) -> bool {
+    exe.parent() == Some(Path::new(PACKAGE_BIN))
+}
+
+fn archyctl_at(home: &str, package: bool) -> String {
+    if package {
+        format!("{PACKAGE_BIN}/archyctl")
+    } else {
+        format!("{}/{ARCHYCTL_IN_HOME}", home.trim_end_matches('/'))
+    }
+}
 
 /// The absolute path of the installed `archyctl`.
 pub fn archyctl_path(home: &str) -> String {
-    format!("{}/{ARCHYCTL_IN_HOME}", home.trim_end_matches('/'))
+    archyctl_at(home, from_package())
 }
 
-/// The prefix of a shielded command: `/home/<user>/.local/bin/archyctl shield -- `.
+/// The Claude Code program: the person's own, in the package else the one the thinker brings.
+pub fn claude_path(home: &str) -> String {
+    let own = format!("{}/.local/bin/claude", home.trim_end_matches('/'));
+    if from_package() && !Path::new(&own).exists() {
+        PACKAGE_CLAUDE.into()
+    } else {
+        own
+    }
+}
+
+/// The prefix of a shielded command: `/home/<user>/.local/bin/archyctl shield -- `, from the
+/// package `/usr/bin/archyctl shield -- `.
 pub fn prefix(home: &str) -> String {
     format!("{} shield -- ", archyctl_path(home))
 }
@@ -795,6 +828,22 @@ mod tests {
     use super::*;
 
     const HOME: &str = "/home/u";
+
+    #[test]
+    fn the_package_uses_its_own_programs() {
+        assert!(is_package_program(Path::new("/usr/bin/archentic-core")));
+        assert!(!is_package_program(Path::new(
+            "/home/u/.local/bin/archentic-core"
+        )));
+        assert!(!is_package_program(Path::new(
+            "/usr/local/bin/archentic-core"
+        )));
+        assert_eq!(archyctl_at("/home/u/", true), "/usr/bin/archyctl");
+        assert_eq!(
+            archyctl_at("/home/u/", false),
+            "/home/u/.local/bin/archyctl"
+        );
+    }
 
     #[test]
     fn wrap_and_unwrap_round_trip() {

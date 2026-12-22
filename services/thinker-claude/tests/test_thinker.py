@@ -533,6 +533,13 @@ class ThinkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(res, PermissionResultAllow)
         self.assertEqual(res.updated_input, rewritten)
 
+    def test_shield_prefix_follows_the_installation(self):
+        # the same rule as crates/core/src/shield.rs, `archyctl_path`
+        self.assertEqual(thinker.shield_prefix(Path("/usr/lib/archentic/thinker-claude/thinker.py")),
+                         "/usr/bin/archyctl shield -- ")
+        self.assertTrue(thinker.shield_prefix(Path("/srv/archentic/services/thinker-claude/thinker.py"))
+                        .endswith("/.local/bin/archyctl shield -- "))
+
     async def test_permission_foreign_rewrite_is_denied(self):
         # anything but the shield around the same command is refused, never run
         original = {"command": "grep -r psk ~", "timeout": 5000}

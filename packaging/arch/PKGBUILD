@@ -1,0 +1,80 @@
+# The package `archentic`: programs in /usr/bin, user units in /usr/lib/systemd/user, the thinker
+# with its Python environment in /usr/lib/archentic, templates in /usr/share/archentic.
+# Build the state of this checkout with packaging/arch/build.sh.
+pkgname=archentic
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Agent Archy: talk to your computer instead of operating programs'
+arch=(x86_64)
+url='https://github.com/ulrichschinz/archentic'
+license=(AGPL-3.0-or-later)
+# the Python environment is built for one minor version of Python
+depends=(
+    'python>=3.14' 'python<3.15'
+    bash bubblewrap curl ffmpeg glibc gcc-libs
+    gtk4 gtk4-layer-shell webkitgtk-6.0 pipewire
+)
+makedepends=(cargo clang git uv)
+optdepends=(
+    'whisper-cpp: speech to text (the model is downloaded separately)'
+    'snapper: snapshots before every change'
+    'hyprland: desktop control'
+    'libnotify: messages on the desktop'
+    'chromium: letters as PDF'
+    'cups: printing'
+)
+install=archentic.install
+# !strip: the Claude Code program inside the thinker's environment breaks when it is stripped
+options=(!strip !debug !lto)
+source=("archentic::${ARCHENTIC_SOURCE:-git+https://github.com/ulrichschinz/archentic.git}")
+sha256sums=(SKIP)
+
+_programs=(archentic-core archyctl archentic-audio archentic-shell
+           archentic-desktop archentic-vision archentic-files archentic-documents)
+
+pkgver() {
+    cd archentic
+    local version
+    version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+    printf '%s.r%s.g%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+build() {
+    cd archentic
+    local args=() p
+    for p in "${_programs[@]}"; do args+=(--bin "$p"); done
+    CARGO_TARGET_DIR="$srcdir/target" cargo build --release --locked "${args[@]}"
+    cd services/thinker-claude
+    UV_PROJECT_ENVIRONMENT="$srcdir/venv" UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
+        uv sync --frozen --no-dev --no-install-project --python /usr/bin/python3
+}
+
+package() {
+    cd archentic
+    local lib="$pkgdir/usr/lib/archentic" share="$pkgdir/usr/share/archentic" p
+    for p in "${_programs[@]}"; do
+        install -Dsm755 "$srcdir/target/release/$p" "$pkgdir/usr/bin/$p"
+    done
+
+    install -d "$lib/thinker-claude"
+    cp -r services/thinker-claude/{thinker.py,ask_once.py,mcp_headers.py,archy-plugin} "$lib/thinker-claude/"
+    cp -a "$srcdir/venv" "$lib/thinker-claude/.venv"
+    # only `python` is used; the other scripts carry the path of the build folder
+    find "$lib/thinker-claude/.venv/bin" -mindepth 1 ! -name 'python*' -delete
+    python3 -m compileall -q --invalidation-mode unchecked-hash -s "$pkgdir" "$lib/thinker-claude"
+    ln -s "thinker-claude/.venv/lib/python3.14/site-packages/claude_agent_sdk/_bundled/claude" "$lib/claude"
+    test -x "$lib/claude"
+
+    install -Dm755 services/stt/warmup.sh "$lib/stt/warmup.sh"
+    install -Dm644 services/stt/warmup.wav "$lib/stt/warmup.wav"
+    install -Dm755 packaging/arch/init-home "$lib/init-home"
+    packaging/arch/render-units.sh "$pkgdir/usr/lib/systemd/user"
+
+    install -d "$share/config"
+    cp -r config/{modules.d,personas} config/{audio,shell,lanes,files,vision}.example.toml "$share/config/"
+    install -Dm644 services/thinker-claude/thinker-claude.example.toml "$share/config/thinker-claude.example.toml"
+    install -d "$pkgdir/usr/share/doc/archentic"
+    cp -r docs/. "$pkgdir/usr/share/doc/archentic/"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/archentic/LICENSE"
+    chmod -R u=rwX,go=rX "$pkgdir"
+}

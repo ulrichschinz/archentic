@@ -37,7 +37,7 @@ archentic is developed and tested on a single setup. Other setups may work, but 
 | **systemd user services** | every part is a user unit | enable lingering so they start at boot: `loginctl enable-linger $USER` |
 | **btrfs + snapper** | snapshots before every change Agent Archy makes, and undo | snapper configs named `root` (for `/`) and `home` (for `/home`), see below |
 | **Rust** (via `rustup`) | builds the core, `archyctl`, audio, shell and the capability modules | edition 2024; `install.sh` finds `cargo` in `~/.cargo/bin` |
-| **uv** | runs the Python thinker (`/usr/bin/uv`, as installed by pacman) | Python 3.12 |
+| **uv** | runs the Python thinker (`/usr/bin/uv`, as installed by pacman) | Python 3.12 or newer |
 | **Claude Code**, logged in | the thinker drives the `claude` CLI through the Claude Agent SDK | the thinker unit's `PATH` is `~/.local/bin`, `/usr/local/bin`, `/usr/bin`; log in once by running `claude` yourself |
 | **GTK4, gtk4-layer-shell, WebKitGTK 6** | the strip and the stage surface (`archentic-shell`) | build and run time |
 | **whisper.cpp** (`whisper-cpp` with the `ggml-vulkan` backend) | speech to text (`stt.service`) | model file `ggml-large-v3-turbo.bin` |
@@ -111,6 +111,29 @@ What it does, step by step:
    with made-up data in `~/.local/share/archentic-test/brain/`.
 
 Settings are described in [configuration](configuration.md).
+
+### As an Arch package (new, not yet used every day)
+
+```sh
+packaging/arch/build.sh                 # builds the last commit into ~/.cache/archentic-package
+sudo pacman -U ~/.cache/archentic-package/archentic-*.pkg.tar.zst
+```
+
+The package holds the programs (`/usr/bin`), the user units (`/usr/lib/systemd/user`), the thinker
+with a finished Python environment and Claude Code (`/usr/lib/archentic`), templates
+(`/usr/share/archentic`) and these docs. It needs no checkout. Before every start of the core,
+`/usr/lib/archentic/init-home` creates missing settings in `~/.config/archentic/` and refreshes the
+module manifests; your own changes stay. The commands that switch the units on are printed after
+the installation.
+
+- **One or the other:** units and programs in your home folder win over the package's. Run
+  `scripts/uninstall.sh` in the checkout first (it keeps settings and data; it also leaves
+  `~/.config/systemd/user/stt.service`, which still points to the checkout).
+- **Not in it:** the text-to-speech server, the speech models, the test instance (`archyctl check`
+  needs a checkout).
+- After a new minor version of Python the package has to be built again.
+
+Its scripts are tested with `python3 -m unittest discover -s packaging/arch`.
 
 ### What `install.sh` does not do
 

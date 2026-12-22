@@ -654,8 +654,14 @@ CAPABILITY_UPDATED_INPUT = "updated_input"
 MAX_CALL_CWDS = 256
 
 
-def shield_prefix() -> str:
+# Where the Arch package puts the thinker; the core of the package runs from /usr/bin.
+PACKAGE_DIR = Path("/usr/lib/archentic")
+
+
+def shield_prefix(here: Path = Path(__file__).resolve()) -> str:
     """What the guardian puts before a shielded command (crates/core/src/shield.rs, `prefix`)."""
+    if here.is_relative_to(PACKAGE_DIR):
+        return "/usr/bin/archyctl shield -- "
     return f"{os.path.expanduser('~')}/.local/bin/archyctl shield -- "
 
 

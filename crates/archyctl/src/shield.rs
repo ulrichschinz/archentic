@@ -88,11 +88,8 @@ fn run_inner(cmd: &str) -> Result<u8, String> {
         shell: shield::shell_argv(std::env::var("SHELL").ok().as_deref()),
         env: shield::kept_env(std::env::vars()),
         status_fd: Some(status_w.as_raw_fd()),
-        prelude: shield::shell_prelude(&format!(
-            "{}/.local/bin/claude",
-            guardian::passwd_home()
-                .unwrap_or_else(|| env.home.clone())
-                .trim_end_matches('/')
+        prelude: shield::shell_prelude(&shield::claude_path(
+            &guardian::passwd_home().unwrap_or_else(|| env.home.clone()),
         )),
     };
     let raw: Vec<i32> = file_fds.iter().map(AsRawFd::as_raw_fd).collect();
