@@ -522,7 +522,9 @@ class LaneTests(FakeSdkCase):
 class MainSessionTests(FakeSdkCase):
     async def run_main(self, t, ws, turn_id, context, session_id="sess-main") -> str:
         await self.think(t, turn_id, "Frage", context)
+        # this turn, not the one before: that one stays `current` a moment longer than its think_done
         await until(lambda: t.main.client is not None and t.main.current is not None
+                    and t.main.current.turn_id == turn_id
                     and t.main.current.prompt_uuid and t.main.client.prompts
                     and t.main.client.prompts[-1]["uuid"] == t.main.current.prompt_uuid)
         c = t.main.client
