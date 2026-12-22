@@ -1049,43 +1049,54 @@ fn tool_hit(env: &Env, cwd: Option<&str>, tool: &str, input: &Value, reads: bool
                     (segs, worst)
                 }
             };
-            let mut folder = Folder::at(cwd);
-            for seg in &segs {
+            // whether `#` starts a comment depends on the shell: both readings count
+            let commented = raw
+                .contains('#')
+                .then(|| split_line(raw, true))
+                .flatten()
+                .filter(|c| *c != segs)
+                .unwrap_or_default();
+            let mut trail = Trail::at(cwd);
+            for (k, seg) in segs.iter().chain(&commented).enumerate() {
+                if k == segs.len() {
+                    trail = Trail::at(cwd);
+                }
                 let segment = seg.text.as_str();
-                let here = folder.here.path.clone();
-                // `ps aux | rg foo` searches what it gets, not the working directory
-                let input_only = searches_its_input(env, here.as_deref(), seg);
-                let search = everywhere
-                    .or_else(|| is_recursive_segment(segment).then(|| search_kind(segment)));
-                if matches!(search, Some(Search::Names | Search::Content)) {
-                    let program = segment_program(segment);
-                    for root in search_roots(segment) {
-                        let place = match resolve(env, here.as_deref(), &root) {
-                            Res::Relative if folder.here.lost => Res::Opaque(LOST_FOLDER),
-                            place => place,
-                        };
-                        match place {
-                            Res::Path(_) if input_only => {}
-                            // `cd ~/projects && rg x`: the implicit `.` is a target too
-                            Res::Path(p) => targets.push((p, search)),
-                            // phase B: a search starting in the unknown working directory
-                            Res::Relative => {
-                                if env.shield.is_some() {
-                                    v.shield.get_or_insert_with(|| {
-                                        format!(
-                                            "{program} starts at {root}, which the guardian \
+                for Place { path: here, lost } in trail.enter(seg) {
+                    // `ps aux | rg foo` searches what it gets, not the working directory
+                    let input_only = searches_its_input(env, here.as_deref(), seg);
+                    let search = everywhere
+                        .filter(|_| k < segs.len())
+                        .or_else(|| is_recursive_segment(segment).then(|| search_kind(segment)));
+                    if matches!(search, Some(Search::Names | Search::Content)) {
+                        let program = segment_program(segment);
+                        for root in search_roots(segment) {
+                            let place = match resolve(env, here.as_deref(), &root) {
+                                Res::Relative if lost => Res::Opaque(LOST_FOLDER),
+                                place => place,
+                            };
+                            match place {
+                                Res::Path(_) if input_only => {}
+                                // `cd ~/projects && rg x`: the implicit `.` is a target too
+                                Res::Path(p) => targets.push((p, search)),
+                                // phase B: a search starting in the unknown working directory
+                                Res::Relative => {
+                                    if env.shield.is_some() {
+                                        v.shield.get_or_insert_with(|| {
+                                            format!(
+                                                "{program} starts at {root}, which the guardian \
                                              cannot resolve"
-                                        )
-                                    });
+                                            )
+                                        });
+                                    }
                                 }
-                            }
-                            // `/proc/self/cwd`, `$DIR`, `/dev/fd/3`: only shielded
-                            Res::Opaque(what) => {
-                                v.shield.get_or_insert_with(|| {
-                                    format!("{program} starts at {root} ({what})")
-                                });
-                                v.strict = true;
-                                v.shieldable.get_or_insert_with(|| {
+                                // `/proc/self/cwd`, `$DIR`, `/dev/fd/3`: only shielded
+                                Res::Opaque(what) => {
+                                    v.shield.get_or_insert_with(|| {
+                                        format!("{program} starts at {root} ({what})")
+                                    });
+                                    v.strict = true;
+                                    v.shieldable.get_or_insert_with(|| {
                                     format!(
                                         "denied: never-list, secrets ({program} starts at {root}, \
                                          {what}: der Wächter sieht nicht, ob das einen \
@@ -1093,53 +1104,56 @@ fn tool_hit(env: &Env, cwd: Option<&str>, tool: &str, input: &Value, reads: bool
                                          absolutem Pfad)"
                                     )
                                 });
+                                }
                             }
                         }
+                        // a search that follows symbolic links may reach a secret from anywhere
+                        if env.shield.is_some() && follows_links(segment) {
+                            v.shield
+                                .get_or_insert_with(|| format!("{program} follows symbolic links"));
+                        }
                     }
-                    // a search that follows symbolic links may reach a secret from anywhere
-                    if env.shield.is_some() && follows_links(segment) {
-                        v.shield
-                            .get_or_insert_with(|| format!("{program} follows symbolic links"));
-                    }
-                }
-                let words: Vec<&str> = segment.split_whitespace().collect();
-                let first = words.iter().position(|w| !w.contains(['=', '>', '<']));
-                for (k, w) in words.iter().enumerate() {
-                    for t in tokens(w) {
-                        // relative words after a `cd` resolve against its target
-                        let target = match resolve(env, here.as_deref(), t) {
-                            Res::Path(p) => p,
-                            _ => t.to_string(),
-                        };
-                        // the pattern of a filter (`ps aux | rg .`) is no path
-                        let pattern = input_only
-                            && seg.input == Input::Pipe
-                            && !segment.contains(['<', '>'])
-                            && resolve(env, None, t) == Res::Relative;
-                        targets.push((target, search.filter(|_| !pattern)));
-                        // the shield's program is not to be replaced
-                        if !reads
-                            && Some(k) != first
-                            && (resolve(env, here.as_deref(), t) == Res::Path(archyctl.clone())
-                                || (base_name(t) == "archyctl"
-                                    && words.iter().any(|d| {
-                                        resolve(env, here.as_deref(), d.trim_end_matches('/'))
-                                            == Res::Path(
-                                                archyctl.trim_end_matches("/archyctl").to_string(),
-                                            )
-                                    })))
-                        {
-                            v.never.get_or_insert_with(|| {
+                    let words: Vec<&str> = segment.split_whitespace().collect();
+                    let first = words.iter().position(|w| !w.contains(['=', '>', '<']));
+                    for (n, w) in words.iter().enumerate() {
+                        for t in tokens(w) {
+                            // relative words after a `cd` resolve against its target
+                            let target = match resolve(env, here.as_deref(), t) {
+                                Res::Path(p) => p,
+                                _ => t.to_string(),
+                            };
+                            // the pattern of a filter (`ps aux | rg .`) is no path
+                            let pattern = input_only
+                                && seg.input == Input::Pipe
+                                && !segment.contains(['<', '>'])
+                                && resolve(env, None, t) == Res::Relative;
+                            targets.push((target, search.filter(|_| !pattern)));
+                            // the shield's program is not to be replaced
+                            if !reads
+                                && Some(n) != first
+                                && (resolve(env, here.as_deref(), t) == Res::Path(archyctl.clone())
+                                    || (base_name(t) == "archyctl"
+                                        && words.iter().any(|d| {
+                                            resolve(env, here.as_deref(), d.trim_end_matches('/'))
+                                                == Res::Path(
+                                                    archyctl
+                                                        .trim_end_matches("/archyctl")
+                                                        .to_string(),
+                                                )
+                                        })))
+                            {
+                                v.never.get_or_insert_with(|| {
                                 format!(
                                     "denied: never-list, {archyctl} runs the shielded searches; \
                                      Archy does not replace it"
                                 )
                             });
+                            }
                         }
                     }
                 }
                 // `cd DIR` moves the working directory of what follows
-                folder.follow(env, segment);
+                trail.leave(env, seg);
             }
         }
         "Grep" => {
@@ -1267,7 +1281,7 @@ fn tool_hit(env: &Env, cwd: Option<&str>, tool: &str, input: &Value, reads: bool
 }
 
 /// A working directory while a command line is followed.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Place {
     /// Absolute, if known.
     path: Option<String>,
@@ -1279,7 +1293,7 @@ struct Place {
 const LOST_FOLDER: &str = "nach einem Ordnerwechsel, den der Wächter nicht verfolgen kann";
 
 /// The working directory of a command line, moved by `cd`, `pushd` and `popd`.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Folder {
     here: Place,
     /// For `cd -`: where the last move came from.
@@ -1421,6 +1435,105 @@ impl Folder {
                 self.go(Self::nowhere());
             }
             _ => {}
+        }
+    }
+}
+
+/// The folders a command line may be in while it is followed. A `cd` in a subshell (`(…)`, `$(…)`,
+/// backticks, a part of a pipe, something sent to the background) does not move what comes after
+/// it, and shells differ (the last part of a pipe). After one the folder from before counts next
+/// to the new one, and a search is judged in each: errs on the side of a denial.
+#[derive(Debug, Default)]
+struct Trail {
+    at: Vec<Folder>,
+    start: Vec<Folder>,
+    /// Where the current list (`a && b`, up to `;` or `&`) began.
+    list: Vec<Folder>,
+    /// At every open bracket.
+    brackets: Vec<Vec<Folder>>,
+    /// At every open `{`, `if`, `for` …, and whether a pipe leads into it.
+    groups: Vec<(Vec<Folder>, bool)>,
+}
+
+impl Trail {
+    /// More folders than this: it counts as not to be followed.
+    const MOST: usize = 16;
+
+    fn at(cwd: Option<&str>) -> Self {
+        let start = vec![Folder::at(cwd)];
+        Self {
+            at: start.clone(),
+            list: start.clone(),
+            start,
+            ..Self::default()
+        }
+    }
+
+    fn also(&mut self, folders: Vec<Folder>) {
+        for f in folders {
+            if !self.at.contains(&f) {
+                self.at.push(f);
+            }
+        }
+        if self.at.len() > Self::MOST {
+            self.at.truncate(Self::MOST);
+            self.at[0].here = Folder::nowhere();
+        }
+    }
+
+    /// The folders `seg` may run in.
+    fn enter(&mut self, seg: &Seg) -> Vec<Place> {
+        for m in &seg.marks {
+            match m {
+                Mark::Open => {
+                    self.brackets.push(self.at.clone());
+                    self.list = self.at.clone();
+                }
+                // without an open one: a pattern of `case`
+                Mark::Close => {
+                    let before = self.brackets.pop().unwrap_or_else(|| self.start.clone());
+                    self.also(before);
+                }
+                Mark::List => self.list = self.at.clone(),
+                Mark::Background => {
+                    self.also(self.list.clone());
+                    self.list = self.at.clone();
+                }
+            }
+        }
+        for w in seg.text.split_whitespace() {
+            match w {
+                "{" | "if" | "for" | "foreach" | "while" | "until" | "case" | "select" => {
+                    self.groups.push((self.at.clone(), seg.piped));
+                }
+                "}" | "fi" | "done" | "end" | "esac" => {
+                    if let Some((before, piped)) = self.groups.pop()
+                        && (piped || seg.forked)
+                    {
+                        self.also(before);
+                    }
+                }
+                "do" | "then" | "else" | "elif" | "!" => {}
+                _ => break,
+            }
+        }
+        let mut places: Vec<Place> = Vec::new();
+        for f in &self.at {
+            if !places.contains(&f.here) {
+                places.push(f.here.clone());
+            }
+        }
+        places
+    }
+
+    /// Follow `seg` if it changes the folder.
+    fn leave(&mut self, env: &Env, seg: &Seg) {
+        let before = self.at.clone();
+        for f in &mut self.at {
+            f.follow(env, &seg.text);
+        }
+        if seg.piped || seg.forked {
+            self.also(before);
         }
     }
 }
@@ -2441,8 +2554,21 @@ fn proc_map(path: &str) -> Res {
     }
 }
 
+/// What stands between two simple commands, as far as it matters for the folder they run in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// `(`, `$(`, an opening backtick.
+    Open,
+    /// `)`, a closing backtick.
+    Close,
+    /// `;` or a line break.
+    List,
+    /// `&`.
+    Background,
+}
+
 /// One simple command of a shell line ([`split_segments`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Seg {
     /// Its words, quotes and backslashes removed, unquoted brace lists expanded
     /// (`{-exec,rm}` → `-exec rm`), `//` and `/./` collapsed (like [`normalize`]).
@@ -2451,6 +2577,10 @@ struct Seg {
     piped: bool,
     /// Where its standard input comes from.
     input: Input,
+    /// What stands before it.
+    marks: Vec<Mark>,
+    /// Its output goes into a pipe, or it runs in the background.
+    forked: bool,
 }
 
 /// The standard input of a simple command, as far as the line says it for sure.
@@ -2496,6 +2626,11 @@ impl Input {
 /// stay in their word (`grep -rE 'a|b' ~` is one command). `None` when the line cannot be
 /// split safely: an open quote, or a command substitution inside double quotes.
 fn split_segments(cmd: &str) -> Option<Vec<Seg>> {
+    split_line(cmd, false)
+}
+
+/// [`split_segments`]; with `comments`, a `#` at the start of a word hides the rest of its line.
+fn split_line(cmd: &str, comments: bool) -> Option<Vec<Seg>> {
     struct State {
         segs: Vec<Seg>,
         cur: String,
@@ -2504,6 +2639,8 @@ fn split_segments(cmd: &str) -> Option<Vec<Seg>> {
         braces: bool,
         piped: bool,
         input: Input,
+        /// Before the next simple command.
+        marks: Vec<Mark>,
         /// Where the simple command starts in the line.
         start: usize,
     }
@@ -2527,7 +2664,14 @@ fn split_segments(cmd: &str) -> Option<Vec<Seg>> {
             self.braces = false;
         }
         /// `line[self.start..end]` is the simple command as written, the next starts at `next`.
-        fn end_seg(&mut self, line: &[char], end: usize, next: usize, next_piped: bool) {
+        fn end_seg(
+            &mut self,
+            line: &[char],
+            end: usize,
+            next: usize,
+            next_piped: bool,
+            mark: Option<Mark>,
+        ) {
             self.end_word();
             let written = &line[self.start.min(end)..end];
             let input = match std::mem::take(&mut self.input) {
@@ -2539,13 +2683,19 @@ fn split_segments(cmd: &str) -> Option<Vec<Seg>> {
                 _ if self.piped || written.contains(&'#') => Input::Unknown,
                 input => input,
             };
-            if !self.cur.trim().is_empty() {
+            let empty = self.cur.trim().is_empty();
+            if !empty {
                 self.segs.push(Seg {
                     text: normalize(&self.cur),
                     piped: self.piped,
                     input,
+                    marks: std::mem::take(&mut self.marks),
+                    forked: next_piped || mark == Some(Mark::Background),
                 });
             }
+            // a line break after `&&` or `|` ends no list
+            self.marks
+                .extend(mark.filter(|m| !(empty && *m == Mark::List)));
             self.cur.clear();
             self.piped = next_piped;
             self.start = next;
@@ -2564,10 +2714,13 @@ fn split_segments(cmd: &str) -> Option<Vec<Seg>> {
         braces: false,
         piped: false,
         input: Input::Inherited,
+        marks: Vec::new(),
         start: 0,
     };
     // the last unquoted `<`
     let mut less: Option<usize> = None;
+    // inside backticks
+    let mut tick = false;
     let mut i = 0;
     while i < c.len() {
         let ch = c[i];
@@ -2623,16 +2776,39 @@ fn split_segments(cmd: &str) -> Option<Vec<Seg>> {
                     Some('&') => (2, true),
                     _ => (1, true),
                 };
-                s.end_seg(&c, i, i + len, piped);
+                s.end_seg(&c, i, i + len, piped, None);
                 i += len;
                 continue;
             }
             '$' if next == Some('(') => {
-                s.end_seg(&c, i, i + 2, false);
+                s.end_seg(&c, i, i + 2, false, Some(Mark::Open));
                 i += 2;
                 continue;
             }
-            '\n' | ';' | '&' | '(' | ')' | '`' => s.end_seg(&c, i, i + 1, false),
+            '&' if next == Some('&') => {
+                s.end_seg(&c, i, i + 2, false, None);
+                i += 2;
+                continue;
+            }
+            '\n' | ';' | '&' | '(' | ')' | '`' => {
+                let mark = match ch {
+                    '&' => Mark::Background,
+                    '(' => Mark::Open,
+                    ')' => Mark::Close,
+                    '`' => {
+                        tick = !tick;
+                        if tick { Mark::Open } else { Mark::Close }
+                    }
+                    _ => Mark::List,
+                };
+                s.end_seg(&c, i, i + 1, false, Some(mark));
+            }
+            '#' if comments && !s.in_word => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
             '<' => {
                 // the second and third of `<<<` belong to the first
                 if i == 0 || less != Some(i - 1) {
@@ -2654,7 +2830,7 @@ fn split_segments(cmd: &str) -> Option<Vec<Seg>> {
         }
         i += 1;
     }
-    s.end_seg(&c, c.len(), c.len(), false);
+    s.end_seg(&c, c.len(), c.len(), false, None);
     Some(s.segs)
 }
 
@@ -2667,8 +2843,10 @@ fn naive_segments(cmd: &str) -> Vec<Seg> {
         .filter(|s| !s.trim().is_empty())
         .map(|s| Seg {
             text: s.to_string(),
-            piped: false,
             input: Input::Unknown,
+            // brackets are not taken apart here: a `cd` next to one may be in a subshell
+            forked: s.contains(['(', ')']),
+            ..Seg::default()
         })
         .collect()
 }
@@ -4268,16 +4446,22 @@ mod tests {
                     text: "grep -rE a|b ~".into(),
                     piped: false,
                     input: Input::Inherited,
+                    marks: Vec::new(),
+                    forked: true,
                 },
                 Seg {
                     text: "head -3".into(),
                     piped: true,
                     input: Input::Pipe,
+                    marks: Vec::new(),
+                    forked: false,
                 },
                 Seg {
                     text: "ls".into(),
                     piped: false,
                     input: Input::Inherited,
+                    marks: vec![Mark::List],
+                    forked: false,
                 },
             ])
         );
@@ -4643,6 +4827,78 @@ mod tests {
             "cd '/home/emma/Meine Bilder' && rg psk | less",
         ] {
             let a = at(Some(&docs), cmd);
+            assert_eq!(a.risk, Risk::Read, "{cmd}: {}", a.reason);
+        }
+    }
+
+    /// A `cd` in a subshell does not move what comes after it.
+    #[test]
+    fn a_subshell_keeps_its_folder_to_itself() {
+        let home = Some("/home/emma");
+        let at = |cmd: &str| {
+            let input = json!({ "command": cmd });
+            assess_reported(&shield_env(), home, "Bash", &input, None)
+        };
+        for cmd in [
+            "(cd /tmp); rg psk | less",
+            "(cd /tmp && ls) && rg psk | less",
+            "( (cd /tmp); cd /var ); rg psk | less",
+            "X=$(cd /tmp && pwd); rg psk | less",
+            "X=`cd /tmp; pwd`; rg psk | less",
+            "X=\"$(cd /tmp; pwd)\"; rg psk | less",
+            "cd /tmp | cat; rg psk | less",
+            "cd /tmp & rg psk | less",
+            "cd /tmp && ls & rg psk | less",
+            "cd /tmp &&\n ls &\nrg psk | less",
+            "{ cd /tmp; ls; } | cat; rg psk | less",
+            "{ cd /tmp; ls; } & rg psk | less",
+            "for i in 1; do cd /tmp; done | cat; rg psk | less",
+            "echo x | while read l; do cd /tmp; done; rg psk | less",
+            "case a in a) (cd /tmp);; esac; rg psk | less",
+            "(case a in a) cd /tmp;; esac); rg psk | less",
+        ] {
+            let a = at(cmd);
+            assert_eq!(a.risk, Risk::Never, "{cmd}: {}", a.reason);
+        }
+        for cmd in [
+            "cd /tmp && rg psk | less",
+            "(cd /tmp && rg psk | less)",
+            "cd /tmp && ls | head; rg psk | less",
+            "cd /tmp; (ls); rg psk | less",
+            "cd /tmp && X=$(pwd); rg psk | less",
+            "{ cd /tmp; ls; }; rg psk | less",
+            "cd /tmp; for i in 1; do ls; done | cat; rg psk | less",
+            "cd /tmp &&\nrg psk | less",
+        ] {
+            let a = at(cmd);
+            assert_eq!(a.risk, Risk::Read, "{cmd}: {}", a.reason);
+        }
+    }
+
+    /// A comment is no path, and what it hides still counts (a shell may not know comments).
+    #[test]
+    fn a_comment_is_no_path() {
+        let at = |cmd: &str| {
+            let input = json!({ "command": cmd });
+            assess_reported(&shield_env(), Some("/home/emma"), "Bash", &input, None)
+        };
+        for cmd in [
+            "rg foo # Kommentar | less",
+            "ls /tmp # erst schauen\nrg foo # dann suchen\nls",
+            "cd /home/emma # cd /tmp\nrg foo | less",
+            "true # ; rg psk ~ | less",
+        ] {
+            let a = at(cmd);
+            assert_eq!(a.risk, Risk::Never, "{cmd}: {}", a.reason);
+        }
+        for cmd in [
+            "ls /tmp # nur schauen",
+            "rg foo /tmp # Kommentar",
+            "cd /tmp # weg hier\nrg foo | less",
+            "ps aux | rg foo # Kommentar",
+            "echo a#b '# kein Kommentar'",
+        ] {
+            let a = at(cmd);
             assert_eq!(a.risk, Risk::Read, "{cmd}: {}", a.reason);
         }
     }

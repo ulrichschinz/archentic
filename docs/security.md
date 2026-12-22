@@ -559,6 +559,10 @@ as unknown, and a wrong one can only add denials. With the folder known,
 - the protected paths of the cockpit, the fixed floor of background and night runs and the
   recognition of foreign files also see relative paths.
 
+A `cd` in a subshell (brackets, `$(…)`, a part of a pipe, something sent to the background) does not
+move what comes after it: a search there is judged both in the folder from before and in the new one,
+and the stricter verdict counts. The same holds for a `#`: the line is judged with and without the
+comment, because not every shell knows comments.
 A folder change inside the command (`cd`, `pushd`, `popd`, `cd -`) is followed for the searches; if
 the guardian cannot follow it (`cd "$DIR"`, `pushd +1`), a relative search after it runs shielded or
 is denied. For the protected paths a relative word counts in every folder the command names. `rg`,
